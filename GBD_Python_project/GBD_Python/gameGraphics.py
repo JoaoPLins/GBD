@@ -54,6 +54,7 @@ class Graphics:
         self.people_overlay_bg_image: Optional[pygame.Surface] = None
         self.people_quit_button_image: Optional[pygame.Surface] = None
         self._people_button_rect: Optional[pygame.Rect] = None
+        self._train_automatic_button_rect: Optional[pygame.Rect] = None
         self._people_overlay_open: bool = False
         self._people_overlay_rect: Optional[pygame.Rect] = None
         self._people_overlay_quit_rect: Optional[pygame.Rect] = None
@@ -1093,6 +1094,10 @@ class Graphics:
         """Return True when a click lands on the province recruit button."""
         return self._province_create_unit_button_rect is not None and self._province_create_unit_button_rect.collidepoint(sx, sy)
 
+    def is_train_automatic_button_point(self, sx: int, sy: int) -> bool:
+        """Return True when a click lands on the selected train's Automatic on/off button."""
+        return self._train_automatic_button_rect is not None and self._train_automatic_button_rect.collidepoint(sx, sy)
+
     def is_province_create_logistics_panel_point(self, sx: int, sy: int) -> bool:
         """Return True when a click lands on the province logistics recruit button."""
         return self._province_create_logistics_button_rect is not None and self._province_create_logistics_button_rect.collidepoint(sx, sy)
@@ -1805,8 +1810,18 @@ class Graphics:
                 blit_fitted_text(f"Next Stop: {next_stop}", data_y + (line_h * 10))
 
                 if self.can_edit_train_status(train):
-                    self._draw_train_status_panel(train, panel_x, data_y + (line_h * 11) + 8, content_w)
+                    # Automatic on: the logistics AI may use this train. Off: only the player's orders move it.
+                    automatic = getattr(train, "automatic", True)
+                    button_h = max(26, line_h + 8)
+                    self._train_automatic_button_rect = pygame.Rect(panel_x, data_y + (line_h * 11) + 8, content_w, button_h)
+                    theme.draw_button(
+                        self.screen, self._train_automatic_button_rect,
+                        f"Automatic: {'ON' if automatic else 'OFF'}", self.ui_font,
+                        accent=(70, 110, 80) if automatic else (110, 70, 70),
+                    )
+                    self._draw_train_status_panel(train, panel_x, self._train_automatic_button_rect.bottom + 8, content_w)
                 else:
+                    self._train_automatic_button_rect = None
                     self._unit_status_dropdown_rects = []
                     self._unit_status_combobox_rect = None
                     self._unit_status_dropdown_open = False
