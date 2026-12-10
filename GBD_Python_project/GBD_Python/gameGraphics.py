@@ -6,6 +6,8 @@ from shapely.geometry import Polygon as ShapelyPolygon
 from shapely.ops import unary_union
 
 import uiTheme as theme
+from logisticsWindow import LogisticsWindow
+from unitCreationWindow import UnitCreationWindow
 
 
 class Graphics:
@@ -46,7 +48,6 @@ class Graphics:
         self._train_screen_rects: Dict[str, pygame.Rect] = {}
         self._train_draw_order: list[str] = []
         self._province_create_unit_button_rect: Optional[pygame.Rect] = None
-        self._province_create_logistics_button_rect: Optional[pygame.Rect] = None
         self._province_logistics_hub_checkbox_rect: Optional[pygame.Rect] = None
         self._province_target_suply_minus_rect: Optional[pygame.Rect] = None
         self._province_target_suply_plus_rect: Optional[pygame.Rect] = None
@@ -74,6 +75,9 @@ class Graphics:
         self.map_mode: str = "political"
         self._map_mode_button_rects: list = []  # (rect, mode key)
         
+        self.logistics_window = LogisticsWindow(self)
+        self.unit_creation_window = UnitCreationWindow(self)
+
         # Load base map if available
         self._load_base_map()
         self._load_ui_assets()
@@ -1878,7 +1882,6 @@ class Graphics:
         self._unit_target_size_input_rect = None
         self._unit_target_size_input_active = False
         self._province_create_unit_button_rect = None
-        self._province_create_logistics_button_rect = None
         self._province_logistics_hub_checkbox_rect = None
         self._province_target_suply_minus_rect = None
         self._province_target_suply_plus_rect = None
@@ -1886,7 +1889,6 @@ class Graphics:
         if not selected_province_id:
             self._people_button_rect = None
             self._province_create_unit_button_rect = None
-            self._province_create_logistics_button_rect = None
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
@@ -1895,7 +1897,6 @@ class Graphics:
         province = self.game.map.get_province_by_id(selected_province_id)
         if province is None:
             self._province_create_unit_button_rect = None
-            self._province_create_logistics_button_rect = None
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
@@ -1924,7 +1925,6 @@ class Graphics:
 
         if province_obj is None:
             self._province_create_unit_button_rect = None
-            self._province_create_logistics_button_rect = None
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
@@ -2006,10 +2006,6 @@ class Graphics:
 
         self._province_create_unit_button_rect = pygame.Rect(btn_x, btn_y, btn_w, btn_h)
         theme.draw_button(self.screen, self._province_create_unit_button_rect, "Create Unit", self.ui_font, enabled=can_create, accent=(74, 98, 70))
-        btn_y += btn_h + 6
-
-        self._province_create_logistics_button_rect = pygame.Rect(btn_x, btn_y, btn_w, btn_h)
-        theme.draw_button(self.screen, self._province_create_logistics_button_rect, "Create Logi", self.ui_font, enabled=can_create, accent=(104, 90, 62))
         btn_y += btn_h + 6
 
         self._people_button_rect = pygame.Rect(btn_x, btn_y, btn_w, btn_h)
@@ -2327,12 +2323,20 @@ class Graphics:
         # Draw units on top of everything
         self.draw_units()
 
-        # Map mode buttons and legend.
-        self._draw_map_mode_bar()
+        # Map mode buttons and legend (hidden under the logistics window).
+        if self.logistics_window.open:
+            self._map_mode_button_rects = []
+        else:
+            self._draw_map_mode_bar()
+
+        # Logistics window (over the map, beside the side panel) and its button.
+        self.logistics_window.draw_open_button()
+        self.logistics_window.draw()
 
         # Draw UI on top of all world elements
         self._draw_ui_overlay()
         self._draw_people_overlay()
+        self.unit_creation_window.draw()
 
         if getattr(self.game, "_drag_select_active", False):
             start = getattr(self.game, "_drag_select_start", None)
