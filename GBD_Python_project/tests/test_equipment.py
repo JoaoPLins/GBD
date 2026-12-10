@@ -92,3 +92,24 @@ def test_unit_can_hand_equipment_back(sim):
     assert unit.return_equipment_to(province, 2, 3) == 3
     assert unit.equipment == {2: 1}
     assert province.equipment == {2: 3}
+
+
+def test_type_names_and_power():
+    equipment = load_equipment(DEFAULT_EQUIPMENT_CSV)
+    canet = equipment[2]
+    assert canet.type_name == "Artillery"
+    assert canet.power(3) == 12                       # direct fire: dd 4 x 3
+    assert canet.power(3, artillery_fire=True) == 30  # from afar: ad 10 x 3
+
+
+def test_da_header_means_artillery_damage(tmp_path):
+    path = write_csv(tmp_path, "id,name,DD,DA\n1,Gun,2,7\n")
+    assert load_equipment(path)[1].ad == 7
+
+
+def test_add_equipment_on_a_unit(sim):
+    unit = sim._find_unit_by_id("unit3")
+    unit.add_equipment(1, 100)
+    unit.add_equipment(1, 50)
+    unit.add_equipment(4, 10)
+    assert unit.equipment == {1: 150, 4: 10}

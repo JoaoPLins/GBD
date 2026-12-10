@@ -54,8 +54,6 @@ class Unit:
         self.unit_full_ammo = False
         self.ammo = 0
         self.officers = 0
-        self.equipment_kind = []
-        self.equipment_ammount = []
         self.guns = 0 #arty cannon 
         self.fuel_horse = 0
         self.fuel = 0
@@ -515,10 +513,9 @@ class Unit:
             self.suply -= new_amount
             return new_amount
 
-    def add_equipment(self, equipment,ammount):
-
-        self.equipment_kind.append(equipment)
-        self.equipment_ammount.append(ammount)
+    def add_equipment(self, equipment, ammount):
+        """Give the unit ammount of an equipment id (from equipment.csv)."""
+        return add_stock(self.equipment, equipment, ammount)
 
     
         
@@ -948,51 +945,3 @@ def load_starting_trains():
         trains[train_id] = train
     
     return trains
-
-class Equipment:
-    def __init__(self):
-
-        self.counter = 0
-        self.equipment_id[0]
-        self.equipment_name[0]
-        self.equipment_type[0]
-        self.equipment_DD[0]
-        self.equipment_DA[0]
-        self.equipment_image[0]
-        self.equipment_year[0]
-
-        #id (might be redundant)
-        #name = name
-        #type -> type of equipment.
-        #DD -> DIRECT DAMANGE
-        #DA -> Arty DAMAGE
-        #image -> image
-        #year-> start year is availiable (not implemented yet.)
-        
-
-    def add_new_equipment(name,equipment_type,DD,DA,image,year):
-        self.counter=+1
-        self.equipment_id.append(self.counter)
-        self.equipment_name.append(name)
-        self.equipment_type.append(equipment_type)
-        self.equipment_DD.append(DD)
-        self.equipment_DA.append(DA)
-        self.equipment_image.append(image)
-        self.equipment_year.append(year)
-
-    def return_type(theid):
-        #the types are: 
-        # 1 -> rifles 2-> machine gun 3-> arty 4->pistol 5-> shotgus.
-        return self.equipment_type[theid]  
-
-    def return_power(self,theid,howammount,Atype):
-        a = self.equipment_DD[id]
-        b = self.equipment_DA[id]
-
-        #Atype is for the arty when firing from afar and not directly. 
-
-        if Atype == 1:
-            return a*howammount
-        else:
-            return b*howammount
-

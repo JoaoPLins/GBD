@@ -5,9 +5,9 @@ The CSV is the modding entry point: add a row to add a weapon. Columns:
     id            unique whole number; provinces and units refer to equipment by it
     country_prod  tag of the nation that produces it (BRA, URU, ...)
     name          display name
-    type          equipment type number (1 rifle, 3 artillery, 4 pistol, ...)
+    type          1 rifle, 2 machine gun, 3 artillery, 4 pistol, 5 shotgun
     dd            direct damage
-    ad            artillery damage
+    ad            artillery damage (fired from afar; the header "DA" also works)
     image         picture path
     year          year it becomes available
 
@@ -25,6 +25,18 @@ DEFAULT_EQUIPMENT_CSV = Path(__file__).resolve().parent.parent / "QgizFiles" / "
 
 REQUIRED_COLUMNS = ("id", "name")
 
+# Equipment type numbers used in the "type" column.
+EQUIPMENT_TYPE_NAMES = {
+    1: "Rifle",
+    2: "Machine gun",
+    3: "Artillery",
+    4: "Pistol",
+    5: "Shotgun",
+}
+
+# Other header spellings accepted for a column.
+COLUMN_ALIASES = {"da": "ad"}
+
 
 @dataclass(frozen=True)
 class EquipmentType:
@@ -37,11 +49,20 @@ class EquipmentType:
     image: str
     year: int
 
+    @property
+    def type_name(self):
+        return EQUIPMENT_TYPE_NAMES.get(self.type, f"Type {self.type}")
+
+    def power(self, count, artillery_fire=False):
+        """Damage of count pieces: artillery damage when firing from afar, direct damage otherwise."""
+        return (self.ad if artillery_fire else self.dd) * int(count)
+
 
 def _column_key(header):
     """'DD (damage direct)' -> 'dd'."""
     header = (header or "").strip().lower()
-    return header.replace("(", " ").split()[0] if header else ""
+    key = header.replace("(", " ").split()[0] if header else ""
+    return COLUMN_ALIASES.get(key, key)
 
 
 def _to_int(value, default=0):
