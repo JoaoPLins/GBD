@@ -11,8 +11,9 @@ def main() -> None:
     gameStatus = 2
     while gameStatus != 0:
         if gameStatus == 3:
+            # run() holds the whole game loop and returns once the window is closed.
             game.run()
-            game.draw()
+            gameStatus = 0
 
         elif gameStatus == 2:
             print("game loading")
