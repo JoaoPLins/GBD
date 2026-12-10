@@ -396,6 +396,11 @@ class Game:
                     if self.train_selected is not None:
                         selected_train = self._find_train_by_id(self.train_selected)
                         can_edit_train_status = self.graphics.can_edit_train_status(selected_train)
+                        if can_edit_train_status and self.graphics.is_train_automatic_button_point(mx, my):
+                            enabled = selected_train.set_automatic(not getattr(selected_train, "automatic", True))
+                            print(f"Train {selected_train.id} automatic logistics {'on' if enabled else 'off'}")
+                            self._drag_select_active = False
+                            continue
                         if can_edit_train_status:
                             status_code = self.graphics.get_unit_status_option_at_point(mx, my)
                             if status_code is not None:
