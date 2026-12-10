@@ -18,12 +18,27 @@ class DummyUnit:
 
 
 class DummyArmy:
-    def __init__(self, unit):
-        self._unit = unit
+    """Minimal stand-in for units.UnitGroup."""
+
+    def __init__(self, unit, nation="URU"):
+        self.id = 1
+        self.nation = nation
+        self.units = {unit.id: unit}
 
     def get_unit(self, unit_id):
-        if self._unit.id == unit_id:
-            return self._unit
+        return self.units.get(unit_id)
+
+    def get_all_units(self):
+        return list(self.units.values())
+
+
+class DummyNationManager:
+    """Nation manager with no nations, so no logistics managers are created."""
+
+    def get_all_nations(self):
+        return []
+
+    def get_nation(self, tag):
         return None
 
 
@@ -37,7 +52,7 @@ class DummyMap:
 
 def _build_simulation(unit, provinces):
     armies = {1: DummyArmy(unit)}
-    return Simulation(nation_manager=None, game_map=DummyMap(provinces), armies=armies)
+    return Simulation(nation_manager=DummyNationManager(), game_map=DummyMap(provinces), armies=armies)
 
 
 def test_pathing_returns_empty_when_only_route_crosses_water():
