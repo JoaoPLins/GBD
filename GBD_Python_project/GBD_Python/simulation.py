@@ -1302,8 +1302,9 @@ class logisticsManager:
 		return best_hub, best_distance
 
 	def _train_busy(self, train_id):
-		if self.simulation is not None:
-			return self.simulation.is_train_reserved(train_id)
+		is_train_reserved = getattr(self.simulation, "is_train_reserved", None)
+		if callable(is_train_reserved):
+			return is_train_reserved(train_id)
 		return self._train_busy_local(train_id)
 
 	def _train_busy_local(self, train_id):
@@ -2334,7 +2335,11 @@ class logisticsManager:
 		return None
 
 	def _ensure_ai_hubs(self):
-		"""AI nations place hubs themselves: one at the capital, one on the rail nearest each unit."""
+		"""AI nations place hubs themselves.
+
+		Hubs go at the capital, at every rail province with a civil industry (the
+		supply sources trains load from) and on the rail province nearest each unit.
+		"""
 		if not self._is_ai_controlled():
 			return
 		wanted = []
@@ -2342,6 +2347,10 @@ class logisticsManager:
 		capital_id = nation.return_capital_id_int() if nation is not None else None
 		if capital_id is not None and self._controls_land_province(capital_id):
 			wanted.append(capital_id)
+		for province_id in self.suply_production:
+			province = self._get_province_object(province_id)
+			if province is not None and province.hasRailroad and self._controls_land_province(province_id):
+				wanted.append(province_id)
 		for unit in self._iter_nation_units() or []:
 			if getattr(unit, "type", None) == 4:
 				continue

@@ -122,7 +122,10 @@ def test_shared_train_is_never_booked_twice(sim):
 
 
 def test_train_off_the_network_is_not_picked(sim):
-    # Trains 5 and 6 sit on the RGS line, so they cannot reach the Corrientes rail line.
+    # Strand Argentine trains 5 and 6 on the Porto Alegre line: they cannot reach
+    # the Corrientes rail line, so only Corrientes' own trains 7 and 8 may be used.
+    for train_id in ("5", "6"):
+        sim.trains[train_id].location = 52
     add_test_front(sim, "COR", 71, 79)
     run_days(sim, 2)
     used = {a["train_id"] for a in manager(sim, "COR").manual_train_assignments}
