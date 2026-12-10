@@ -71,8 +71,8 @@ class Game:
         art_path = Path(__file__).resolve().parent.parent / "Art"
         self.graphics = Graphics(self, self.screen, str(art_path))
 
-        # Center on Montevideo at startup
-        self.graphics.center_on_province_id(1)
+        # Start zoomed out over the whole playable area.
+        self.graphics.fit_playable_area()
         self.unit_selected = 0
         self.unit_multi_selected = []
         self.train_selected = None
@@ -636,6 +636,8 @@ class Game:
                 elif event.key == pygame.K_4:
                     self.simulation.set_speed(5.0)
                     print("Simulation speed set to 5.0x")
+                elif event.key == pygame.K_F3:
+                    self.graphics.show_debug_connections = not self.graphics.show_debug_connections
                 elif event.key == pygame.K_SPACE:
                     paused = self.simulation.toggle_pause()
                     print(f"Simulation {'paused' if paused else 'resumed'}")
