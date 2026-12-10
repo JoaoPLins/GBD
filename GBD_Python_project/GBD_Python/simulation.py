@@ -1001,6 +1001,28 @@ class Simulation(threading.Thread):
 
 		return managers
 		
+	def _get_nation_family_tags(self, nation_tag):
+		"""Return the root nation tag plus every substate under that root."""
+		root_tag = self._get_root_nation_tag(nation_tag)
+		tags = [root_tag] if root_tag else []
+		if self.nation_manager is None:
+			return tags
+		for nation in self.nation_manager.get_all_nations():
+			if nation.tag != root_tag and self._get_root_nation_tag(nation.tag) == root_tag:
+				tags.append(nation.tag)
+		return tags
+
+	def is_train_reserved(self, train_id):
+		"""True if any logistics manager has an open assignment using this train.
+
+		Trains are shared by every manager in a nation family, so a train is only
+		free when no manager in the whole simulation is using it.
+		"""
+		for manager in self.logistic_man:
+			if manager._train_busy_local(train_id):
+				return True
+		return False
+
 	def initialize_logistics(self):
 		"""Populate nation logistics from map control, rail lines, and trains."""
 		#this might not be necessary... 
@@ -1036,9 +1058,16 @@ class Simulation(threading.Thread):
 					elif building_type == 7:
 						manager.add_production_ammo(province.province_id)
 
+		# Trains are a family asset: a Brazilian train can serve Rio Grande do Sul,
+		# and a Corrientes train can serve Entre Rios. is_train_reserved() stops two
+		# managers from booking the same train.
 		for train in self.trains.values():
 			nation_tag = getattr(train, "nation", None)
-			managers = self._get_logistics_managers_for_nation(nation_tag)
+			managers = [
+				self._get_logistics_manager(tag)
+				for tag in self._get_nation_family_tags(nation_tag)
+			]
+			managers = [manager for manager in managers if manager is not None]
 			if not managers:
 				continue
 			for manager in managers:
@@ -1059,16 +1088,18 @@ class Simulation(threading.Thread):
 			manager.debug_print()
 
 	def set_logistics_hub(self, nation_tag, province_id, enabled=True):
-		manager = self._get_logistics_manager(nation_tag)
-		if manager is None:
+		# Mirror initialize_logistics(): a substate's hub is also known to its root nation.
+		managers = self._get_logistics_managers_for_nation(nation_tag)
+		if not managers:
 			print(f"No logistics manager found for nation {nation_tag}.")
 			return False
-		if enabled:
-			manager.add_logistics_hub(province_id)
-			print(f"Logistics hub set for nation {nation_tag} in province {province_id}.")
-		else:
-			manager.remove_logistics_hub(province_id)
-			print(f"Logistics hub cleared for nation {nation_tag} in province {province_id}.")
+		for manager in managers:
+			if enabled:
+				manager.add_logistics_hub(province_id)
+			else:
+				manager.remove_logistics_hub(province_id)
+		state_text = "set" if enabled else "cleared"
+		print(f"Logistics hub {state_text} for nation {nation_tag} in province {province_id}.")
 		return True
 
 
@@ -1274,6 +1305,11 @@ class logisticsManager:
 		return best_hub, best_distance
 
 	def _train_busy(self, train_id):
+		if self.simulation is not None:
+			return self.simulation.is_train_reserved(train_id)
+		return self._train_busy_local(train_id)
+
+	def _train_busy_local(self, train_id):
 		for assignment in self.manual_train_assignments:
 			if not self._assignment_is_open(assignment):
 				continue
@@ -1423,7 +1459,17 @@ class logisticsManager:
 		if candidate_source is None or candidate_amount <= 0:
 			return False
 
-		train = available_trains.pop(0)
+		train_idx = None
+		for idx, candidate_train in enumerate(available_trains):
+			train_location = getattr(candidate_train, "location", None)
+			if train_location == candidate_source or self._rail_path_exists(train_location, candidate_source):
+				train_idx = idx
+				break
+		if train_idx is None:
+			self._debug(f"  Hub refill skipped: no available train can reach source {candidate_source} by rail")
+			return False
+
+		train = available_trains.pop(train_idx)
 		self._debug(
 			f"  Hub refill needed: using train {getattr(train, 'id', None)} source={candidate_source} "
 			f"to front_hub={front_hub} amount={candidate_amount}"
@@ -1499,6 +1545,11 @@ class logisticsManager:
 		for province_id, current_suply, _ in self.provinces:
 			province = self._get_province_object(province_id)
 			if province is None:
+				continue
+
+			# Root managers also track substate provinces; only the controller asks for
+			# deliveries, so the same province is not supplied twice.
+			if getattr(province, "controller", None) != self.nation:
 				continue
 
 			target_suply = max(0, int(getattr(province, "target_suply", 0) or 0))
@@ -1777,7 +1828,14 @@ class logisticsManager:
 		if assignment["phase"] == "to_source":
 			if int(getattr(train, "location", 0)) != source:
 				if self.simulation._find_train_movement_index(train.id) is None:
-					self.simulation.train_pathing(train.id, source)
+					if not self.simulation.train_pathing(train.id, source):
+						assignment["status"] = "failed"
+						assignment["reason"] = "no-rail-route"
+						self._debug(
+							f"Train assignment {assignment.get('assignment_id')} failed: no rail route "
+							f"from {getattr(train, 'location', None)} to source {source}"
+						)
+						return
 					self._debug(f"Train assignment {assignment.get('assignment_id')} pathing train {train.id} to source {source}")
 				assignment["status"] = "active"
 				return
@@ -1831,7 +1889,14 @@ class logisticsManager:
 		if assignment["phase"] == "to_destination":
 			if int(getattr(train, "location", 0)) != destination:
 				if self.simulation._find_train_movement_index(train.id) is None:
-					self.simulation.train_pathing(train.id, destination)
+					if not self.simulation.train_pathing(train.id, destination):
+						assignment["status"] = "failed"
+						assignment["reason"] = "no-rail-route"
+						self._debug(
+							f"Train assignment {assignment.get('assignment_id')} failed: no rail route "
+							f"from {getattr(train, 'location', None)} to destination {destination}"
+						)
+						return
 					self._debug(f"Train assignment {assignment.get('assignment_id')} pathing train {train.id} to destination {destination}")
 				assignment["status"] = "active"
 				return
@@ -2160,8 +2225,64 @@ class logisticsManager:
 
 		self._debug(f"Request generation done: {len(self.pending_supply_requests)} requests")
 
+	def _is_ai_controlled(self):
+		if self.simulation is None:
+			return False
+		return self.nation != getattr(self.simulation, "player_nation", None)
+
+	def _controls_land_province(self, province_id):
+		province = self._get_province_object(province_id)
+		if province is None or province.iswater:
+			return False
+		return getattr(province, "controller", None) == self.nation
+
+	def _nearest_controlled_rail_province(self, province_id, max_hops=3):
+		"""Closest province this nation controls that has a railroad, within max_hops."""
+		if self.simulation is None or province_id is None:
+			return None
+		visited = {province_id}
+		queue = [(province_id, 0)]
+		while queue:
+			current, distance = queue.pop(0)
+			province = self._get_province_object(current)
+			if province is not None and province.hasRailroad and self._controls_land_province(current):
+				return current
+			if distance >= max_hops:
+				continue
+			province_data = self.simulation.game_map.get_province_by_id(current)
+			for neighbor in (province_data or {}).get("nearby_provinces", []):
+				if neighbor not in visited:
+					visited.add(neighbor)
+					queue.append((neighbor, distance + 1))
+		return None
+
+	def _ensure_ai_hubs(self):
+		"""AI nations place hubs themselves: one at the capital, one on the rail nearest each unit."""
+		if not self._is_ai_controlled():
+			return
+		wanted = []
+		nation = self.simulation.nation_manager.get_nation(self.nation) if self.simulation.nation_manager else None
+		capital_id = nation.return_capital_id_int() if nation is not None else None
+		if capital_id is not None and self._controls_land_province(capital_id):
+			wanted.append(capital_id)
+		for unit in self._iter_nation_units() or []:
+			if getattr(unit, "type", None) == 4:
+				continue
+			hub_id = self._nearest_controlled_rail_province(getattr(unit, "location", None))
+			if hub_id is not None:
+				wanted.append(hub_id)
+		for province_id in wanted:
+			if province_id in self.logistics_hubs:
+				continue
+			province = self._get_province_object(province_id)
+			if province is not None:
+				province.set_logistic_hub(True)
+			self.simulation.set_logistics_hub(self.nation, province_id, True)
+			self._debug(f"AI placed logistics hub in province {province_id}")
+
 	def routine(self):
 		self._debug("Daily logistics routine start")
+		self._ensure_ai_hubs()
 		self.refresh_province_stockpiles()
 		self._collect_unit_supply_cycle()
 		self._generate_supply_requests()
