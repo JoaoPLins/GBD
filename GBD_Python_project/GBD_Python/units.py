@@ -516,6 +516,8 @@ class trainUnits:
         self.next_step_time = 0
         
         self.counter = 0
+        # True while the player has given this train an order; the AI leaves it alone.
+        self.manual_order = False
 
     def update_status(self, new_status):
         """

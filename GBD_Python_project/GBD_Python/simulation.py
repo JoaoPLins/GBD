@@ -1298,6 +1298,53 @@ class logisticsManager:
 				return True
 		return False
 
+	# --- Order authorship -------------------------------------------------
+	# Orders are created either by the player ("player") or by the AI planner
+	# ("planner"). A player order takes the vehicle away from the AI
+	# (manual_order = True) until the order ends or the player releases it.
+
+	def _cancel_open_assignments_for(self, assignments, id_key, vehicle_id, reason):
+		for assignment in assignments:
+			if self._assignment_is_open(assignment) and assignment.get(id_key) == str(vehicle_id):
+				assignment["status"] = "cancelled"
+				assignment["reason"] = reason
+				self._debug(f"Assignment {assignment.get('assignment_id')} cancelled: {reason}")
+
+	def _release_vehicles_of_finished_player_orders(self, assignments, id_key, get_vehicle):
+		"""Hand vehicles back to the AI once their player orders have ended."""
+		still_ordered = {
+			assignment.get(id_key)
+			for assignment in assignments
+			if assignment.get("created_by") == "player" and self._assignment_is_open(assignment)
+		}
+		for assignment in assignments:
+			if assignment.get("created_by") != "player" or self._assignment_is_open(assignment):
+				continue
+			if assignment.get("vehicle_released"):
+				continue
+			assignment["vehicle_released"] = True
+			vehicle_id = assignment.get(id_key)
+			if vehicle_id in still_ordered:
+				continue
+			vehicle = get_vehicle(vehicle_id)
+			if vehicle is not None:
+				vehicle.manual_order = False
+				self._debug(f"Vehicle {vehicle_id} returned to automatic control")
+
+	def release_train(self, train_id):
+		"""Cancel the player's order for a train and hand it back to the AI."""
+		self._cancel_open_assignments_for(self.manual_train_assignments, "train_id", train_id, "released-by-player")
+		train = self._get_train(train_id)
+		if train is not None:
+			train.manual_order = False
+
+	def release_logistics_unit(self, unit_id):
+		"""Cancel the player's order for a logistics company and hand it back to the AI."""
+		self._cancel_open_assignments_for(self.manual_logistics_assignments, "logistics_unit_id", unit_id, "released-by-player")
+		unit = self._get_unit(unit_id)
+		if unit is not None:
+			unit.manual_order = False
+
 	def _has_open_delivery_for_unit(self, destination_unit_id):
 		for assignment in self.manual_logistics_assignments:
 			if not self._assignment_is_open(assignment):
@@ -1366,9 +1413,9 @@ class logisticsManager:
 			source_province_id=source_hub,
 			destination_province_id=destination_hub,
 			amount=amount,
+			created_by="planner",
 		)
 		if assignment is not None:
-			assignment["created_by"] = "planner"
 			self._debug(
 				f"Planner created train assignment {assignment['assignment_id']} train={assignment['train_id']} "
 				f"{source_hub}->{destination_hub} amount={amount}"
@@ -1387,9 +1434,9 @@ class logisticsManager:
 			destination_unit_id=destination_unit_id,
 			destination_province_id=destination_province_id,
 			amount=amount,
+			created_by="planner",
 		)
 		if assignment is not None:
-			assignment["created_by"] = "planner"
 			if destination_unit_id is not None:
 				destination_text = f"unit={destination_unit_id}"
 			else:
@@ -1633,14 +1680,19 @@ class logisticsManager:
 			"logistics_assignments": logistics_created,
 		}
 
-	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount):
-		"""Create a manual train supply transfer assignment for test/debug workflows."""
+	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player"):
+		"""Create a train supply transfer order.
+
+		created_by is "player" or "planner". The planner may only use automatic,
+		idle trains. A player order may use any train: it replaces the train's
+		current order and keeps the AI away from it until the order ends.
+		"""
 		train = self._get_train(train_id)
 		if train is None:
 			self._debug(f"Train assignment rejected: train {train_id} not found")
 			return None
-		if not self._is_train_automatic(train):
-			self._debug(f"Train assignment rejected: train {train_id} not eligible for automatic assignment")
+		if created_by != "player" and not self._is_train_automatic(train):
+			self._debug(f"Train assignment rejected: train {train_id} is under player control")
 			return None
 
 		source = int(source_province_id)
@@ -1674,6 +1726,7 @@ class logisticsManager:
 		assignment = {
 			"assignment_id": self._next_train_assignment_id(),
 			"assignment_type": "manual_train_supply",
+			"created_by": created_by,
 			"train_id": str(train.id),
 			"source_province_id": source,
 			"destination_province_id": destination,
@@ -1684,6 +1737,13 @@ class logisticsManager:
 			"status": "planned",
 		}
 
+		if created_by == "player":
+			self._cancel_open_assignments_for(self.manual_train_assignments, "train_id", train.id, "replaced-by-player-order")
+			train.manual_order = True
+			if int(getattr(train, "location", 0)) != source and self.simulation is not None:
+				# Replace whatever route the train was on with the way to the new source.
+				self.simulation.train_pathing(train.id, source)
+
 		self.manual_train_assignments.append(assignment)
 		self._debug(
 			f"Train assignment created: id={assignment['assignment_id']} train={assignment['train_id']} "
@@ -1691,14 +1751,22 @@ class logisticsManager:
 		)
 		return assignment
 
-	def create_manual_logistics_supply_assignment(self, logistics_unit_id, source_hub_province_id, amount, destination_unit_id=None, destination_province_id=None):
-		"""Create a manual logistics-company supply assignment for test/debug workflows."""
+	def create_manual_logistics_supply_assignment(self, logistics_unit_id, source_hub_province_id, amount, destination_unit_id=None, destination_province_id=None, created_by="player"):
+		"""Create a logistics-company supply order.
+
+		created_by is "player" or "planner". The planner may only use automatic
+		companies. A player order may use any logistics company: it replaces the
+		company's current order and keeps the AI away from it until the order ends.
+		"""
 		logistics_unit = self._get_unit(logistics_unit_id)
 		if logistics_unit is None:
 			self._debug(f"Logistics assignment rejected: logistics unit {logistics_unit_id} not found")
 			return None
-		if not self._is_logistics_unit_automatic(logistics_unit):
-			self._debug(f"Logistics assignment rejected: unit {logistics_unit_id} not eligible")
+		if getattr(logistics_unit, "type", None) != 4:
+			self._debug(f"Logistics assignment rejected: unit {logistics_unit_id} is not a logistics company")
+			return None
+		if created_by != "player" and not self._is_logistics_unit_automatic(logistics_unit):
+			self._debug(f"Logistics assignment rejected: unit {logistics_unit_id} is under player control")
 			return None
 
 		source = int(source_hub_province_id)
@@ -1739,6 +1807,7 @@ class logisticsManager:
 		assignment = {
 			"assignment_id": self._next_logistics_assignment_id(),
 			"assignment_type": "manual_logistics_supply",
+			"created_by": created_by,
 			"logistics_unit_id": str(logistics_unit.id),
 			"source_province_id": source,
 			"destination_unit_id": str(destination_unit.id) if destination_unit is not None else None,
@@ -1749,6 +1818,13 @@ class logisticsManager:
 			"phase": "to_source",
 			"status": "planned",
 		}
+
+		if created_by == "player":
+			self._cancel_open_assignments_for(self.manual_logistics_assignments, "logistics_unit_id", logistics_unit.id, "replaced-by-player-order")
+			logistics_unit.manual_order = True
+			if int(getattr(logistics_unit, "location", 0)) != source and self.simulation is not None:
+				# Replace whatever route the company was on with the way to the new source.
+				self.simulation.pathing(logistics_unit.id, source)
 
 		self.manual_logistics_assignments.append(assignment)
 		if destination_unit is not None:
@@ -1774,10 +1850,11 @@ class logisticsManager:
 			assignment["reason"] = "train-missing"
 			self._debug(f"Train assignment {assignment.get('assignment_id')} failed: train missing")
 			return
-		if not self._is_train_automatic(train):
-			assignment["status"] = "failed"
-			assignment["reason"] = "train-not-automatic"
-			self._debug(f"Train assignment {assignment.get('assignment_id')} failed: train not eligible")
+		if assignment.get("created_by") != "player" and not self._is_train_automatic(train):
+			# The player took this train over; the AI's order no longer applies.
+			assignment["status"] = "cancelled"
+			assignment["reason"] = "taken-over-by-player"
+			self._debug(f"Train assignment {assignment.get('assignment_id')} cancelled: train under player control")
 			return
 
 		source = assignment["source_province_id"]
@@ -1885,6 +1962,7 @@ class logisticsManager:
 			if assignment.get("status") in ("completed", "failed", "cancelled"):
 				continue
 			self._execute_single_train_assignment_tick(assignment)
+		self._release_vehicles_of_finished_player_orders(self.manual_train_assignments, "train_id", self._get_train)
 
 	def _execute_single_logistics_assignment_tick(self, assignment):
 		if self.simulation is None:
@@ -1899,10 +1977,11 @@ class logisticsManager:
 			assignment["reason"] = "logistics-unit-missing"
 			self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: logistics unit missing")
 			return
-		if not self._is_logistics_unit_automatic(logistics_unit):
-			assignment["status"] = "failed"
-			assignment["reason"] = "unit-not-automatic"
-			self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: unit not eligible")
+		if assignment.get("created_by") != "player" and not self._is_logistics_unit_automatic(logistics_unit):
+			# The player took this company over; the AI's order no longer applies.
+			assignment["status"] = "cancelled"
+			assignment["reason"] = "taken-over-by-player"
+			self._debug(f"Logistics assignment {assignment.get('assignment_id')} cancelled: unit under player control")
 			return
 
 		destination_unit_id = assignment.get("destination_unit_id")
@@ -2046,6 +2125,7 @@ class logisticsManager:
 			if assignment.get("status") in ("completed", "failed", "cancelled"):
 				continue
 			self._execute_single_logistics_assignment_tick(assignment)
+		self._release_vehicles_of_finished_player_orders(self.manual_logistics_assignments, "logistics_unit_id", self._get_unit)
 
 	def _province_ammo_value(self, province):
 		if province is None:
