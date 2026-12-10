@@ -555,6 +555,13 @@ class trainUnits:
         self.counter = 0
         # True while the player has given this train an order; the AI leaves it alone.
         self.manual_order = False
+        # When False the player has taken the train off the automatic logistics system
+        # for good: the AI planner never uses it until the player turns it back on.
+        self.automatic = True
+
+    def set_automatic(self, enabled):
+        self.automatic = bool(enabled)
+        return self.automatic
 
     def update_status(self, new_status):
         """
@@ -576,11 +583,14 @@ class trainUnits:
 
 
     def unloading_suply(self,suply_amount):
-        #this will be implemented later, for now it will just set the status to unloading. 
+        """Unload up to suply_amount; returns what was actually unloaded."""
+        unloaded = 0
         if self.status == 4:
-            self.suply -= suply_amount
-        if self.suply == 0:
+            unloaded = max(0, min(int(suply_amount), int(self.suply)))
+            self.suply -= unloaded
+        if self.suply <= 0:
             self.status = 0 #idle
+        return unloaded
 
     def train_usage(self):
         

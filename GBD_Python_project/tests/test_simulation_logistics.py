@@ -60,6 +60,14 @@ def manager(simulation, tag):
     return simulation._get_logistics_manager(tag)
 
 
+def planner(simulation, tag):
+    """The manager that plans for a nation: the parent nation's for an AI-run state."""
+    own = manager(simulation, tag)
+    if own.defers_to_root():
+        return manager(simulation, simulation._get_root_nation_tag(tag))
+    return own
+
+
 def add_test_front(simulation, tag, rear, front):
     """Give a nation a stocked rear hub, an empty front hub and a hungry unit at the front."""
     game_map = simulation.game_map
@@ -99,7 +107,7 @@ def test_every_nation_delivers_supply_by_train(sim, tag, rear, front):
     unit = add_test_front(sim, tag, rear, front)
     run_days(sim, 3)
     delivered = [
-        a for a in manager(sim, tag).manual_train_assignments
+        a for a in planner(sim, tag).manual_train_assignments
         if a["status"] == "completed" and a["destination_province_id"] == front
     ]
     assert delivered, f"{tag} never completed a train delivery to its front hub"
@@ -128,7 +136,7 @@ def test_train_off_the_network_is_not_picked(sim):
         sim.trains[train_id].location = 52
     add_test_front(sim, "COR", 71, 79)
     run_days(sim, 2)
-    used = {a["train_id"] for a in manager(sim, "COR").manual_train_assignments}
+    used = {a["train_id"] for a in planner(sim, "COR").manual_train_assignments}
     assert used and used <= {"7", "8"}
 
 

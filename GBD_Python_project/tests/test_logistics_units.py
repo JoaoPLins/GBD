@@ -3,7 +3,7 @@ import contextlib
 import io
 
 from units import create_logistics_unit, create_unit
-from test_simulation_logistics import manager, run_days, sim  # noqa: F401  (sim is a fixture)
+from test_simulation_logistics import manager, planner, run_days, sim  # noqa: F401  (sim is a fixture)
 
 
 def make_infantry(simulation, tag, location, suply=0, soldiers=1000):
@@ -28,7 +28,7 @@ def stock_hub(simulation, tag, province_id, amount):
 
 
 def unit_deliveries(simulation, tag):
-    return [a for a in manager(simulation, tag).manual_logistics_assignments if a.get("destination_unit_id")]
+    return [a for a in planner(simulation, tag).manual_logistics_assignments if a.get("destination_unit_id")]
 
 
 def test_logistics_unit_carries_supply_to_a_unit_off_the_railway(sim):
@@ -94,7 +94,7 @@ def test_logistics_unit_keeps_rations_after_unloading(sim):
 def test_logistics_units_do_not_ask_for_supply(sim):
     make_logistics_unit(sim, "COR", 80)
     run_days(sim, 1)
-    assert not [r for r in manager(sim, "COR").pending_supply_requests if r["unit_id"].startswith("unit")
+    assert not [r for r in planner(sim, "COR").pending_supply_requests if r["unit_id"].startswith("unit")
                 and sim._find_unit_by_id(r["unit_id"]).type == 4]
 
 

@@ -4,6 +4,7 @@ import heapq
 import random
 
 from people import PeopleManager
+from ai import create_nation_ais
 
 class Simulation(threading.Thread):
 	"""Background simulation loop running independently from render framerate."""
@@ -49,6 +50,7 @@ class Simulation(threading.Thread):
 		self.starter_jobs()
 		self.starting_oob()
 		self.start_logistics()
+		self.nation_ais = create_nation_ais(self)
 
 		self.debug_logistics()
 
@@ -660,6 +662,13 @@ class Simulation(threading.Thread):
 		if province is None:
 			return
 
+		# Trains on a logistics assignment are loaded/unloaded by the assignment itself;
+		# the hand-set Loading/Unloading statuses below are for trains the player runs.
+		if self.is_train_reserved(train.id):
+			if self.Suply_tick:
+				train.train_usage()
+			return
+
 		if train.status == 3 :
 			if province.return_suply() > 0:
 				
@@ -672,8 +681,7 @@ class Simulation(threading.Thread):
 		
 		if train.status == 4:
 			if train.suply > 0:
-				train.unloading_suply(1000)
-				province.add_suply(1000)
+				province.add_suply(train.unloading_suply(1000))
 
 		if train.status == 0:
 			if train.health < 80:
@@ -1130,6 +1138,9 @@ class Simulation(threading.Thread):
 
 		self._last_logistics_planning_day = self.current_day
 
+		for nation_ai in getattr(self, "nation_ais", {}).values():
+			nation_ai.daily_decisions()
+
 		for manager in self.logistic_man:
 			manager.routine()
 
@@ -1433,8 +1444,8 @@ class logisticsManager:
 				continue
 			if not self._is_train_automatic(train):
 				continue
-			if getattr(train, "status", 0) in (1, 6, 7):
-				continue
+			if getattr(train, "status", 0) != 0:
+				continue  # only idle trains: not moving, loading by hand, in repair, damaged...
 			if self._train_busy(train.id):
 				continue
 			trains.append(train)
@@ -1638,7 +1649,7 @@ class logisticsManager:
 
 			# Root managers also track substate provinces; only the controller asks for
 			# deliveries, so the same province is not supplied twice.
-			if getattr(province, "controller", None) != self.nation:
+			if getattr(province, "controller", None) not in self.served_nation_tags():
 				continue
 
 			target_suply = max(0, int(getattr(province, "target_suply", 0) or 0))
@@ -1869,7 +1880,7 @@ class logisticsManager:
 			if destination_unit is None:
 				self._debug(f"Logistics assignment rejected: destination unit {destination_unit_id} not found")
 				return None
-			if getattr(destination_unit, "nation", None) != self.nation:
+			if getattr(destination_unit, "nation", None) not in self.served_nation_tags() and getattr(destination_unit, "nation", None) != self.nation:
 				self._debug(f"Logistics assignment rejected: destination unit {destination_unit_id} not in nation {self.nation}")
 				return None
 			if getattr(destination_unit, "type", None) == 4:
@@ -1966,6 +1977,7 @@ class logisticsManager:
 			assignment["status"] = "active"
 
 		if assignment["phase"] == "loading":
+			train.status = 3  # Loading
 			province = self._get_province_object(source)
 			if province is None:
 				assignment["status"] = "failed"
@@ -2027,6 +2039,7 @@ class logisticsManager:
 			assignment["status"] = "active"
 
 		if assignment["phase"] == "unloading":
+			train.status = 4  # Unloading
 			province = self._get_province_object(destination)
 			if province is None:
 				assignment["status"] = "failed"
@@ -2063,6 +2076,10 @@ class logisticsManager:
 			if assignment.get("status") in ("completed", "failed", "cancelled"):
 				continue
 			self._execute_single_train_assignment_tick(assignment)
+			if not self._assignment_is_open(assignment):
+				train = self._get_train(assignment.get("train_id"))
+				if train is not None and train.status in (3, 4):
+					train.status = 0  # done loading/unloading: idle
 		self._release_vehicles_of_finished_player_orders(self.manual_train_assignments, "train_id", self._get_train)
 
 	def _execute_single_logistics_assignment_tick(self, assignment):
@@ -2125,6 +2142,7 @@ class logisticsManager:
 			assignment["status"] = "active"
 
 		if assignment["phase"] == "loading":
+			logistics_unit.status = 15  # Logistics work
 			province = self._get_province_object(source)
 			if province is None:
 				assignment["status"] = "failed"
@@ -2153,6 +2171,7 @@ class logisticsManager:
 					self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: nothing loaded")
 					return
 				assignment["phase"] = "to_destination"
+				logistics_unit.status = 1  # loaded: ready to march at once
 				self._debug(f"Logistics assignment {assignment.get('assignment_id')} switching to destination with partial load")
 				return
 
@@ -2170,6 +2189,7 @@ class logisticsManager:
 			free_capacity = max(0, capacity - current_suply)
 			if remaining_to_load <= 0 or free_capacity <= 0:
 				assignment["phase"] = "to_destination"
+				logistics_unit.status = 1  # loaded: ready to march at once
 				self._debug(f"Logistics assignment {assignment.get('assignment_id')} switching to destination phase")
 			return
 
@@ -2186,6 +2206,7 @@ class logisticsManager:
 			assignment["status"] = "active"
 
 		if assignment["phase"] == "unloading":
+			logistics_unit.status = 15  # Logistics work
 			remaining_to_deliver = max(0, int(min(assignment["target_amount"], assignment["loaded_amount"]) - assignment["delivered_amount"]))
 			carrier_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			unload_amount = min(1000, remaining_to_deliver, carrier_suply)
@@ -2236,6 +2257,10 @@ class logisticsManager:
 			if assignment.get("status") in ("completed", "failed", "cancelled"):
 				continue
 			self._execute_single_logistics_assignment_tick(assignment)
+			if not self._assignment_is_open(assignment):
+				logistics_unit = self._get_unit(assignment.get("logistics_unit_id"))
+				if logistics_unit is not None and logistics_unit.status == 15:
+					logistics_unit.status = 1  # done: deployed and ready for the next order
 		self._release_vehicles_of_finished_player_orders(self.manual_logistics_assignments, "logistics_unit_id", self._get_unit)
 
 	def _province_ammo_value(self, province):
@@ -2300,9 +2325,10 @@ class logisticsManager:
 	def _iter_nation_units(self):
 		if self.simulation is None:
 			return
+		served = self.served_nation_tags()
 		for army in self.simulation.armies.values():
 			for unit in army.units.values():
-				if getattr(unit, "nation", None) == self.nation:
+				if getattr(unit, "nation", None) in served:
 					yield unit
 
 	def _next_request_id(self):
@@ -2366,16 +2392,38 @@ class logisticsManager:
 
 		self._debug(f"Request generation done: {len(self.pending_supply_requests)} requests")
 
-	def _is_ai_controlled(self):
-		if self.simulation is None:
+	def _player_nation(self):
+		return getattr(self.simulation, "player_nation", None)
+
+	def defers_to_root(self):
+		"""A state's logistics are planned by its parent nation (BRA plans for RGS),
+		unless the player controls the state."""
+		if self.simulation is None or self.nation == self._player_nation():
 			return False
-		return self.nation != getattr(self.simulation, "player_nation", None)
+		root_tag = self.simulation._get_root_nation_tag(self.nation)
+		return root_tag != self.nation and self.simulation._get_logistics_manager(root_tag) is not None
+
+	def served_nation_tags(self):
+		"""Nations whose units and provinces this manager plans for."""
+		if self.simulation is None:
+			return [self.nation]
+		if self.defers_to_root():
+			return []
+		tags = [self.nation]
+		if self.simulation._get_root_nation_tag(self.nation) == self.nation:
+			for tag in self.simulation._get_nation_family_tags(self.nation):
+				if tag == self.nation:
+					continue
+				state_manager = self.simulation._get_logistics_manager(tag)
+				if state_manager is not None and state_manager.defers_to_root():
+					tags.append(tag)
+		return tags
 
 	def _controls_land_province(self, province_id):
 		province = self._get_province_object(province_id)
 		if province is None or province.iswater:
 			return False
-		return getattr(province, "controller", None) == self.nation
+		return getattr(province, "controller", None) in self.served_nation_tags()
 
 	def _nearest_controlled_rail_province(self, province_id, max_hops=3):
 		"""Closest province this nation controls that has a railroad, within max_hops."""
@@ -2397,41 +2445,11 @@ class logisticsManager:
 					queue.append((neighbor, distance + 1))
 		return None
 
-	def _ensure_ai_hubs(self):
-		"""AI nations place hubs themselves.
-
-		Hubs go at the capital, at every rail province with a civil industry (the
-		supply sources trains load from) and on the rail province nearest each unit.
-		"""
-		if not self._is_ai_controlled():
-			return
-		wanted = []
-		nation = self.simulation.nation_manager.get_nation(self.nation) if self.simulation.nation_manager else None
-		capital_id = nation.return_capital_id_int() if nation is not None else None
-		if capital_id is not None and self._controls_land_province(capital_id):
-			wanted.append(capital_id)
-		for province_id in self.suply_production:
-			province = self._get_province_object(province_id)
-			if province is not None and province.hasRailroad and self._controls_land_province(province_id):
-				wanted.append(province_id)
-		for unit in self._iter_nation_units() or []:
-			if getattr(unit, "type", None) == 4:
-				continue
-			hub_id = self._nearest_controlled_rail_province(getattr(unit, "location", None))
-			if hub_id is not None:
-				wanted.append(hub_id)
-		for province_id in wanted:
-			if province_id in self.logistics_hubs:
-				continue
-			province = self._get_province_object(province_id)
-			if province is not None:
-				province.set_logistic_hub(True)
-			self.simulation.set_logistics_hub(self.nation, province_id, True)
-			self._debug(f"AI placed logistics hub in province {province_id}")
-
 	def routine(self):
+		if self.defers_to_root():
+			# The parent nation plans this state's logistics; open orders still run each tick.
+			return
 		self._debug("Daily logistics routine start")
-		self._ensure_ai_hubs()
 		self.refresh_province_stockpiles()
 		self._collect_unit_supply_cycle()
 		self._generate_supply_requests()

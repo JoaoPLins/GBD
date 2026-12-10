@@ -1,0 +1,96 @@
+"""Decisions for everything the player doesn't control.
+
+Every nation the player isn't playing gets a NationAI. Like the player, a
+nation has two sides that decide separately:
+
+    nation -> GovernmentAI -> decisions -> simulation
+           -> ArmyAI       -> decisions -> simulation
+
+The AI only *decides*: it acts through the same simulation calls the player's
+UI uses (e.g. Simulation.set_logistics_hub), so the simulation stays the one
+place where game state changes.
+"""
+
+
+class GovernmentAI:
+    """Government decisions: budget, goals, events, confidence (not built yet)."""
+
+    def __init__(self, nation_ai):
+        self.nation_ai = nation_ai
+
+    def daily_decisions(self):
+        pass
+
+
+class ArmyAI:
+    """Army decisions. For now: where to put logistics hubs."""
+
+    def __init__(self, nation_ai):
+        self.nation_ai = nation_ai
+
+    @property
+    def simulation(self):
+        return self.nation_ai.simulation
+
+    @property
+    def tag(self):
+        return self.nation_ai.tag
+
+    def daily_decisions(self):
+        manager = self.simulation._get_logistics_manager(self.tag)
+        if manager is None or manager.defers_to_root():
+            # A state's army logistics are run by its parent nation (BRA runs RGS).
+            return
+        self.place_logistics_hubs(manager)
+
+    def place_logistics_hubs(self, manager):
+        """Hubs at the capitals, at rail provinces with a civil industry (where trains
+        load) and on the rail province nearest each unit (where trains unload)."""
+        wanted = []
+        for tag in manager.served_nation_tags():
+            nation = self.simulation.nation_manager.get_nation(tag)
+            capital_id = nation.return_capital_id_int() if nation is not None else None
+            if capital_id is not None and manager._controls_land_province(capital_id):
+                wanted.append(capital_id)
+        for province_id in manager.suply_production:
+            province = manager._get_province_object(province_id)
+            if province is not None and province.hasRailroad and manager._controls_land_province(province_id):
+                wanted.append(province_id)
+        for unit in manager._iter_nation_units() or []:
+            if getattr(unit, "type", None) == 4:
+                continue
+            hub_id = manager._nearest_controlled_rail_province(getattr(unit, "location", None))
+            if hub_id is not None:
+                wanted.append(hub_id)
+
+        for province_id in wanted:
+            if province_id in manager.logistics_hubs:
+                continue
+            province = manager._get_province_object(province_id)
+            if province is None:
+                continue
+            province.set_logistic_hub(True)
+            # Register the hub with the province's own nation (and through it, the parent).
+            self.simulation.set_logistics_hub(province.controller, province_id, True)
+            manager._debug(f"AI placed logistics hub in province {province_id}")
+
+
+class NationAI:
+    def __init__(self, tag, simulation):
+        self.tag = tag
+        self.simulation = simulation
+        self.government = GovernmentAI(self)
+        self.army = ArmyAI(self)
+
+    def daily_decisions(self):
+        self.government.daily_decisions()
+        self.army.daily_decisions()
+
+
+def create_nation_ais(simulation):
+    """One NationAI for every nation the player isn't playing."""
+    return {
+        nation.tag: NationAI(nation.tag, simulation)
+        for nation in simulation.nation_manager.get_all_nations()
+        if nation.tag != simulation.player_nation
+    }
