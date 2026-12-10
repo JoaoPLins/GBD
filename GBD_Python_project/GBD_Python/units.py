@@ -52,7 +52,9 @@ class Unit:
         self.unit_full_ammo = False
         self.ammo = 0
         self.officers = 0
-        self.guns = 0
+        self.equipment_kind = []
+        self.equipment_ammount = []
+        self.guns = 0 #arty cannon 
         self.fuel_horse = 0
         self.fuel = 0
         self.status = status
@@ -492,6 +494,15 @@ class Unit:
             new_amount = max(0, self.suply - self.suply_math)
             self.suply -= new_amount
             return new_amount
+
+    def add_equipment(self, equipment,ammount):
+
+        self.equipment_kind.append(equipment)
+        self.equipment_ammount.append(ammount)
+
+    
+        
+        
         
 class MergedUnit:
     
@@ -917,3 +928,26 @@ def load_starting_trains():
         trains[train_id] = train
     
     return trains
+
+class Equipment:
+    def __init__(self):
+
+        self.counter = 0
+        self.equipment_id[0]
+        self.equipment_name[0]
+        self.equipment_type[0]
+        self.equipment_DD[0]
+        self.equipment_DA[0]
+        self.equipment_image[0]
+        self.equipment_year[0]
+
+    def add_new_equipment(name,equipment_type,DD,DA,image,year):
+        self.counter=+1
+        self.equipment_id.append(self.counter)
+        self.equipment_name.append(name)
+        self.equipment_type.append(equipment_type)
+        self.equipment_DD.append(DD)
+        self.equipment_DA.append(DA)
+        self.equipment_image.append(image)
+        self.equipment_year.append(year)
+
