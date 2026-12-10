@@ -10,6 +10,7 @@ The CSV is the modding entry point: add a row to add a weapon. Columns:
     ad            artillery damage (fired from afar; the header "DA" also works)
     image         picture path
     year          year it becomes available
+    cost          optional: military-industry points per piece (blank: a default by type)
 
 Only the first word of each header counts, case ignored, so "DD (damage direct)"
 works as well as "dd". Rows without an id or a name are skipped with a warning,
@@ -34,6 +35,17 @@ EQUIPMENT_TYPE_NAMES = {
     5: "Shotgun",
 }
 
+# Production cost in military-industry points (the same points that make ammo) when the
+# "cost" column is left blank. A level-1 military industry makes 7,500-15,000 points a day.
+DEFAULT_COST_BY_TYPE = {
+    1: 100,     # rifle
+    2: 1500,    # machine gun
+    3: 10000,   # artillery
+    4: 50,      # pistol
+    5: 80,      # shotgun
+}
+FALLBACK_COST = 100
+
 # Other header spellings accepted for a column.
 COLUMN_ALIASES = {"da": "ad"}
 
@@ -48,6 +60,7 @@ class EquipmentType:
     ad: int
     image: str
     year: int
+    cost: int = FALLBACK_COST
 
     @property
     def type_name(self):
@@ -56,6 +69,12 @@ class EquipmentType:
     def power(self, count, artillery_fire=False):
         """Damage of count pieces: artillery damage when firing from afar, direct damage otherwise."""
         return (self.ad if artillery_fire else self.dd) * int(count)
+
+    def can_be_produced_by(self, nation_tags, year):
+        """Made by one of nation_tags (blank country_prod: anyone) and available by year."""
+        if self.country_prod and self.country_prod not in nation_tags:
+            return False
+        return self.year <= int(year)
 
 
 def _column_key(header):
@@ -103,6 +122,7 @@ def load_equipment(csv_path=DEFAULT_EQUIPMENT_CSV):
                     ad=_to_int(values.get("ad")),
                     image=(values.get("image") or "").strip(),
                     year=_to_int(values.get("year")),
+                    cost=_to_int(values.get("cost")) or DEFAULT_COST_BY_TYPE.get(_to_int(values.get("type")), FALLBACK_COST),
                 )
             except ValueError as error:
                 print(f"Equipment: skipping {csv_path.name} line {line_number}: {error}")

@@ -124,7 +124,7 @@ class Simulation(threading.Thread):
 			# - self.armies
 
 		if run_daily_province_tick:
-			self.game_map.run_daily_province_simulation()
+			self.game_map.run_daily_province_simulation(self.equipment_types)
 
 		self._process_mobilization()
 		self._process_movements()
@@ -656,6 +656,27 @@ class Simulation(threading.Thread):
 		from_food = min(needed, max(0, int(getattr(province, "food", 0) or 0)))
 		province.food -= from_food
 		unit.use_suply(needed - from_food)
+
+	def producible_equipment(self, nation_tag):
+		"""Equipment a nation's factories can make: made by it or its parent nation, and invented by now."""
+		tags = {nation_tag, self._get_root_nation_tag(nation_tag)}
+		return [
+			item for item in sorted(self.equipment_types.values(), key=lambda e: e.id)
+			if item.can_be_produced_by(tags, self.current_year)
+		]
+
+	def set_equipment_production(self, province_id, equipment_id, percent):
+		"""Set the share (0-100%) of a province's military industry spent on one equipment;
+		ammo gets the rest. Refused for equipment the province's controller can't make.
+		Returns the share actually set."""
+		province = self.game_map.get_province_object_by_id(province_id)
+		if province is None:
+			return 0
+		allowed = {item.id for item in self.producible_equipment(province.controller)}
+		if int(equipment_id) not in allowed:
+			return province.equipment_production.get(int(equipment_id), 0)
+		with self._state_lock:
+			return province.set_equipment_production(int(equipment_id), percent)
 
 	def equipment_stock(self, nation_tag):
 		"""A nation's equipment: {equipment_id: {"units": n, "provinces": n, "total": n}}.
@@ -2436,8 +2457,7 @@ class logisticsManager:
 				continue
 			for built in getattr(province, "buildings", []):
 				if getattr(built, "building_type", None) == 7:
-					production_factor = getattr(built, "building_level", 1) * (getattr(built, "production", 100) / 100)
-					total_ammo += int(15000 * production_factor)
+					total_ammo += built.military_output_points() * province.ammo_production_percent // 100
 		return total_ammo
 
 	def _build_supply_entry(self, unit):

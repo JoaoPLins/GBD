@@ -7,6 +7,7 @@ from shapely.ops import unary_union
 
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow
+from industryWindow import IndustryWindow
 from unitCreationWindow import UnitCreationWindow
 
 
@@ -76,6 +77,7 @@ class Graphics:
         self._map_mode_button_rects: list = []  # (rect, mode key)
         
         self.logistics_window = LogisticsWindow(self)
+        self.industry_window = IndustryWindow(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
         # Load base map if available
@@ -2328,14 +2330,16 @@ class Graphics:
         self.draw_units()
 
         # Map mode buttons and legend (hidden under the logistics window).
-        if self.logistics_window.open:
+        if self.logistics_window.open or self.industry_window.open:
             self._map_mode_button_rects = []
         else:
             self._draw_map_mode_bar()
 
         # Logistics window (over the map, beside the side panel) and its button.
         self.logistics_window.draw_open_button()
+        self.industry_window.draw_open_button()
         self.logistics_window.draw()
+        self.industry_window.draw()
 
         # Draw UI on top of all world elements
         self._draw_ui_overlay()

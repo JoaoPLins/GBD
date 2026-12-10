@@ -2,6 +2,15 @@ import random
 
 from equipment import add_stock, remove_stock
 
+BUILDING_NAMES = {
+    1: "Port", 2: "Shipyard", 3: "Civil industry", 4: "Farm", 5: "Army base", 6: "Airbase",
+    7: "Military industry", 8: "Fuel industry", 9: "Fort", 10: "Warehouse", 11: "City center", 12: "Mine",
+}
+
+# Daily output of a level-1 building at 100% efficiency.
+CIVIL_INDUSTRY_SUPLY = 8000
+MILITARY_INDUSTRY_POINTS = 15000
+
 
 
 class building:
@@ -21,6 +30,8 @@ class building:
         self.ammo_storage = 0
         # Equipment kept in this building, by equipment id: {equipment_id: count}.
         self.equipment = {}
+        # Military industry: points put toward each equipment id that don't yet make a whole piece.
+        self.production_progress = {}
         self.suply_storage = 0
 
         if self.building_type == 5 : 
@@ -34,7 +45,39 @@ class building:
         if self.building_type == 10:
             self.storage_capacity = 1000 * self.building_level
         
-    def production_update(self):
+    @property
+    def name(self):
+        return BUILDING_NAMES.get(self.building_type, f"Building {self.building_type}")
+
+    def production_factor(self):
+        return self.building_level * (self.production / 100)
+
+    def military_output_points(self):
+        """Military industry output per day, shared between ammo and equipment."""
+        if self.building_type != 7:
+            return 0
+        return int(MILITARY_INDUSTRY_POINTS * self.production_factor())
+
+    def produce_equipment(self, mix, equipment_types):
+        """Turn this factory's equipment share of the day into pieces; returns {id: pieces made}.
+
+        mix is {equipment_id: percent}. Points that don't yet make a whole piece carry over."""
+        made = {}
+        points = self.military_output_points()
+        for equipment_id, percent in mix.items():
+            item = equipment_types.get(equipment_id)
+            if item is None or percent <= 0 or points <= 0:
+                continue
+            cost = max(1, item.cost)
+            progress = self.production_progress.get(equipment_id, 0) + points * percent // 100
+            pieces = progress // cost
+            self.production_progress[equipment_id] = progress - pieces * cost
+            if pieces:
+                add_stock(self.equipment, equipment_id, pieces)
+                made[equipment_id] = pieces
+        return made
+
+    def production_update(self, ammo_percent=100):
         # Keep production as a multiplier in [0.5, 1.0] with current random setup.
         production_factor = self.building_level * (self.production / 100)
 
@@ -50,8 +93,8 @@ class building:
             # farm produces food directly
             produced_food = int(50 * production_factor)
         elif self.building_type == 7:
-            # military industry produces ammo that is stored in this building
-            self.ammo_storage += int(15000 * production_factor)
+            # military industry: its ammo share of the day is stored in this building
+            self.ammo_storage += self.military_output_points() * ammo_percent // 100
         elif self.building_type == 8:
             # fuel industry produces fuel directly
             produced_fuel = int(500 * production_factor)
@@ -186,8 +229,45 @@ class Province:
 
         self.logistic_hub = False
 
+        # What the military industry makes besides ammo: {equipment_id: percent of output}.
+        self.equipment_production = {}
 
-    def sim_update(self):
+    # --- Military production mix ---------------------------------------------
+    # equipment_production is {equipment_id: percent}; ammo gets what's left of 100%.
+
+    @property
+    def ammo_production_percent(self):
+        return max(0, 100 - sum(self.equipment_production.values()))
+
+    def set_equipment_production(self, equipment_id, percent):
+        """Set an equipment's share of military output; ammo gives or takes the difference.
+        The share is capped so the total never goes above 100%. Returns the share set."""
+        current = self.equipment_production.get(equipment_id, 0)
+        percent = max(0, min(int(percent), current + self.ammo_production_percent))
+        if percent:
+            self.equipment_production[equipment_id] = percent
+        else:
+            self.equipment_production.pop(equipment_id, None)
+        return percent
+
+    def military_output_points(self):
+        return sum(b.military_output_points() for b in self.buildings)
+
+    def daily_production_estimate(self, equipment_types):
+        """What this province makes in a day: supply, ammo, and pieces per equipment id."""
+        points = self.military_output_points()
+        equipment = {}
+        for equipment_id, percent in self.equipment_production.items():
+            item = equipment_types.get(equipment_id)
+            if item is not None:
+                equipment[equipment_id] = points * percent / 100 / max(1, item.cost)
+        return {
+            "suply": sum(int(CIVIL_INDUSTRY_SUPLY * b.production_factor()) for b in self.buildings if b.building_type == 3),
+            "ammo": points * self.ammo_production_percent // 100,
+            "equipment": equipment,
+        }
+
+    def sim_update(self, equipment_types=None):
         #this is where we will update the province day tick, it will calculate the the new suply, the new fuel and food, and so on. 
         #first check the production of the buildings.
         produced_food = 0
@@ -195,8 +275,11 @@ class Province:
         produced_suply = 0
         recruits = 0
 
+        ammo_percent = self.ammo_production_percent
         for building in self.buildings:
-            food_gain, fuel_gain, suply_gain  = building.production_update()
+            food_gain, fuel_gain, suply_gain  = building.production_update(ammo_percent)
+            if equipment_types and self.equipment_production:
+                building.produce_equipment(self.equipment_production, equipment_types)
             produced_food += food_gain
             produced_fuel += fuel_gain
             produced_suply += suply_gain

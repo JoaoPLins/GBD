@@ -351,6 +351,8 @@ class Game:
                 if event.y != 0:
                     if self.graphics.logistics_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.industry_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     self.graphics.scroll_people_overlay(event.y * -3)
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 creation_window = self.graphics.unit_creation_window
@@ -362,6 +364,11 @@ class Game:
                 if event.button == 1 and logistics_window.handle_click(*event.pos):
                     continue
                 if logistics_window.rect is not None and logistics_window.rect.collidepoint(event.pos):
+                    continue
+                industry_window = self.graphics.industry_window
+                if event.button == 1 and industry_window.handle_click(*event.pos):
+                    continue
+                if industry_window.rect is not None and industry_window.rect.collidepoint(event.pos):
                     continue
                 if event.button == 1 and self.graphics.handle_map_mode_click(*event.pos):
                     continue
@@ -538,6 +545,10 @@ class Game:
                 if logistics_rect is not None and logistics_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
+                industry_rect = self.graphics.industry_window.rect
+                if industry_rect is not None and industry_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
                 if event.button == 1 and self._drag_select_active:
                     self._drag_select_current = event.pos
                     if self._drag_select_moved:
@@ -668,6 +679,10 @@ class Game:
                     self.graphics.logistics_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.logistics_window.open:
                     self.graphics.logistics_window.close()
+                elif event.key == pygame.K_i:
+                    self.graphics.industry_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.industry_window.open:
+                    self.graphics.industry_window.close()
                 elif event.key == pygame.K_TAB:
                     self.graphics.cycle_map_mode()
                 elif event.key == pygame.K_F3:

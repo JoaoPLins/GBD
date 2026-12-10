@@ -225,10 +225,10 @@ class Map():
         for prov_obj in self.provinceObjects:
             prov_obj.load_extra_data()
 
-    def run_daily_province_simulation(self):
+    def run_daily_province_simulation(self, equipment_types=None):
         """Run one daily simulation step for every province object."""
         for prov_obj in self.provinceObjects:
-            prov_obj.sim_update()
+            prov_obj.sim_update(equipment_types)
 
     def initialize_startup_unit_province_data(self, armies):
         """Startup-only initialization for provinces based on loaded units.
