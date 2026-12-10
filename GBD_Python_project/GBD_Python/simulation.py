@@ -58,7 +58,14 @@ class Simulation(threading.Thread):
 
 		self._stop_event = threading.Event()
 		self._pause_event = threading.Event()
-		self._state_lock = threading.Lock()
+		# Reentrant so a whole tick (or a whole UI frame) can hold it while the
+		# smaller locked sections inside still work. Use `state_lock` from other threads.
+		self._state_lock = threading.RLock()
+
+	@property
+	def state_lock(self):
+		"""Lock to hold while reading or changing shared game state from another thread."""
+		return self._state_lock
 
 	def run(self) -> None:
 		"""Main simulation loop based on monotonic time."""
@@ -74,7 +81,9 @@ class Simulation(threading.Thread):
 			now = time.monotonic()
 
 			if now >= next_tick_time:
-				self._advance_one_tick()
+				# Hold the lock for the whole tick so the UI never sees a half-finished hour.
+				with self._state_lock:
+					self._advance_one_tick()
 				next_tick_time += tick_interval
 
 				# If delayed, recover smoothly without executing an excessive burst.

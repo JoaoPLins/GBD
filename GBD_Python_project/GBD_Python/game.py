@@ -648,12 +648,16 @@ class Game:
 
         try:
             while self.running:
-                self.event_handler()
+                # Input and drawing read and change the same state the simulation
+                # thread updates, so do them while holding the simulation lock.
+                with self.simulation.state_lock:
+                    self.event_handler()
 
-                self.key_handler()
+                    self.key_handler()
 
-                self.graphics.draw()
+                    self.graphics.draw()
 
+                # Wait for the next frame outside the lock so the simulation can tick.
                 clock.tick(60)
         finally:
             self.simulation.stop()
