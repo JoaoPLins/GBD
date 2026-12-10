@@ -39,10 +39,10 @@ def make_game(recruits=500):
 def test_creates_named_unit_of_chosen_type_with_target_size():
     game, _ = make_game()
 
-    unit, message = game.create_unit_in_province(PROVINCE_ID, "1st Canelones Rifles", 2, 400)
+    unit, message = game.create_unit_in_province(PROVINCE_ID, "Canelones Rifles", 2, 400)
 
     assert unit is not None, message
-    assert unit.name == "1st Canelones Rifles"
+    assert unit.name == "1st Canelones Rifles"  # national number goes in front
     assert unit.type == 2
     assert unit.soldiers == 100  # first draft of recruits
     assert unit.targetsize == 400  # fills to this at home
@@ -79,4 +79,31 @@ def test_rejects_bad_target_and_empty_province():
 def test_blank_name_gets_a_default():
     game, _ = make_game()
     unit, _ = game.create_unit_in_province(PROVINCE_ID, "   ", 1, 100)
-    assert unit.name.strip()
+    assert unit.name == "1st Canelones Unit"
+
+
+def test_national_number_counts_up_and_is_never_reused():
+    game, _ = make_game()
+    names = [game.create_unit_in_province(PROVINCE_ID, "Rifles", 1, 10)[0].name for _ in range(4)]
+    assert names == ["1st Rifles", "2nd Rifles", "3rd Rifles", "4th Rifles"]
+
+    # Losing a unit doesn't free its number.
+    army = next(iter(game.armies.values()))
+    army.units.pop(next(iter(army.units)))
+    assert game.create_unit_in_province(PROVINCE_ID, "Rifles", 1, 10)[0].name == "5th Rifles"
+
+
+def test_numbering_starts_after_the_units_a_nation_already_has():
+    game, _ = make_game()
+    for _ in range(11):
+        game.create_unit_in_province(PROVINCE_ID, "Old", 1, 10)
+    fresh = make_game()[0]
+    fresh.armies = game.armies  # 11 existing units, no counter yet
+    assert fresh.peek_unit_number("URU") == 12
+    assert fresh.create_unit_in_province(PROVINCE_ID, "New", 1, 10)[0].name == "12th New"
+    assert fresh.peek_unit_number("ARG") == 1  # each nation counts its own
+
+
+def test_ordinals():
+    assert [Game.ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22, 101, 111, 112)] == [
+        "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st", "111th", "112th"]

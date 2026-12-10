@@ -156,20 +156,26 @@ class UnitCreationWindow:
         if enabled:
             self._buttons.append((rect, action))
 
-    def _field(self, rect, text, placeholder, focused, on_click):
+    def _field(self, rect, text, placeholder, focused, on_click, prefix=""):
+        """Text box. prefix is fixed text in front (the unit's national number)."""
         screen = self.graphics.screen
         font = self.graphics.ui_font
         pygame.draw.rect(screen, FIELD_BG, rect)
         theme.draw_bevel(screen, rect, inset=True)
         if focused:
             pygame.draw.rect(screen, FIELD_FOCUS, rect, 1)
+        x = rect.left + 8
+        if prefix:
+            prefix_label = font.render(prefix, True, theme.PANEL_HEADER)
+            screen.blit(prefix_label, prefix_label.get_rect(midleft=(x, rect.centery)))
+            x += prefix_label.get_width() + font.size(" ")[0]
         shown = text if text else placeholder
         color = theme.PANEL_TEXT if text else theme.PANEL_TEXT_DIM
-        shown = self.graphics._fit_text_with_font(font, shown, rect.width - 16)
+        shown = self.graphics._fit_text_with_font(font, shown, rect.right - 8 - x)
         label = font.render(shown, True, color)
-        screen.blit(label, label.get_rect(midleft=(rect.left + 8, rect.centery)))
+        screen.blit(label, label.get_rect(midleft=(x, rect.centery)))
         if focused and (pygame.time.get_ticks() // 500) % 2 == 0:
-            x = rect.left + 8 + (font.size(text)[0] if text else 0)
+            x = x + (font.size(text)[0] if text else 0)
             pygame.draw.line(screen, theme.PANEL_TEXT, (x + 1, rect.top + 5), (x + 1, rect.bottom - 6))
         self._buttons.append((rect, on_click))
 
@@ -250,7 +256,8 @@ class UnitCreationWindow:
             y += field_h + 10
         name_rect, type_rect, target_rect = rows
 
-        self._field(name_rect, self.name_text, self.default_name(), self.focus == "name", self._focus("name"))
+        prefix = self.game.ordinal(self.game.peek_unit_number(self.game.nation))
+        self._field(name_rect, self.name_text, self.default_name(), self.focus == "name", self._focus("name"), prefix=prefix)
         self._field(target_rect, self.target_text, str(DEFAULT_TARGET_SIZE), self.focus == "target", self._focus("target"))
 
         try:
@@ -300,6 +307,11 @@ class UnitCreationWindow:
         for path in (f"flags/{nation}.png", f"flags/{nation}.jpg"):
             image = self.graphics.load_image(path)
             if image is not None:
+                # Hang the flag upright to fill the tall box. Rotating and then
+                # mirroring keeps the emblem in the top-left corner, as on a
+                # banner hung vertically.
+                if image.get_width() > image.get_height():
+                    image = pygame.transform.flip(pygame.transform.rotate(image, -90), True, False)
                 flag = self.graphics._get_scaled_surface_to_fit(image, max_w, max_h)
                 break
         self._flag_cache = ((nation, max_w, max_h), flag)

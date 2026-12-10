@@ -117,6 +117,35 @@ class Game:
 
         return self._get_next_army_id()
 
+    @staticmethod
+    def ordinal(number):
+        """1 -> "1st", 2 -> "2nd", 11 -> "11th", 23 -> "23rd"."""
+        number = int(number)
+        if 10 <= number % 100 <= 20:
+            suffix = "th"
+        else:
+            suffix = {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+        return f"{number}{suffix}"
+
+    def peek_unit_number(self, nation):
+        """The national number the nation's next new unit will get.
+
+        Counting starts after the units the nation already has, and a number
+        is never handed out twice, even after a unit is lost.
+        """
+        counters = self.__dict__.setdefault("unit_numbers", {})
+        if nation not in counters:
+            counters[nation] = sum(
+                1 for army in self.armies.values() for unit in army.units.values()
+                if getattr(unit, "nation", None) == nation
+            )
+        return counters[nation] + 1
+
+    def _take_unit_number(self, nation):
+        number = self.peek_unit_number(nation)
+        self.unit_numbers[nation] = number
+        return number
+
     def create_unit_in_province(self, province_id, name, type_of_unit, target_size):
         """Raise a new unit from a province's recruits.
 
@@ -142,7 +171,9 @@ class Game:
         if recruit_count <= 0:
             return None, "No recruits available in this province."
 
-        name = str(name).strip() or f"Unit {province_id}"
+        base_name = str(name).strip() or f"{province.get('name', province_id)} Unit"
+        number = self._take_unit_number(self.nation)
+        name = f"{self.ordinal(number)} {base_name}"
         is_logistics = int(type_of_unit) == 4
         unit = self.create_unit(
             name=name,
