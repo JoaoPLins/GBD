@@ -117,38 +117,49 @@ class Game:
 
         return self._get_next_army_id()
 
-    def create_unit_from_selected_province(self):
-        """Create a new infantry unit from the selected province recruits."""
-        if not self.province_selected:
+    def create_unit_in_province(self, province_id, name, type_of_unit, target_size):
+        """Raise a new unit from a province's recruits.
+
+        The unit starts with up to 100 recruits and fills up to target_size
+        while it stays quartered at home. Returns (unit or None, message).
+        """
+        if not province_id:
             return None, "Select a province first."
 
-        province = self.map.get_province_by_id(self.province_selected)
-        province_obj = self.map.get_province_object_by_id(self.province_selected)
+        province = self.map.get_province_by_id(province_id)
+        province_obj = self.map.get_province_object_by_id(province_id)
         if province is None or province_obj is None:
             return None, "Selected province is unavailable."
 
         if not self.graphics.can_create_unit_in_selected_province(province, province_obj):
             return None, "This province cannot create a unit right now."
 
-        recruit_count = min(100, int(getattr(province_obj, "province_recruits", 0)))
+        target_size = int(target_size)
+        if target_size <= 0:
+            return None, "Target size must be greater than 0."
+
+        recruit_count = min(100, target_size, int(getattr(province_obj, "province_recruits", 0)))
         if recruit_count <= 0:
             return None, "No recruits available in this province."
 
-        army_id = self._get_player_army_id()
+        name = str(name).strip() or f"Unit {province_id}"
+        is_logistics = int(type_of_unit) == 4
         unit = self.create_unit(
-            name=f"Recruit Unit {self.province_selected}",
+            name=name,
             nation=self.nation,
-            location=self.province_selected,
-            home=self.province_selected,
-            army=army_id,
+            location=province_id,
+            home=province_id,
+            army=self._get_player_army_id(),
             soldiers=recruit_count,
-            type_of_unit=1,
+            type_of_unit=int(type_of_unit),
             leader_id=0,
             reserve=0,
-            logistics=0,
+            # Logistics companies get horse wagons to carry supply for others.
+            logistics=max(50, recruit_count // 2) if is_logistics else 0,
             suply=10,
             status=1,
         )
+        unit.targetsize = target_size
 
         province_obj.add_soldiers(recruit_count)
         if unit.id not in province_obj.units_in_here:
@@ -159,50 +170,7 @@ class Game:
         self.unit_selected = unit.id
         self.unit_multi_selected = [unit.id]
         self.train_selected = None
-        return unit, f"Created unit {unit.id}."
-
-    def create_logistics_unit_from_selected_province(self):
-        """Create a new logistics unit from the selected province recruits."""
-        if not self.province_selected:
-            return None, "Select a province first."
-
-        province = self.map.get_province_by_id(self.province_selected)
-        province_obj = self.map.get_province_object_by_id(self.province_selected)
-        if province is None or province_obj is None:
-            return None, "Selected province is unavailable."
-
-        if not self.graphics.can_create_unit_in_selected_province(province, province_obj):
-            return None, "This province cannot create a unit right now."
-
-        recruit_count = min(100, int(getattr(province_obj, "province_recruits", 0)))
-        if recruit_count <= 0:
-            return None, "No recruits available in this province."
-
-        army_id = self._get_player_army_id()
-        unit = self.create_logistics_unit(
-            nation=self.nation,
-            location=self.province_selected,
-            home=self.province_selected,
-            army=army_id,
-            name=f"Logistics Unit {self.province_selected}",
-            soldiers=recruit_count,
-            leader_id=0,
-            reserve=0,
-            logistics=max(50, recruit_count // 2),
-            suply=10,
-            status=1,
-        )
-
-        province_obj.add_soldiers(recruit_count)
-        if unit.id not in province_obj.units_in_here:
-            province_obj.units_in_here.append(unit.id)
-        if unit.id not in province_obj.units_from_here:
-            province_obj.units_from_here.append(unit.id)
-
-        self.unit_selected = unit.id
-        self.unit_multi_selected = [unit.id]
-        self.train_selected = None
-        return unit, f"Created logistics unit {unit.id}."
+        return unit, f"Created {name} ({unit.id})."
 
     def create_unit(
         self,
@@ -341,11 +309,18 @@ class Game:
                     if (dx * dx + dy * dy) >= 64:
                         self._drag_select_moved = True
             elif event.type == pygame.MOUSEWHEEL:
+                if self.graphics.unit_creation_window.open:
+                    continue
                 if event.y != 0:
                     if self.graphics.logistics_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     self.graphics.scroll_people_overlay(event.y * -3)
             elif event.type == pygame.MOUSEBUTTONDOWN:
+                creation_window = self.graphics.unit_creation_window
+                if creation_window.open:
+                    if event.button == 1:
+                        creation_window.handle_click(*event.pos)
+                    continue
                 logistics_window = self.graphics.logistics_window
                 if event.button == 1 and logistics_window.handle_click(*event.pos):
                     continue
@@ -383,14 +358,7 @@ class Game:
                         continue
 
                     if self.graphics.is_province_create_unit_panel_point(mx, my):
-                        created_unit, message = self.create_unit_from_selected_province()
-                        print(message)
-                        self._drag_select_active = False
-                        continue
-
-                    if self.graphics.is_province_create_logistics_panel_point(mx, my):
-                        created_unit, message = self.create_logistics_unit_from_selected_province()
-                        print(message)
+                        self.graphics.unit_creation_window.open_for(self.province_selected)
                         self._drag_select_active = False
                         continue
 
@@ -521,6 +489,9 @@ class Game:
                             self.graphics._unit_status_dropdown_open = False
                             self.graphics.end_unit_target_size_input()
             elif event.type == pygame.MOUSEBUTTONUP:
+                if self.graphics.unit_creation_window.open:
+                    self._drag_select_active = False
+                    continue
                 logistics_rect = self.graphics.logistics_window.rect
                 if logistics_rect is not None and logistics_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
@@ -612,6 +583,8 @@ class Game:
                         print("Select a unit first with left click.")
                     
             elif event.type == pygame.KEYDOWN:
+                if self.graphics.unit_creation_window.handle_key(event):
+                    continue
                 selected_unit = self.graphics.get_unit_by_id(self.unit_selected) if self.unit_selected else None
                 if (
                     selected_unit is not None

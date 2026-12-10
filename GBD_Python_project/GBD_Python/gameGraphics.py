@@ -7,6 +7,7 @@ from shapely.ops import unary_union
 
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow
+from unitCreationWindow import UnitCreationWindow
 
 
 class Graphics:
@@ -47,7 +48,6 @@ class Graphics:
         self._train_screen_rects: Dict[str, pygame.Rect] = {}
         self._train_draw_order: list[str] = []
         self._province_create_unit_button_rect: Optional[pygame.Rect] = None
-        self._province_create_logistics_button_rect: Optional[pygame.Rect] = None
         self._province_logistics_hub_checkbox_rect: Optional[pygame.Rect] = None
         self._province_target_suply_minus_rect: Optional[pygame.Rect] = None
         self._province_target_suply_plus_rect: Optional[pygame.Rect] = None
@@ -75,6 +75,7 @@ class Graphics:
         self._map_mode_button_rects: list = []  # (rect, mode key)
         
         self.logistics_window = LogisticsWindow(self)
+        self.unit_creation_window = UnitCreationWindow(self)
 
         # Load base map if available
         self._load_base_map()
@@ -1096,10 +1097,6 @@ class Graphics:
         """Return True when a click lands on the province recruit button."""
         return self._province_create_unit_button_rect is not None and self._province_create_unit_button_rect.collidepoint(sx, sy)
 
-    def is_province_create_logistics_panel_point(self, sx: int, sy: int) -> bool:
-        """Return True when a click lands on the province logistics recruit button."""
-        return self._province_create_logistics_button_rect is not None and self._province_create_logistics_button_rect.collidepoint(sx, sy)
-
     def is_province_logistics_hub_checkbox_point(self, sx: int, sy: int) -> bool:
         """Return True when a click lands on the province logistics hub checkbox."""
         return self._province_logistics_hub_checkbox_rect is not None and self._province_logistics_hub_checkbox_rect.collidepoint(sx, sy)
@@ -1866,7 +1863,6 @@ class Graphics:
         self._unit_target_size_input_rect = None
         self._unit_target_size_input_active = False
         self._province_create_unit_button_rect = None
-        self._province_create_logistics_button_rect = None
         self._province_logistics_hub_checkbox_rect = None
         self._province_target_suply_minus_rect = None
         self._province_target_suply_plus_rect = None
@@ -1874,7 +1870,6 @@ class Graphics:
         if not selected_province_id:
             self._people_button_rect = None
             self._province_create_unit_button_rect = None
-            self._province_create_logistics_button_rect = None
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
@@ -1883,7 +1878,6 @@ class Graphics:
         province = self.game.map.get_province_by_id(selected_province_id)
         if province is None:
             self._province_create_unit_button_rect = None
-            self._province_create_logistics_button_rect = None
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
@@ -1912,7 +1906,6 @@ class Graphics:
 
         if province_obj is None:
             self._province_create_unit_button_rect = None
-            self._province_create_logistics_button_rect = None
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
@@ -1994,10 +1987,6 @@ class Graphics:
 
         self._province_create_unit_button_rect = pygame.Rect(btn_x, btn_y, btn_w, btn_h)
         theme.draw_button(self.screen, self._province_create_unit_button_rect, "Create Unit", self.ui_font, enabled=can_create, accent=(74, 98, 70))
-        btn_y += btn_h + 6
-
-        self._province_create_logistics_button_rect = pygame.Rect(btn_x, btn_y, btn_w, btn_h)
-        theme.draw_button(self.screen, self._province_create_logistics_button_rect, "Create Logi", self.ui_font, enabled=can_create, accent=(104, 90, 62))
         btn_y += btn_h + 6
 
         self._people_button_rect = pygame.Rect(btn_x, btn_y, btn_w, btn_h)
@@ -2328,6 +2317,7 @@ class Graphics:
         # Draw UI on top of all world elements
         self._draw_ui_overlay()
         self._draw_people_overlay()
+        self.unit_creation_window.draw()
 
         if getattr(self.game, "_drag_select_active", False):
             start = getattr(self.game, "_drag_select_start", None)

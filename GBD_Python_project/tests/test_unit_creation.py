@@ -1,0 +1,82 @@
+"""Creating a unit from the creation window: name, type and target size.
+
+The unit starts with up to 100 of the province's recruits and keeps the
+player's target size, which it fills while quartered at home.
+"""
+from GBD_Python.game import Game
+from GBD_Python.provinces import Province
+
+PROVINCE_ID = 14
+
+
+class FakeMap:
+    def __init__(self, province):
+        self.province = province
+
+    def get_province_by_id(self, province_id):
+        return {"id": province_id, "name": "Canelones"} if province_id == PROVINCE_ID else None
+
+    def get_province_object_by_id(self, province_id):
+        return self.province if province_id == PROVINCE_ID else None
+
+
+class FakeGraphics:
+    def can_create_unit_in_selected_province(self, province, province_obj):
+        return getattr(province_obj, "province_recruits", 0) > 0
+
+
+def make_game(recruits=500):
+    province = Province(PROVINCE_ID, "Canelones", "URU", "URU", 0, 0, 1)
+    province.province_recruits = recruits
+    game = Game.__new__(Game)  # skip pygame and map loading
+    game.map = FakeMap(province)
+    game.graphics = FakeGraphics()
+    game.armies = {}
+    game.nation = "URU"
+    return game, province
+
+
+def test_creates_named_unit_of_chosen_type_with_target_size():
+    game, _ = make_game()
+
+    unit, message = game.create_unit_in_province(PROVINCE_ID, "1st Canelones Rifles", 2, 400)
+
+    assert unit is not None, message
+    assert unit.name == "1st Canelones Rifles"
+    assert unit.type == 2
+    assert unit.soldiers == 100  # first draft of recruits
+    assert unit.targetsize == 400  # fills to this at home
+    assert unit.location == unit.home == PROVINCE_ID
+    assert game.unit_selected == unit.id
+
+
+def test_small_target_takes_only_what_it_needs():
+    game, _ = make_game()
+    unit, _ = game.create_unit_in_province(PROVINCE_ID, "Escort", 1, 40)
+    assert unit.soldiers == 40
+    assert unit.targetsize == 40
+
+
+def test_logistics_units_get_wagons_others_do_not():
+    game, _ = make_game()
+    logistics, _ = game.create_unit_in_province(PROVINCE_ID, "Wagons", 4, 100)
+    infantry, _ = game.create_unit_in_province(PROVINCE_ID, "Rifles", 1, 100)
+    assert logistics.type == 4 and logistics.transport_H > 0
+    assert infantry.transport_H == 0
+
+
+def test_rejects_bad_target_and_empty_province():
+    game, _ = make_game()
+    unit, message = game.create_unit_in_province(PROVINCE_ID, "None", 1, 0)
+    assert unit is None and "greater than 0" in message
+
+    game, _ = make_game(recruits=0)
+    unit, _ = game.create_unit_in_province(PROVINCE_ID, "None", 1, 100)
+    assert unit is None
+    assert game.armies == {}
+
+
+def test_blank_name_gets_a_default():
+    game, _ = make_game()
+    unit, _ = game.create_unit_in_province(PROVINCE_ID, "   ", 1, 100)
+    assert unit.name.strip()
