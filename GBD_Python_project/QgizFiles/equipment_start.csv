@@ -1,0 +1,13 @@
+equipment id,tag,unit id,province id,ammount
+1,URU,1,0,100
+4,URU,2,0,100
+1,URU,3,0,300
+1,RGS,4,0,1000
+1,URU,5,0,600
+1,URU,6,0,400
+2,URU,6,0,5
+1,URU,7,0,500
+1,URU,8,0,500
+1,URU,9,0,500
+1,URU,10,0,500
+1,URU,0,1,6495

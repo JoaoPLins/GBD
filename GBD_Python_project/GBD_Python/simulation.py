@@ -657,6 +657,29 @@ class Simulation(threading.Thread):
 		province.food -= from_food
 		unit.use_suply(needed - from_food)
 
+	def equipment_stock(self, nation_tag):
+		"""A nation's equipment: {equipment_id: {"units": n, "provinces": n, "total": n}}.
+
+		"units" is what its units carry; "provinces" is what is stored in the buildings
+		of the provinces it controls."""
+		stock = {}
+
+		def add(equipment_id, where, count):
+			entry = stock.setdefault(equipment_id, {"units": 0, "provinces": 0, "total": 0})
+			entry[where] += count
+			entry["total"] += count
+
+		for army in self.armies.values():
+			for unit in army.units.values():
+				if unit.nation == nation_tag:
+					for equipment_id, count in unit.equipment.items():
+						add(equipment_id, "units", count)
+		for province in getattr(self.game_map, "provinceObjects", []):
+			if province.controller == nation_tag:
+				for equipment_id, count in province.equipment.items():
+					add(equipment_id, "provinces", count)
+		return stock
+
 	def equip_unit_from_province(self, unit_id, equipment_id, count):
 		"""Hand count of equipment_id from the province's stock to a unit standing in it.
 

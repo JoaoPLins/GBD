@@ -113,3 +113,53 @@ def test_add_equipment_on_a_unit(sim):
     unit.add_equipment(1, 50)
     unit.add_equipment(4, 10)
     assert unit.equipment == {1: 150, 4: 10}
+
+
+# --- Stock kept in buildings, starting stock CSV, stock overview -------------
+
+from equipment import DEFAULT_EQUIPMENT_START_CSV, load_starting_equipment  # noqa: E402
+
+
+def test_province_equipment_is_kept_in_a_building(sim):
+    province = sim.game_map.get_province_object_by_id(1)  # Montevideo: has an army base
+    province.add_equipment(1, 50)
+    storage = province.equipment_storage_building()
+    assert storage.building_type in (10, 5, 9)
+    assert storage.equipment == {1: 50}
+    assert province.equipment == {1: 50}
+
+
+def test_province_without_storage_building_cannot_hold_equipment(sim):
+    province = sim.game_map.get_province_object_by_id(1)
+    province.buildings = [b for b in province.buildings if b.building_type not in (10, 5, 9)]
+    assert province.add_equipment(1, 50) == 0
+    assert province.equipment == {}
+
+
+def test_game_starting_equipment_csv(sim):
+    applied = load_starting_equipment(sim.equipment_types, sim.armies, sim.game_map, DEFAULT_EQUIPMENT_START_CSV)
+    assert applied == 12
+    assert sim._find_unit_by_id("unit6").equipment == {1: 400, 2: 5}   # rifles and Canet guns
+    assert sim._find_unit_by_id("unit4").equipment == {1: 1000}        # the RGS infantry
+    assert sim.game_map.get_province_object_by_id(1).equipment == {1: 6495}
+
+    uruguay = sim.equipment_stock("URU")
+    assert uruguay[1] == {"units": 3400, "provinces": 6495, "total": 9895}
+    assert uruguay[2]["units"] == 5 and uruguay[4]["units"] == 100
+
+
+def test_bad_starting_rows_are_skipped(sim, tmp_path, capsys):
+    path = tmp_path / "equipment_start.csv"
+    path.write_text(
+        "equipment id,tag,unit id,province id,ammount\n"
+        "99,URU,1,0,10\n"      # unknown equipment
+        "1,BRA,1,0,10\n"       # unit1 is Uruguayan
+        "1,URU,0,0,10\n"       # neither a unit nor a province
+        "1,URU,1,1,10\n"       # both
+        "1,URU,999,0,10\n"     # no such unit
+        "1,URU,1,0,10\n",      # fine
+        encoding="utf-8",
+    )
+    assert load_starting_equipment(sim.equipment_types, sim.armies, sim.game_map, path) == 1
+    assert capsys.readouterr().out.count("skipping") == 5
+    assert sim._find_unit_by_id("unit1").equipment == {1: 10}

@@ -4,7 +4,7 @@ from nations import NationManager
 
 from units import create_logistics_unit, create_unit, load_starting_trains, load_starting_units
 from simulation import Simulation
-from equipment import load_equipment
+from equipment import load_equipment, load_starting_equipment
 
 from gameMap import Map
 from gameGraphics import Graphics
@@ -57,6 +57,8 @@ class Game:
         print(f"equipment types loaded: {len(self.equipment_types)}")
         added_armybases = self.map.initialize_startup_unit_province_data(self.armies)
         print(f"startup province init complete ({added_armybases} army bases added)")
+        applied = load_starting_equipment(self.equipment_types, self.armies, self.map)
+        print(f"starting equipment rows applied: {applied}")
         
 
         # Simulation runs in its own thread (independent from render FPS)

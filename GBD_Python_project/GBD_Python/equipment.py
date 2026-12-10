@@ -133,3 +133,98 @@ def remove_stock(stock, equipment_id, count):
         if stock[equipment_id] <= 0:
             del stock[equipment_id]
     return taken
+
+
+# --- Starting stock: QgizFiles/equipment_start.csv ---------------------------
+
+DEFAULT_EQUIPMENT_START_CSV = Path(__file__).resolve().parent.parent / "QgizFiles" / "equipment_start.csv"
+
+_START_ALIASES = {"ammount": "amount", "equipment": "equipment_id", "unit": "unit_id", "province": "province_id"}
+
+
+def _start_column_key(header):
+    """'equipment id' / 'equipment_id' -> 'equipment_id', 'ammount' -> 'amount'."""
+    header = (header or "").strip().lower().split("(")[0].strip()
+    key = "_".join(header.replace("_", " ").split())
+    return _START_ALIASES.get(key, key)
+
+
+def _unit_key(value):
+    """1 -> 'unit1'; 'unit1' stays 'unit1'; 0 or blank -> None."""
+    value = (value or "").strip()
+    if not value or value == "0":
+        return None
+    return value if not value.isdigit() else f"unit{value}"
+
+
+def load_starting_equipment(equipment_types, armies, game_map, csv_path=DEFAULT_EQUIPMENT_START_CSV):
+    """Give units and provinces their starting equipment from equipment_start.csv.
+
+    Each row gives `amount` of `equipment id` either to a unit (unit id, province id 0)
+    or to a province's storage building (unit id 0, province id). `tag` must match the
+    unit's nation, or the province's controller. Rows that don't fit are skipped with
+    a warning. Returns how many rows were applied.
+    """
+    csv_path = Path(csv_path)
+    if not csv_path.exists():
+        print(f"Equipment: no starting stock file at {csv_path}")
+        return 0
+
+    units = {}
+    for army in armies.values():
+        units.update(army.units)
+
+    applied = 0
+    with open(csv_path, newline="", encoding="utf-8-sig") as handle:
+        reader = csv.reader(handle)
+        keys = [_start_column_key(h) for h in (next(reader, None) or [])]
+        for line_number, row in enumerate(reader, start=2):
+            values = {key: (row[i] if i < len(row) else "") for i, key in enumerate(keys) if key}
+            if not any((v or "").strip() for v in values.values()):
+                continue
+
+            def skip(reason):
+                print(f"Equipment: skipping {csv_path.name} line {line_number}: {reason}")
+
+            try:
+                equipment_id = _to_int(values.get("equipment_id"))
+                amount = _to_int(values.get("amount"))
+                province_id = _to_int(values.get("province_id"))
+            except ValueError as error:
+                skip(error)
+                continue
+            tag = (values.get("tag") or "").strip()
+            unit_key = _unit_key(values.get("unit_id"))
+
+            if equipment_id not in equipment_types:
+                skip(f"equipment id {equipment_id} is not in equipment.csv")
+                continue
+            if amount <= 0:
+                skip("amount must be above 0")
+                continue
+            if (unit_key is None) == (province_id == 0):
+                skip("give either a unit id or a province id (the other one 0)")
+                continue
+
+            if unit_key is not None:
+                unit = units.get(unit_key)
+                if unit is None:
+                    skip(f"unit {unit_key} does not exist")
+                    continue
+                if tag and tag != unit.nation:
+                    skip(f"unit {unit_key} belongs to {unit.nation}, not {tag}")
+                    continue
+                unit.add_equipment(equipment_id, amount)
+            else:
+                province = game_map.get_province_object_by_id(province_id)
+                if province is None:
+                    skip(f"province {province_id} does not exist")
+                    continue
+                if tag and tag != province.controller:
+                    skip(f"province {province_id} is held by {province.controller}, not {tag}")
+                    continue
+                if province.add_equipment(equipment_id, amount) <= 0:
+                    skip(f"province {province_id} has no warehouse, army base or fort to keep it in")
+                    continue
+            applied += 1
+    return applied

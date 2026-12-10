@@ -19,6 +19,8 @@ class building:
 
         self.soldiers = 0 #this is the ammount of soldiers in the building, it will be used to calculate the recruitment and the defence of the province, but for now it is not implemented.
         self.ammo_storage = 0
+        # Equipment kept in this building, by equipment id: {equipment_id: count}.
+        self.equipment = {}
         self.suply_storage = 0
 
         if self.building_type == 5 : 
@@ -184,8 +186,6 @@ class Province:
 
         self.logistic_hub = False
 
-        # Equipment stored here, by equipment id from equipment.csv: {equipment_id: count}.
-        self.equipment = {}
 
     def sim_update(self):
         #this is where we will update the province day tick, it will calculate the the new suply, the new fuel and food, and so on. 
@@ -380,12 +380,42 @@ class Province:
         
         self.suply += suply_amount
 
+    # Equipment is kept in buildings; the province's stock is the total of its buildings.
+    EQUIPMENT_STORAGE_PREFERENCE = (10, 5, 9)  # warehouse, army base, fort
+
+    @property
+    def equipment(self):
+        """All equipment stored in this province's buildings: {equipment_id: count}."""
+        total = {}
+        for built in self.buildings:
+            for equipment_id, count in built.equipment.items():
+                total[equipment_id] = total.get(equipment_id, 0) + count
+        return total
+
+    def equipment_storage_building(self):
+        """The building new equipment goes into: a warehouse, else an army base, else a fort."""
+        for building_type in self.EQUIPMENT_STORAGE_PREFERENCE:
+            for built in self.buildings:
+                if built.building_type == building_type:
+                    return built
+        return None
+
     def add_equipment(self, equipment_id, count):
-        return add_stock(self.equipment, equipment_id, count)
+        """Store equipment in the province's storage building; returns how many were stored
+        (0 if the province has no warehouse, army base or fort to keep it in)."""
+        storage = self.equipment_storage_building()
+        if storage is None:
+            return 0
+        return add_stock(storage.equipment, equipment_id, count)
 
     def remove_equipment(self, equipment_id, count):
-        """Take up to count out of the province; returns how many were taken."""
-        return remove_stock(self.equipment, equipment_id, count)
+        """Take up to count out of the province's buildings; returns how many were taken."""
+        taken = 0
+        for built in self.buildings:
+            if taken >= count:
+                break
+            taken += remove_stock(built.equipment, equipment_id, count - taken)
+        return taken
 
     def set_logistic_hub(self, enabled=True):
         self.logistic_hub = bool(enabled)
