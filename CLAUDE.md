@@ -1,0 +1,105 @@
+# Gunboat Diplomacy: Design Draft
+
+First draft, 9 December 2026. Items marked _(proposed)_ are suggestions to accept, change or cut.
+
+## The game
+
+A slow real-time strategy game set in South America, mixing Rule the Waves with Gary Grigsby's wargames and a touch of Crusader Kings. You build forces, appoint commanders and manage supply and movement. You don't fight battles by hand.
+
+You play a character in either the government or the army. Each can influence the other but doesn't control it. Family members on the other side give you leverage there.
+
+## Demo goal (February 2027)
+
+Play as the **army** in a 1909 Uruguayan conflict (alternate history), on the map of Uruguay, Rio Grande do Sul and northern Argentina. The demo should show that supply, distance and loyalty decide a war.
+
+**Core loop:** receive goals and money from the government → appoint commanders → procure the weapons your army uses → build up a stockpile(buildings can hold them) → supply and move forces → resolve fights → report results and handle the next crisis.
+
+## Scope
+
+|                |                                                           |                                                                     |
+| -------------- | --------------------------------------------------------- | ------------------------------------------------------------------- |
+| System         | Demo                                                      | Later                                                               |
+| Role           | Army                                                      | Government                                                          |
+| Combat         | Land: attack, defense, retreat, supply                    | Full nine-roll sequence, weather, desertion, naval combat, landings |
+| Logistics      | Auto and manual orders                                    | Standing routes                                                     |
+| Rivers         | Water types, ship draft, river supply with 1–2 ship types | Blockades, more ships                                               |
+| Commanders     | Stalling and refusal                                      | Own initiative, revolt, defection                                   |
+| Politics       | Budget, goals, events, confidence                         | Family ties, parties, Brazil's states and oligarchies               |
+| Foreign powers | A few scripted events                                     | Europe, USA and neighbours as actors                                |
+| AI             | Simple war behaviour                                      | Peacetime decisions                                                 |
+| Map and UI     | Clean borders, zoomed-out start, one visual style         | New detailed map                                                    |
+| Other          | Save/load, nation selection if needed, working .exe       | Manual, broad refactor                                              |
+
+## Systems
+
+### Time
+
+One tick is one hour. Pause and several 3 speeds, maybe 4. 
+
+### Movement (mostly built)
+
+- Quartered units take 72 hours to mobilize, other non-ready states 12, ready units leave at once.
+- Units march about 7 hours, rest 6, and move province by province.
+- The player sees the route, mobilization time left and arrival estimate _(proposed)_.
+
+### Logistics
+
+One order system for trains and boats, with two authors: the player and the AI.
+
+- **Auto:** the AI supplies hubs and units following your priorities.
+- **Manual:** you order a trip, and the AI leaves that vehicle alone until it ends or you release it.
+- Each order records who created it.
+
+### Combat
+
+Start with strength, supply, terrain and commander, plus some randomness _(proposed)_. Add the other rolls one at a time after playtesting.
+
+### Commanders
+
+People already have loyalty, influence, party and personality. Assign them to units.
+
+- Loyal commanders act on time and doubtful ones stall.
+- Disloyal ones may refuse.
+- Personality colours the response: aggressive, defensive, balanced or opportunistic.
+- Every delay or refusal arrives as a message with a reason.
+
+### Government _(proposed for the demo)_
+
+- Gives a monthly budget and sets goals.
+- Raises crises through events.
+- Keeps a confidence score in you.
+- You can spend confidence to ask for funding, mobilization or a commander's replacement.
+
+### Winning and losing _(proposed)_
+
+Win by meeting the government's war goal by a set date. Lose if confidence runs out and you're dismissed.
+
+## Look
+the ui and map should look like a hearts of iron 3 game, not that different then it currently is... 
+
+## Plan
+
+|   |   |   |
+|---|---|---|
+|When|Work|Done when|
+|December|Exit error, tests, simulation in the main loop, first .exe, logistics orders|You can move and supply an army without crashes|
+|Early January|Simple combat, commanders|A war can be fought|
+|Late January|Government and events, river supply, simple AI, save/load|A full game can be won or lost|
+|February|Playtesting, balance, bugs|Someone else can play it without help|
+
+If time runs short, cut river boats first, then the number of events _(proposed)_.
+
+## Known issues from the code review
+
+- `__main__.py` calls `game.draw()`, which doesn't exist.
+- The simulation thread shares data with drawing without full locking.
+- Combat functions are empty.
+- Manual assignments reject non-automatic trains.
+- Two tests fail on an outdated fake army.
+- Check that supply use during every hour of rest is intended.
+
+
+
+
+
+
