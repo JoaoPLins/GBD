@@ -602,15 +602,22 @@ class Simulation(threading.Thread):
 		marching = unit.status == 3 or (unit.status == 4 and self._find_movement_index(unit.id) is not None)
 		unit.calculate_logistic_consumption(marching=marching)
 
-		if province.return_suply() > 0:
+		if unit.eats_local_food():
+			# Militia at home live off the province's food; they draw no army supply.
+			pass
+		elif province.return_suply() > 0:
 			#for now it won't take into account other units in the same province... to change this to let the player set prioririties or home priority.
 			unit.calculate_logistic_request()
 			take = min(unit.suply_request, province.return_suply(), unit.free_suply_capacity())
+			if unit.type == 4:
+				# A logistics unit only takes its own rations from a province; cargo is
+				# loaded by its assignment, so it never soaks back up what it just unloaded.
+				take = min(take, max(0, unit.ration_reserve(days=3) - unit.suply))
 			if take > 0:
 				unit.add_suply(take)
 				province.transfer_suply(take)
 		
-		elif unit.has_logistics_capacity() and nearby_has_supply:
+		elif unit.has_logistics_capacity() and nearby_has_supply and unit.type != 4:
 			# Part of the unit goes to a neighbouring province to fetch supply with its wagons/trucks.
 			max_delivery = unit.calculate_logistic_request_nextProvince()
 			unit.calculate_logistic_request()
@@ -625,7 +632,10 @@ class Simulation(threading.Thread):
 		
 
 		if self.Suply_tick:
-			unit.use_suply()
+			if unit.eats_local_food():
+				self._feed_from_local_food(unit, province)
+			else:
+				unit.use_suply()
 
 		if unit.status == 11:
 			# Mobilizing needs supply on hand, but only costs the normal daily meal.
@@ -634,6 +644,13 @@ class Simulation(threading.Thread):
 		#think this is it for now correct?
 
 	
+
+	def _feed_from_local_food(self, unit, province):
+		"""Daily meal from the province's food stock; whatever is missing comes from the unit's own supply."""
+		needed = max(0, int(unit.suply_consumption))
+		from_food = min(needed, max(0, int(getattr(province, "food", 0) or 0)))
+		province.food -= from_food
+		unit.use_suply(needed - from_food)
 
 	def train_simulation(self, train_id):
 		train = self._find_train_by_id(train_id)
@@ -1123,6 +1140,9 @@ class logisticsManager:
 		self.simulation = simulation
 		self.debug_enabled = True
 		self.source_surplus_buffer = 3000
+		# Trains keep a big buffer at the hubs they load from; logistics units exist to
+		# empty front hubs, so they may take everything above the hub's target.
+		self.logistics_source_buffer = 0
 		self.provinces = []
 		self.suply_list = []
 		self.ammo_list = []
@@ -1262,7 +1282,26 @@ class logisticsManager:
 			return False
 		current_suply = self._province_suply_value(province)
 		target_suply = max(0, int(getattr(province, "target_suply", 0) or 0))
-		return current_suply > (target_suply + self.source_surplus_buffer)
+		return current_suply > (target_suply + self.logistics_source_buffer)
+
+	def _logistics_stock_snapshot(self):
+		"""Supply each hub can still give logistics units: what's above its target,
+		minus what open logistics assignments are still going to load there."""
+		stock = {}
+		for hub_id in self.logistics_hubs:
+			province = self._get_province_object(hub_id)
+			if province is None:
+				continue
+			target_suply = max(0, int(getattr(province, "target_suply", 0) or 0))
+			stock[hub_id] = max(0, self._province_suply_value(province) - target_suply - self.logistics_source_buffer)
+		for assignment in self.manual_logistics_assignments:
+			if not self._assignment_is_open(assignment) or assignment.get("phase") not in ("to_source", "loading"):
+				continue
+			hub_id = assignment.get("source_province_id")
+			if hub_id in stock:
+				still_to_load = max(0, int(assignment.get("target_amount", 0)) + int(assignment.get("ration_amount", 0)) - int(assignment.get("loaded_amount", 0)))
+				stock[hub_id] = max(0, stock[hub_id] - still_to_load)
+		return stock
 
 	def _assignment_is_open(self, assignment):
 		return assignment.get("status") not in ("completed", "failed", "cancelled")
@@ -1531,56 +1570,61 @@ class logisticsManager:
 		)
 		return True
 
-	def _assign_logistics_delivery_from_hub(self, front_hub, requested_suply, available_logistics_units, reserved_stock, destination_unit_id=None, destination_province_id=None):
-		if reserved_stock.get(front_hub, 0) <= 0:
-			self._debug("  Skipped: front hub has no reservable stock")
-			return False
+	def _logistics_unit_capacity(self, logistics_unit):
+		logistics_unit.calculate_logistics_value()
+		return max(0, int(getattr(logistics_unit, "logistics_value", 0) or 0) - int(getattr(logistics_unit, "suply", 0) or 0))
+
+	def _trip_rations(self, logistics_unit, source_province_id, destination_province_id):
+		"""Supply a company eats marching from the hub to the destination (one day per province, plus two spare)."""
+		hops = self._distance_hops(source_province_id, destination_province_id)
+		if hops == float("inf"):
+			hops = 0
+		marching_daily = max(0, int(getattr(logistics_unit, "soldiers", 0) or 0)) * 3 // 2
+		return marching_daily * (int(hops) + 2)
+
+	def _assign_logistics_delivery(self, destination_location, requested_suply, available_logistics_units, logistics_stock, destination_unit_id=None, destination_province_id=None):
+		"""Send the logistics unit with the shortest trip (unit -> stocked hub -> destination)."""
 		if not available_logistics_units:
-			self._debug("  Skipped: no available logistics units")
+			self._debug("  Logistics: no available logistics units")
 			return False
 
-		available_amount = min(requested_suply, reserved_stock.get(front_hub, 0))
-		if available_amount <= 0:
-			self._debug("  Skipped: available amount at front hub is 0")
+		best = None
+		for idx, logistics_unit in enumerate(available_logistics_units):
+			capacity = self._logistics_unit_capacity(logistics_unit)
+			if capacity <= 0:
+				continue
+			unit_location = getattr(logistics_unit, "location", None)
+			for hub_id, stock in logistics_stock.items():
+				if stock <= 0:
+					continue
+				trip = self._distance_hops(unit_location, hub_id) + self._distance_hops(hub_id, destination_location)
+				if trip == float("inf"):
+					continue
+				rations = self._trip_rations(logistics_unit, hub_id, destination_location)
+				amount = min(requested_suply, stock - rations, capacity - rations)
+				if amount <= 0:
+					continue
+				key = (trip, -amount)
+				if best is None or key < best[0]:
+					best = (key, idx, hub_id, amount)
+
+		if best is None:
+			self._debug("  Logistics: no logistics unit can reach a stocked hub and the destination")
 			return False
 
-		best_idx = None
-		best_dist = float("inf")
-		for idx, logi_unit in enumerate(available_logistics_units):
-			distance = self._distance_hops(getattr(logi_unit, "location", None), front_hub)
-			if distance < best_dist:
-				best_dist = distance
-				best_idx = idx
-
-		if best_idx is None:
-			self._debug("  Skipped: no logistics unit could be selected")
-			return False
-
-		logistics_unit = available_logistics_units.pop(best_idx)
-		if destination_unit_id is not None:
-			self._debug(
-				f"  Assigning logistics unit {getattr(logistics_unit, 'id', None)} from hub={front_hub} "
-				f"to unit={destination_unit_id} amount={available_amount}"
-			)
-		else:
-			self._debug(
-				f"  Assigning logistics unit {getattr(logistics_unit, 'id', None)} from hub={front_hub} "
-				f"to province={destination_province_id} amount={available_amount}"
-			)
-
+		_, idx, hub_id, amount = best
+		logistics_unit = available_logistics_units[idx]
 		assignment = self._create_logistics_assignment_for_plan(
 			logistics_unit,
-			source_hub=front_hub,
-			amount=available_amount,
+			source_hub=hub_id,
+			amount=amount,
 			destination_unit_id=destination_unit_id,
 			destination_province_id=destination_province_id,
 		)
 		if assignment is None:
-			self._debug("  Logistics assignment creation failed")
 			return False
-
-		reserved_stock[front_hub] = max(0, reserved_stock.get(front_hub, 0) - available_amount)
-		self._debug(f"  Virtual reserve updated: front_hub={front_hub}->{reserved_stock.get(front_hub, 0)}")
+		available_logistics_units.pop(idx)
+		logistics_stock[hub_id] = max(0, logistics_stock[hub_id] - amount - assignment.get("ration_amount", 0))
 		return True
 
 	def _generate_province_target_requests(self):
@@ -1642,8 +1686,43 @@ class logisticsManager:
 			return {"train_assignments": 0, "logistics_assignments": 0}
 
 		reserved_stock = self._available_hub_stockpiles_for_planning()
+		logistics_stock = self._logistics_stock_snapshot()
 		train_created = 0
 		logistics_created = 0
+
+		# Units closest to running out are served first.
+		def days_left(req):
+			daily = max(1, int(req.get("daily_consumption", 0) or 0))
+			return int(req.get("projected_after_daily", 0) or 0) / daily
+
+		requests = sorted(self.pending_supply_requests, key=lambda req: (days_left(req), -int(req.get("requested_suply", 0))))
+
+		for request in requests:
+			unit_id = request.get("unit_id")
+			unit_location = request.get("location")
+			requested_suply = max(0, int(request.get("requested_suply", 0) or 0))
+			self._debug(
+				f"Planner request {request.get('request_id')} unit={unit_id} loc={unit_location} requested={requested_suply}"
+			)
+			if requested_suply <= 0:
+				self._debug("  Skipped: requested supply <= 0")
+				continue
+			if self._has_open_delivery_for_unit(unit_id):
+				self._debug(f"  Skipped: unit {unit_id} already has open delivery assignment")
+				continue
+
+			front_hub, _ = self._nearest_hub(unit_location, available_hubs)
+			if front_hub is not None and self._allocate_train_refill_for_hub(front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
+				train_created += 1
+
+			if self._assign_logistics_delivery(
+				destination_location=unit_location,
+				requested_suply=requested_suply,
+				available_logistics_units=available_logistics_units,
+				logistics_stock=logistics_stock,
+				destination_unit_id=unit_id,
+			):
+				logistics_created += 1
 
 		province_requests = sorted(self.pending_province_supply_requests, key=lambda req: -int(req.get("requested_suply", 0)))
 		for request in province_requests:
@@ -1668,46 +1747,12 @@ class logisticsManager:
 			if self._allocate_train_refill_for_hub(front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
 				train_created += 1
 
-			if self._assign_logistics_delivery_from_hub(
-				front_hub=front_hub,
+			if self._assign_logistics_delivery(
+				destination_location=province_id,
 				requested_suply=requested_suply,
 				available_logistics_units=available_logistics_units,
-				reserved_stock=reserved_stock,
+				logistics_stock=logistics_stock,
 				destination_province_id=province_id,
-			):
-				logistics_created += 1
-
-		requests = sorted(self.pending_supply_requests, key=lambda req: (-int(req.get("daily_consumption", 0)), -int(req.get("requested_suply", 0))))
-
-		for request in requests:
-			unit_id = request.get("unit_id")
-			unit_location = request.get("location")
-			requested_suply = max(0, int(request.get("requested_suply", 0) or 0))
-			self._debug(
-				f"Planner request {request.get('request_id')} unit={unit_id} loc={unit_location} requested={requested_suply}"
-			)
-			if requested_suply <= 0:
-				self._debug("  Skipped: requested supply <= 0")
-				continue
-			if self._has_open_delivery_for_unit(unit_id):
-				self._debug(f"  Skipped: unit {unit_id} already has open delivery assignment")
-				continue
-
-			front_hub, _ = self._nearest_hub(unit_location, available_hubs)
-			if front_hub is None:
-				self._debug("  Skipped: no reachable front hub")
-				continue
-			self._debug(f"  Front hub selected: {front_hub} current_reserved={reserved_stock.get(front_hub, 0)}")
-
-			if self._allocate_train_refill_for_hub(front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
-				train_created += 1
-
-			if self._assign_logistics_delivery_from_hub(
-				front_hub=front_hub,
-				requested_suply=requested_suply,
-				available_logistics_units=available_logistics_units,
-				reserved_stock=reserved_stock,
-				destination_unit_id=unit_id,
 			):
 				logistics_created += 1
 
@@ -1853,6 +1898,8 @@ class logisticsManager:
 			"destination_unit_id": str(destination_unit.id) if destination_unit is not None else None,
 			"destination_province_id": int(destination_province_id) if destination_province is not None else None,
 			"target_amount": amount,
+			# Food the company eats on the way out is loaded on top of the cargo.
+			"ration_amount": self._trip_rations(logistics_unit, source, destination_unit.location if destination_unit is not None else int(destination_province_id)),
 			"loaded_amount": 0,
 			"delivered_amount": 0,
 			"phase": "to_source",
@@ -2095,7 +2142,7 @@ class logisticsManager:
 			current_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			capacity = max(0, int(getattr(logistics_unit, "logistics_value", 0) or 0))
 			free_capacity = max(0, capacity - current_suply)
-			remaining_to_load = max(0, int(assignment["target_amount"] - assignment["loaded_amount"]))
+			remaining_to_load = max(0, int(assignment["target_amount"] + assignment.get("ration_amount", 0) - assignment["loaded_amount"]))
 			source_available = self._province_suply_value(province)
 
 			load_amount = min(1000, remaining_to_load, free_capacity, source_available)
@@ -2118,7 +2165,7 @@ class logisticsManager:
 				f"loaded_total={assignment['loaded_amount']} unit_suply={getattr(logistics_unit, 'suply', 0)}"
 			)
 
-			remaining_to_load = max(0, int(assignment["target_amount"] - assignment["loaded_amount"]))
+			remaining_to_load = max(0, int(assignment["target_amount"] + assignment.get("ration_amount", 0) - assignment["loaded_amount"]))
 			current_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			free_capacity = max(0, capacity - current_suply)
 			if remaining_to_load <= 0 or free_capacity <= 0:
@@ -2139,9 +2186,11 @@ class logisticsManager:
 			assignment["status"] = "active"
 
 		if assignment["phase"] == "unloading":
-			remaining_to_deliver = max(0, int(assignment["loaded_amount"] - assignment["delivered_amount"]))
+			remaining_to_deliver = max(0, int(min(assignment["target_amount"], assignment["loaded_amount"]) - assignment["delivered_amount"]))
 			carrier_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			unload_amount = min(1000, remaining_to_deliver, carrier_suply)
+			# Keep enough rations to get back.
+			logistics_unit.last_moviment_suply_estimate()
 
 			if unload_amount <= 0:
 				assignment["status"] = "completed"
@@ -2156,8 +2205,16 @@ class logisticsManager:
 				return
 
 			if destination_unit is not None:
-				destination_unit.add_suply(actual_unloaded)
-				destination_text = f"unit={destination_unit.id}"
+				# Supply is dropped in the province the unit is in; the unit draws it from there.
+				drop_province = self._get_province_object(destination)
+				if drop_province is None:
+					logistics_unit.add_suply(actual_unloaded)
+					assignment["status"] = "failed"
+					assignment["reason"] = "destination-province-missing"
+					return
+				drop_province.add_suply(actual_unloaded)
+				assignment["unloaded_in_province_id"] = destination
+				destination_text = f"province={destination} for unit={destination_unit.id}"
 			else:
 				destination_province.add_suply(actual_unloaded)
 				destination_text = f"province={destination}"
@@ -2168,7 +2225,7 @@ class logisticsManager:
 				f"delivered_total={assignment['delivered_amount']} carrier_suply={getattr(logistics_unit, 'suply', 0)}"
 			)
 
-			remaining_to_deliver = max(0, int(assignment["loaded_amount"] - assignment["delivered_amount"]))
+			remaining_to_deliver = max(0, int(min(assignment["target_amount"], assignment["loaded_amount"]) - assignment["delivered_amount"]))
 			if remaining_to_deliver <= 0:
 				assignment["status"] = "completed"
 				self._debug(f"Logistics assignment {assignment.get('assignment_id')} completed")
@@ -2228,6 +2285,9 @@ class logisticsManager:
 	def _build_supply_entry(self, unit):
 		current_suply = max(0, int(getattr(unit, "suply", 0) or 0))
 		daily_consumption = max(0, int(getattr(unit, "suply_consumption", 0) or 0))
+		eats_local_food = getattr(unit, "eats_local_food", None)
+		if callable(eats_local_food) and eats_local_food():
+			daily_consumption = 0  # fed by the province's food, not army supply
 		projected_after_daily = max(0, current_suply - daily_consumption)
 		return [
 			getattr(unit, "id", None),
@@ -2278,6 +2338,9 @@ class logisticsManager:
 
 			if not self._is_low_supply(current_suply, daily_consumption, projected_after_daily):
 				continue
+			requesting_unit = self._get_unit(unit_id)
+			if requesting_unit is not None and getattr(requesting_unit, "type", None) == 4:
+				continue  # logistics units feed themselves at the hubs they load from
 
 			target_buffer = daily_consumption * 3
 			requested_amount = max(0, target_buffer - projected_after_daily)

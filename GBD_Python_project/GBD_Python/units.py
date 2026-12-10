@@ -4,6 +4,10 @@ from pathlib import Path
 
 #totalUnits = 0
 
+# Supply each soldier of a logistics unit (type 4) can haul. Other units carry 5 (10 for type 2).
+LOGISTICS_SOLDIER_CARRY = 30
+
+
 class Unit:
     """Represents a single military unit."""
     
@@ -371,6 +375,8 @@ class Unit:
         Soldier_suply = 5
         if self.type == 2:
             Soldier_suply = 10 #infantry
+        elif self.type == 4:
+            Soldier_suply = LOGISTICS_SOLDIER_CARRY  # wagon crews: logistics units exist to haul
         self.logistics_value = (self.transport_V*100) + (self.transport_H*20) + (self.soldiers * Soldier_suply)
         #print(f"Unit {self.id} logistics value calculated: {self.logistics_value}, Soldiers: {self.soldiers}, Transport_V: {self.transport_V}, Transport_H: {self.transport_H}")
     
@@ -420,16 +426,25 @@ class Unit:
     #    else:
     #        return False
 
-    def use_suply(self):
-        """Eat one day of supply. Marks the unit out of supply if it can't pay in full."""
-        if self.suply >= self.suply_consumption:
-            self.suply = self.suply - self.suply_consumption
+    def use_suply(self, amount=None):
+        """Eat one day of supply. Marks the unit out of supply if it can't pay in full.
+
+        amount defaults to the unit's daily consumption; pass less when part of the
+        meal came from somewhere else (e.g. militia eating local food at home).
+        """
+        needed = self.suply_consumption if amount is None else max(0, int(amount))
+        if self.suply >= needed:
+            self.suply = self.suply - needed
             self.out_of_supply = False
         else:
-            if not self.out_of_supply and self.suply_consumption > 0:
-                print(f"Unit {self.id} ({self.name}) is out of supply: needed {self.suply_consumption}, had {self.suply}")
+            if not self.out_of_supply and needed > 0:
+                print(f"Unit {self.id} ({self.name}) is out of supply: needed {needed}, had {self.suply}")
             self.suply = 0
-            self.out_of_supply = self.suply_consumption > 0
+            self.out_of_supply = needed > 0
+
+    def eats_local_food(self):
+        """Militia/police at home are fed by their own province's food, not army supply."""
+        return self.type == 6 and self.location == self.home
 
     def has_logistics_capacity(self):
         #returns true if the unit has logistics capacity, false otherwise.
@@ -458,10 +473,14 @@ class Unit:
             self.suply = self.logistics_value
             print(f"Unit {self.id} loaded supply: {amount}, Total Supply: {self.suply} (max capacity reached)")
 
+    def ration_reserve(self, days=2):
+        """Supply a logistics unit keeps for itself so it can get back after unloading."""
+        return max(0, int(self.suply_consumption)) * days
+
     def last_moviment_suply_estimate(self):
         #this is mostly for the logistic units so they have enough suply to go back where they came from if needed( disreguard if it is not a logi unit)
         if self.type == 4:  # Assuming type 4 is logistics
-            self.suply_math = self.logistics_value + self.suply_consumption - self.suply 
+            self.suply_math = self.ration_reserve()
 
     def unload_suply(self, amount):
         #unloads suply from the unit, down to 0.
@@ -470,8 +489,8 @@ class Unit:
             print(f"Unit {self.id} unloaded supply: {amount}, Remaining Supply: {self.suply}")
             return amount
         else:
-            new_amount = self.suply - self.suply_math
-            self.suply = self.suply_math
+            new_amount = max(0, self.suply - self.suply_math)
+            self.suply -= new_amount
             return new_amount
         
 class MergedUnit:
