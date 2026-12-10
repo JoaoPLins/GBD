@@ -60,12 +60,12 @@ def test_planner_serves_units_in_player_order(monkeypatch):
     monkeypatch.setattr(manager, "_nearest_hub", lambda location, hubs: (HUB_A, 0))
     monkeypatch.setattr(manager, "_allocate_train_refill_for_hub", lambda *a, **k: False)
     monkeypatch.setattr(
-        manager, "_assign_logistics_delivery_from_hub",
+        manager, "_assign_logistics_delivery",
         lambda **kwargs: served.append(kwargs["destination_unit_id"]) or False,
     )
 
     manager._run_daily_logistics_planner()
-    assert served == ["big", "small"]  # no player list: biggest eater first
+    assert served == ["big", "small"]  # no player list: planner's own order (soonest out of supply first)
 
     served.clear()
     manager.move_priority("unit", "small", -1, ["big", "small"])
@@ -88,7 +88,7 @@ def test_planner_serves_provinces_in_player_order(monkeypatch):
     monkeypatch.setattr(manager, "_nearest_hub", lambda location, hubs: (HUB_A, 0))
     monkeypatch.setattr(manager, "_allocate_train_refill_for_hub", lambda *a, **k: False)
     monkeypatch.setattr(
-        manager, "_assign_logistics_delivery_from_hub",
+        manager, "_assign_logistics_delivery",
         lambda **kwargs: served.append(kwargs["destination_province_id"]) or False,
     )
 
@@ -117,3 +117,32 @@ def test_cancelling_an_ai_mission_leaves_the_train_with_the_ai():
     assert manager.cancel_assignment(order["assignment_id"])
     assert order["status"] == "cancelled"
     assert not train.manual_order
+
+
+def test_without_a_player_list_the_unit_running_out_soonest_goes_first(monkeypatch):
+    manager = make_manager()
+    manager.logistics_hubs = [HUB_A]
+    manager.pending_supply_requests = [
+        {"unit_id": "fed", "location": HUB_A, "daily_consumption": 100, "projected_after_daily": 150, "requested_suply": 150},
+        {"unit_id": "starving", "location": HUB_A, "daily_consumption": 100, "projected_after_daily": 0, "requested_suply": 300},
+    ]
+    served = []
+    monkeypatch.setattr(manager, "_available_trains_for_planning", lambda: [])
+    monkeypatch.setattr(manager, "_available_logistics_units_for_planning", lambda: [])
+    monkeypatch.setattr(manager, "_available_hub_stockpiles_for_planning", lambda: {HUB_A: 1000})
+    monkeypatch.setattr(manager, "_has_open_delivery_for_unit", lambda unit_id: False)
+    monkeypatch.setattr(manager, "_nearest_hub", lambda location, hubs: (HUB_A, 0))
+    monkeypatch.setattr(manager, "_allocate_train_refill_for_hub", lambda *a, **k: False)
+    monkeypatch.setattr(
+        manager, "_assign_logistics_delivery",
+        lambda **kwargs: served.append(kwargs.get("destination_unit_id")) or False,
+    )
+
+    manager._run_daily_logistics_planner()
+    assert served == ["starving", "fed"]
+
+    # The player's list still wins.
+    served.clear()
+    manager.move_priority("unit", "fed", -1, ["starving", "fed"])
+    manager._run_daily_logistics_planner()
+    assert served == ["fed", "starving"]

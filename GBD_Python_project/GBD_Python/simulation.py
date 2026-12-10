@@ -1782,18 +1782,19 @@ class logisticsManager:
 		train_created = 0
 		logistics_created = 0
 
-		province_requests = sorted(
-			self.pending_province_supply_requests,
-			key=lambda req: (self.priority_rank("province", req.get("province_id")), -int(req.get("requested_suply", 0))),
-		)
-		for request in province_requests:
-			province_id = int(request.get("province_id"))
-		# Units closest to running out are served first.
+		# Units first: the player's priority list, then whoever runs out soonest.
 		def days_left(req):
 			daily = max(1, int(req.get("daily_consumption", 0) or 0))
 			return int(req.get("projected_after_daily", 0) or 0) / daily
 
-		requests = sorted(self.pending_supply_requests, key=lambda req: (days_left(req), -int(req.get("requested_suply", 0))))
+		requests = sorted(
+			self.pending_supply_requests,
+			key=lambda req: (
+				self.priority_rank("unit", req.get("unit_id")),
+				days_left(req),
+				-int(req.get("requested_suply", 0)),
+			),
+		)
 
 		for request in requests:
 			unit_id = request.get("unit_id")
@@ -1822,19 +1823,11 @@ class logisticsManager:
 			):
 				logistics_created += 1
 
-		requests = sorted(
-			self.pending_supply_requests,
-			key=lambda req: (
-				self.priority_rank("unit", req.get("unit_id")),
-				-int(req.get("daily_consumption", 0)),
-				-int(req.get("requested_suply", 0)),
-			),
+		# Then provinces below their target, in the player's priority order.
+		province_requests = sorted(
+			self.pending_province_supply_requests,
+			key=lambda req: (self.priority_rank("province", req.get("province_id")), -int(req.get("requested_suply", 0))),
 		)
-
-		for request in requests:
-			unit_id = request.get("unit_id")
-			unit_location = request.get("location")
-		province_requests = sorted(self.pending_province_supply_requests, key=lambda req: -int(req.get("requested_suply", 0)))
 		for request in province_requests:
 			province_id = int(request.get("province_id"))
 			requested_suply = max(0, int(request.get("requested_suply", 0) or 0))
