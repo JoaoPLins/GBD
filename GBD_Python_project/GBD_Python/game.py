@@ -4,6 +4,7 @@ from nations import NationManager
 
 from units import create_logistics_unit, create_unit, load_starting_trains, load_starting_units
 from simulation import Simulation
+from equipment import load_equipment
 
 from gameMap import Map
 from gameGraphics import Graphics
@@ -52,6 +53,8 @@ class Game:
         self.armies = load_starting_units()
         self.trains = load_starting_trains()
         print(f"starting trains loaded: {len(self.trains)}")
+        self.equipment_types = load_equipment()
+        print(f"equipment types loaded: {len(self.equipment_types)}")
         added_armybases = self.map.initialize_startup_unit_province_data(self.armies)
         print(f"startup province init complete ({added_armybases} army bases added)")
         
@@ -62,6 +65,7 @@ class Game:
             game_map=self.map,
             armies=self.armies,
             trains=self.trains,
+            equipment_types=self.equipment_types,
             tick_seconds=1.0,
             speed_multiplier=1.0,
         )

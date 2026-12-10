@@ -1,5 +1,7 @@
 import random
 
+from equipment import add_stock, remove_stock
+
 
 
 class building:
@@ -181,6 +183,9 @@ class Province:
         self.province_deaths = []
 
         self.logistic_hub = False
+
+        # Equipment stored here, by equipment id from equipment.csv: {equipment_id: count}.
+        self.equipment = {}
 
     def sim_update(self):
         #this is where we will update the province day tick, it will calculate the the new suply, the new fuel and food, and so on. 
@@ -374,6 +379,13 @@ class Province:
     def add_suply(self,suply_amount):
         
         self.suply += suply_amount
+
+    def add_equipment(self, equipment_id, count):
+        return add_stock(self.equipment, equipment_id, count)
+
+    def remove_equipment(self, equipment_id, count):
+        """Take up to count out of the province; returns how many were taken."""
+        return remove_stock(self.equipment, equipment_id, count)
 
     def set_logistic_hub(self, enabled=True):
         self.logistic_hub = bool(enabled)

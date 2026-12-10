@@ -5,12 +5,15 @@ import random
 
 from people import PeopleManager
 from ai import create_nation_ais
+from equipment import load_equipment
 
 class Simulation(threading.Thread):
 	"""Background simulation loop running independently from render framerate."""
 
-	def __init__(self, nation_manager, game_map, armies, trains=None, tick_seconds: float = 1.0, speed_multiplier: float = 1.0):
+	def __init__(self, nation_manager, game_map, armies, trains=None, tick_seconds: float = 1.0, speed_multiplier: float = 1.0, equipment_types=None):
 		super().__init__(daemon=True)
+		# {equipment_id: EquipmentType} from equipment.csv; loaded here if the caller didn't.
+		self.equipment_types = equipment_types if equipment_types is not None else load_equipment()
 		self.nation_manager = nation_manager
 		self.game_map = game_map
 		self.armies = armies
@@ -653,6 +656,21 @@ class Simulation(threading.Thread):
 		from_food = min(needed, max(0, int(getattr(province, "food", 0) or 0)))
 		province.food -= from_food
 		unit.use_suply(needed - from_food)
+
+	def equip_unit_from_province(self, unit_id, equipment_id, count):
+		"""Hand count of equipment_id from the province's stock to a unit standing in it.
+
+		Returns how many were moved (less than asked if the province holds fewer)."""
+		equipment_id = int(equipment_id)
+		if equipment_id not in self.equipment_types:
+			print(f"Unknown equipment id {equipment_id}.")
+			return 0
+		unit = self._find_unit_by_id(unit_id)
+		if unit is None:
+			return 0
+		province = self.game_map.get_province_object_by_id(unit.location)
+		with self._state_lock:
+			return unit.take_equipment_from(province, equipment_id, count)
 
 	def train_simulation(self, train_id):
 		train = self._find_train_by_id(train_id)

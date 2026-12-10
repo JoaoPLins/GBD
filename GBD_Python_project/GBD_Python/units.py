@@ -2,6 +2,8 @@ from ast import Pass
 import json
 from pathlib import Path
 
+from equipment import add_stock, remove_stock
+
 #totalUnits = 0
 
 # Supply each soldier of a logistics unit (type 4) can haul. Other units carry 5 (10 for type 2).
@@ -75,6 +77,8 @@ class Unit:
         #to be implement on after the first demo.
         self.suply_fuel_consumption = 0
         self.suply_math = 0 
+        # Equipment the unit carries, by equipment id from equipment.csv: {equipment_id: count}.
+        self.equipment = {}
         #totalUnits += 1
         self.subordinate_units_ids = []
         self.logistics_role = False
@@ -441,6 +445,22 @@ class Unit:
                 print(f"Unit {self.id} ({self.name}) is out of supply: needed {needed}, had {self.suply}")
             self.suply = 0
             self.out_of_supply = needed > 0
+
+    def take_equipment_from(self, province, equipment_id, count):
+        """Move up to count of equipment_id from the province the unit is in; returns how many moved."""
+        if province is None or province.province_id != self.location:
+            return 0
+        taken = province.remove_equipment(equipment_id, count)
+        add_stock(self.equipment, equipment_id, taken)
+        return taken
+
+    def return_equipment_to(self, province, equipment_id, count):
+        """Leave up to count of equipment_id in the province the unit is in; returns how many moved."""
+        if province is None or province.province_id != self.location:
+            return 0
+        left = remove_stock(self.equipment, equipment_id, count)
+        province.add_equipment(equipment_id, left)
+        return left
 
     def eats_local_food(self):
         """Militia/police at home are fed by their own province's food, not army supply."""
