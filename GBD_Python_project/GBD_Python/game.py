@@ -344,6 +344,8 @@ class Game:
                 if event.y != 0:
                     self.graphics.scroll_people_overlay(event.y * -3)
             elif event.type == pygame.MOUSEBUTTONDOWN:
+                if event.button == 1 and self.graphics.handle_map_mode_click(*event.pos):
+                    continue
                 if event.button == 1:  # Left click
                     mx, my = event.pos
                     self._drag_select_active = True
@@ -636,6 +638,8 @@ class Game:
                 elif event.key == pygame.K_4:
                     self.simulation.set_speed(5.0)
                     print("Simulation speed set to 5.0x")
+                elif event.key == pygame.K_TAB:
+                    self.graphics.cycle_map_mode()
                 elif event.key == pygame.K_F3:
                     self.graphics.show_debug_connections = not self.graphics.show_debug_connections
                 elif event.key == pygame.K_SPACE:

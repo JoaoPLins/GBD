@@ -12,15 +12,15 @@ Color = Tuple[int, int, int]
 
 # --- Palette ------------------------------------------------------------
 PAPER = (196, 186, 160)          # what nation colours are mixed toward
-SEA = (44, 60, 76)               # sea provinces in the playable area
-SEA_BORDER = (64, 80, 96)
-OUT_OF_PLAY = (118, 118, 112)    # tint for the rest of the continent
-OUT_OF_PLAY_BG = (60, 66, 70)    # behind everything
+SEA = (72, 96, 118)              # sea provinces in the playable area
+SEA_BORDER = (94, 118, 140)
+OUT_OF_PLAY = (150, 148, 140)    # tint for the rest of the continent
+OUT_OF_PLAY_BG = (104, 108, 106) # behind everything
 NATION_BORDER = (38, 32, 28)
 SELECT_GOLD = (236, 200, 96)
 
-PANEL_TOP = (58, 61, 63)
-PANEL_BOTTOM = (34, 36, 38)
+PANEL_TOP = (74, 77, 78)
+PANEL_BOTTOM = (46, 48, 50)
 PANEL_EDGE_LIGHT = (112, 114, 110)
 PANEL_EDGE_DARK = (14, 15, 16)
 PANEL_TEXT = (226, 220, 204)
@@ -43,12 +43,38 @@ def shade(color: Color, factor: float) -> Color:
 
 def map_land_color(nation_color: Color) -> Color:
     """Muted, paper-like version of a nation's colour for the map."""
-    return shade(mix(nation_color, PAPER, 0.42), 0.9)
+    return shade(mix(nation_color, PAPER, 0.38), 0.98)
 
 
 def fogged(color: Color) -> Color:
     """Land outside your sight: greyer and darker, but keeps a hint of its colour."""
-    return shade(mix(color, (128, 126, 120), 0.35), 0.74)
+    return shade(mix(color, (150, 148, 140), 0.35), 0.84)
+
+
+# --- Map modes ------------------------------------------------------------
+TERRAIN_COLORS = {
+    0: SEA,                 # ocean / water
+    1: (176, 182, 120),     # flatlands
+    2: (166, 140, 96),      # hills
+    3: (150, 132, 122),     # mountains
+}
+TERRAIN_NAMES = {1: "Flatlands", 2: "Hills", 3: "Mountains"}
+NO_DATA = (128, 128, 124)
+
+
+def supply_color(stock: int, capacity: int) -> Color:
+    """Empty red, filling to green at storage capacity, amber when over capacity (spoiling)."""
+    if stock <= 0:
+        return (168, 72, 58)
+    if capacity > 0 and stock > capacity:
+        return (214, 150, 58)
+    fraction = stock / capacity if capacity > 0 else 1.0
+    return mix((196, 160, 82), (104, 164, 88), min(1.0, fraction))
+
+
+def ramp_color(fraction: float) -> Color:
+    """Light parchment to deep brown, for amounts like population."""
+    return mix((226, 216, 186), (120, 70, 44), max(0.0, min(1.0, fraction)))
 
 
 def counter_body_color(nation_color: Color) -> Color:
@@ -69,8 +95,8 @@ def make_paper_texture(size: Tuple[int, int], seed: int = 1909) -> pygame.Surfac
                 small.set_at((x, y), (v, v, v))
         return pygame.transform.smoothscale(small, (w, h))
 
-    blotches = noise_layer(max(2, w // 90), max(2, h // 90), 222, 255)
-    grain = noise_layer(max(2, w // 3), max(2, h // 3), 232, 255)
+    blotches = noise_layer(max(2, w // 90), max(2, h // 90), 232, 255)
+    grain = noise_layer(max(2, w // 3), max(2, h // 3), 240, 255)
     texture = blotches.copy()
     texture.blit(grain, (0, 0), special_flags=pygame.BLEND_MULT)
     return texture

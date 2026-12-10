@@ -70,6 +70,8 @@ class Graphics:
         self._nation_border_rings: list = []  # world-coordinate rings of nation and coast borders
         self._label_fonts: Dict[int, pygame.font.Font] = {}
         self.panel_width: int = 304
+        self.map_mode: str = "political"
+        self._map_mode_button_rects: list = []  # (rect, mode key)
         
         # Load base map if available
         self._load_base_map()
@@ -668,6 +670,7 @@ class Graphics:
 
         marker_size = max(12, int(self._get_unit_draw_size() * 0.52))
         stacked: Dict[int, int] = {}  # trains already drawn per province
+        occupied = self._provinces_with_units()
         for train in trains.values():
             province = self.game.map.get_province_by_id(getattr(train, "location", None))
             if province is None:
@@ -680,11 +683,13 @@ class Graphics:
 
             center = self._get_province_center(province)
             cx, cy = self.world_to_screen(center[0], center[1])
-            # Sit to the left of the unit counters so both can be seen and clicked.
-            counter_w, _ = self._counter_size(self._get_unit_draw_size())
+            # On the rail at the province centre; if units are there too, sit to the
+            # left of their counters so both can be seen and clicked.
             stack_index = stacked.get(province.get("id"), 0)
             stacked[province.get("id")] = stack_index + 1
-            cx -= counter_w // 2 + int(marker_size * 0.65) + 6
+            if province.get("id") in occupied:
+                counter_w, _ = self._counter_size(self._get_unit_draw_size())
+                cx -= counter_w // 2 + int(marker_size * 0.65) + 6
             cy += stack_index * (marker_size + 3)
             self._draw_single_train(train, cx, cy, marker_size)
 
@@ -2049,7 +2054,7 @@ class Graphics:
         tick = getattr(sim, "tick_count", 0) if sim is not None else 0
         return (
             round(self.camera_origin[0], 4), round(self.camera_origin[1], 4), round(self.camera_scale, 5),
-            self.screen.get_size(), getattr(self.game, "province_selected", 0), tick, self.fog_of_war,
+            self.screen.get_size(), getattr(self.game, "province_selected", 0), tick, self.fog_of_war, self.map_mode,
             tuple(sorted((str(u.id), getattr(u, "location", None)) for a in getattr(self.game, "armies", {}).values() for u in a.get_all_units())),
         )
 
@@ -2094,7 +2099,7 @@ class Graphics:
                 fill = theme.SEA
                 border = theme.SEA_BORDER
             else:
-                fill = theme.map_land_color(self._get_province_color(province))
+                fill = self._province_mode_color(province, visible)
                 border = theme.shade(fill, 0.72)
             if self.fog_of_war and not visible and not is_water:
                 fill = theme.fogged(fill)
@@ -2134,6 +2139,9 @@ class Graphics:
         for pts in selected_polys:
             pygame.draw.lines(self.screen, theme.SELECT_GOLD, True, pts, 3)
 
+        if self.map_mode == "supply":
+            self._draw_logistics_hub_markers()
+
         self._draw_province_labels(label_jobs)
 
     def _draw_province_labels(self, jobs) -> None:
@@ -2164,6 +2172,126 @@ class Graphics:
                     locations.add(getattr(unit, "location", None))
         return locations
 
+    # --- Map modes -----------------------------------------------------
+    # (key, button label, legend title). Add a mode here and in _province_mode_color.
+    MAP_MODES = (
+        ("political", "POL", "Political"),
+        ("terrain", "TER", "Terrain"),
+        ("supply", "SUP", "Supply stock"),
+        ("population", "POP", "Population"),
+    )
+
+    def set_map_mode(self, mode: str) -> None:
+        if any(key == mode for key, _, _ in self.MAP_MODES):
+            self.map_mode = mode
+
+    def cycle_map_mode(self) -> None:
+        keys = [key for key, _, _ in self.MAP_MODES]
+        self.map_mode = keys[(keys.index(self.map_mode) + 1) % len(keys)] if self.map_mode in keys else keys[0]
+
+    def _province_mode_color(self, province: dict, visible: bool) -> Tuple[int, int, int]:
+        """Land colour for the current map mode."""
+        if self.map_mode == "terrain":
+            return theme.TERRAIN_COLORS.get(province.get("terrain"), theme.NO_DATA)
+
+        province_obj = self.game.map.get_province_object_by_id(province.get("id"))
+        if self.map_mode == "supply":
+            # Only your own side's stockpiles are known.
+            if province_obj is None or not self._province_is_player_controlled(province):
+                return theme.NO_DATA
+            return theme.supply_color(int(province_obj.suply or 0), int(getattr(province_obj, "maxsuply", 0) or 0))
+        if self.map_mode == "population":
+            if province_obj is None:
+                return theme.NO_DATA
+            most = getattr(self, "_max_population", None)
+            if most is None:
+                most = self._max_population = max(1, max(int(getattr(p, "population", 0) or 0) for p in self.game.map.provinceObjects))
+            # Square root: otherwise Buenos Aires dwarfs everything and the rest look the same.
+            return theme.ramp_color((int(province_obj.population or 0) / most) ** 0.5)
+
+        return theme.map_land_color(self._get_province_color(province))
+
+    def _draw_logistics_hub_markers(self) -> None:
+        """Supply mode: a ring on every logistics hub."""
+        # Big enough to circle a unit stack sitting on the province centre.
+        counter_w, _ = self._counter_size(self._get_unit_draw_size())
+        radius = max(8, int(counter_w * 0.8))
+        for province in self.game.map.get_all_provinces():
+            province_obj = self.game.map.get_province_object_by_id(province.get("id"))
+            if province_obj is None or not getattr(province_obj, "logistic_hub", False):
+                continue
+            cx, cy = self.world_to_screen(*self._get_province_center(province))
+            pygame.draw.circle(self.screen, (30, 28, 24), (cx, cy), radius + 2)
+            pygame.draw.circle(self.screen, (236, 226, 196), (cx, cy), radius, 3)
+
+    def _map_mode_legend(self) -> list:
+        """(colour, label) rows for the current mode."""
+        if self.map_mode == "terrain":
+            return [(theme.TERRAIN_COLORS[k], name) for k, name in theme.TERRAIN_NAMES.items()]
+        if self.map_mode == "supply":
+            return [
+                (theme.supply_color(0, 1000), "Empty"),
+                (theme.supply_color(300, 1000), "Below storage"),
+                (theme.supply_color(1000, 1000), "At storage"),
+                (theme.supply_color(2000, 1000), "Over storage (spoiling)"),
+                (theme.NO_DATA, "Not yours / unknown"),
+                (None, "Ring = logistics hub"),
+            ]
+        if self.map_mode == "population":
+            return [(theme.ramp_color(0.0), "Few people"), (theme.ramp_color(1.0), "Most people")]
+        return []
+
+    def _draw_map_mode_bar(self) -> None:
+        """Buttons to switch map mode, bottom-right of the map, with a legend above."""
+        font = self.ui_font
+        screen_w, screen_h = self.screen.get_size()
+        right = screen_w - self.panel_width - 10
+        btn_w, btn_h, gap = 46, 26, 4
+        total_w = len(self.MAP_MODES) * (btn_w + gap) - gap + 12
+        bar = pygame.Rect(right - total_w, screen_h - btn_h - 22, total_w, btn_h + 12)
+        cache = getattr(self, "_top_bar_panels", None)
+        if cache is None:
+            cache = self._top_bar_panels = {}
+        if bar.size not in cache:
+            cache[bar.size] = theme.make_steel_panel(bar.size)
+        self.screen.blit(cache[bar.size], bar)
+
+        self._map_mode_button_rects = []
+        x = bar.left + 6
+        for key, label, _title in self.MAP_MODES:
+            rect = pygame.Rect(x, bar.top + 6, btn_w, btn_h)
+            active = key == self.map_mode
+            theme.draw_button(self.screen, rect, label, font, accent=(126, 104, 52) if active else None)
+            if active:
+                pygame.draw.rect(self.screen, theme.SELECT_GOLD, rect, 1)
+            self._map_mode_button_rects.append((rect, key))
+            x += btn_w + gap
+
+        title = next(t for k, _, t in self.MAP_MODES if k == self.map_mode)
+        rows = self._map_mode_legend()
+        line_h = font.get_linesize() + 2
+        legend_h = 10 + line_h * (len(rows) + 1)
+        legend_w = max(bar.width, 16 + max([font.size(title)[0]] + [font.size(r[1])[0] + 22 for r in rows]))
+        legend = pygame.Rect(bar.right - legend_w, bar.top - legend_h - 4, legend_w, legend_h)
+        theme.draw_section(self.screen, legend)
+        self.screen.blit(font.render(title, True, theme.PANEL_HEADER), (legend.left + 8, legend.top + 5))
+        y = legend.top + 5 + line_h
+        for color, text in rows:
+            if color is not None:
+                swatch = pygame.Rect(legend.left + 8, y + 2, 14, line_h - 6)
+                pygame.draw.rect(self.screen, color, swatch)
+                pygame.draw.rect(self.screen, theme.COUNTER_INK, swatch, 1)
+            self.screen.blit(font.render(text, True, theme.PANEL_TEXT), (legend.left + 28, y))
+            y += line_h
+
+    def handle_map_mode_click(self, sx: int, sy: int) -> bool:
+        """Switch map mode if a mode button was clicked. Returns True if the click was used."""
+        for rect, key in self._map_mode_button_rects:
+            if rect.collidepoint(sx, sy):
+                self.set_map_mode(key)
+                return True
+        return False
+
     def draw(self, debug_draw_connections: Optional[bool] = None):
         if debug_draw_connections is None:
             debug_draw_connections = self.show_debug_connections
@@ -2183,6 +2311,9 @@ class Graphics:
 
         # Draw units on top of everything
         self.draw_units()
+
+        # Map mode buttons and legend.
+        self._draw_map_mode_bar()
 
         # Draw UI on top of all world elements
         self._draw_ui_overlay()
