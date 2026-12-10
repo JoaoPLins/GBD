@@ -1,0 +1,2649 @@
+import threading
+import time
+import heapq
+import random
+
+from people import PeopleManager
+from ai import create_nation_ais
+
+class Simulation(threading.Thread):
+	"""Background simulation loop running independently from render framerate."""
+
+	def __init__(self, nation_manager, game_map, armies, trains=None, tick_seconds: float = 1.0, speed_multiplier: float = 1.0):
+		super().__init__(daemon=True)
+		self.nation_manager = nation_manager
+		self.game_map = game_map
+		self.armies = armies
+		self.trains = trains or {}
+		self.logistic_man = []
+		self.logistic_get = {}
+
+		# One simulation tick represents one in-game hour.
+		self.tick_seconds = max(0.01, float(tick_seconds))
+		self.speed_multiplier = max(0.0, float(speed_multiplier))
+
+		self.tick_count = 0
+		self.current_hour = 0
+		self.current_day = 1
+		self.current_month = 1
+		self.current_year = 1904 #this gonna be changed to be loaded from the simulation 
+		self.start_date = (1904, 1, 1)  # (year, month, day)
+		
+		self.moviment_list = []
+		self.moviment_time = []
+		self.train_moviment_list = []
+		self.train_moviment_time = []
+		self.combat_list = []
+		# [unit_id, ticks_remaining] — units waiting to enter Moving status
+		self.mobilization_queue = []
+		self.suply_list = []
+
+		#load player
+		self.player_nation = "URU"
+		self.player_home = 1 #this will be relevant after.  
+
+		self.people_manager = PeopleManager()
+		self.people_manager.create_player("PlayerName", "PlayerFamilyName", 1886, 12, self.player_nation, self.player_home, 1, 100, 100, 1, 0)
+		self._people_generated = False
+		self.generate_people()
+		self.set_player_job()
+		self.starter_jobs()
+		self.starting_oob()
+		self.start_logistics()
+		self.nation_ais = create_nation_ais(self)
+
+		self.debug_logistics()
+
+
+		self.Suply_tick = False #daily supply ticks happen at 6
+		self._last_logistics_planning_day = None
+
+		self._stop_event = threading.Event()
+		self._pause_event = threading.Event()
+		# Reentrant so a whole tick (or a whole UI frame) can hold it while the
+		# smaller locked sections inside still work. Use `state_lock` from other threads.
+		self._state_lock = threading.RLock()
+
+	@property
+	def state_lock(self):
+		"""Lock to hold while reading or changing shared game state from another thread."""
+		return self._state_lock
+
+	def run(self) -> None:
+		"""Main simulation loop based on monotonic time."""
+		next_tick_time = time.monotonic()
+
+		while not self._stop_event.is_set():
+			if self._pause_event.is_set() or self.speed_multiplier <= 0.0:
+				time.sleep(0.02)
+				next_tick_time = time.monotonic()
+				continue
+
+			tick_interval = self.tick_seconds / self.speed_multiplier
+			now = time.monotonic()
+
+			if now >= next_tick_time:
+				# Hold the lock for the whole tick so the UI never sees a half-finished hour.
+				with self._state_lock:
+					self._advance_one_tick()
+				next_tick_time += tick_interval
+
+				# If delayed, recover smoothly without executing an excessive burst.
+				if now - next_tick_time > tick_interval:
+					next_tick_time = now + tick_interval
+			else:
+				time.sleep(min(0.01, next_tick_time - now))
+
+	def _advance_one_tick(self) -> None:
+		"""Advance simulation by one in-game hour."""
+		run_daily_province_tick = False
+		with self._state_lock:
+			self.tick_count += 1
+			# Time representation
+			self.current_hour += 1
+			if self.current_hour >= 24:
+				self.current_hour = 0
+				self.current_day += 1
+				run_daily_province_tick = True
+				if self.current_day > 30:
+					self.people_manager.update_month()
+					self.current_day = 1
+					self.current_month += 1
+					if self.current_month > 12:
+						self.current_month = 1
+						self.current_year += 1
+
+			# Daily supply tick happens once per day at 06:00.
+			self.Suply_tick = (self.current_hour == 6)
+
+			# - self.game_map
+			# - self.nation_manager
+			# - self.armies
+
+		if run_daily_province_tick:
+			self.game_map.run_daily_province_simulation()
+
+		self._process_mobilization()
+		self._process_movements()
+		self._process_train_movements()
+		self.Unit_spotting()
+		self.Unit_tick()
+		self.train_tick()
+		self.Autonumous_logi()
+
+		#self.combat()
+
+	#this might require a name change
+	def _process_mobilization(self) -> None:
+		"""Tick down mobilization delays and promote units to Moving status when ready."""
+		with self._state_lock:
+			unit_ids = [entry[0] for entry in self.mobilization_queue if entry]
+
+		for unit_id in unit_ids:
+			with self._state_lock:
+				idx = next((i for i, e in enumerate(self.mobilization_queue) if e and e[0] == unit_id), None)
+				if idx is None:
+					continue
+				self.mobilization_queue[idx][1] -= 1
+				if self.mobilization_queue[idx][1] <= 0:
+					del self.mobilization_queue[idx]
+					unit = self._find_unit_by_id(unit_id)
+					if unit is not None:
+						unit.status = 3
+						unit.counter = 0
+
+	def _get_capital_province_ids(self):
+		"""Collect all valid capital province IDs from loaded nations."""
+		capital_ids = set()
+		if self.nation_manager is None:
+			return capital_ids
+ 
+		for nation in self.nation_manager.get_all_nations():
+			capital_id = nation.return_capital_id_int()
+			if capital_id is not None:
+				capital_ids.add(capital_id)
+
+		return capital_ids
+
+	def _get_province_owner_tag(self, province_id):
+		"""Return province owner tag for nation assignment, or None when unavailable."""
+		province = self.game_map.get_province_by_id(province_id)
+		if province is not None:
+			owner = province.get("owner")
+			if owner:
+				return owner
+
+		province_obj = self.game_map.get_province_object_by_id(province_id)
+		if province_obj is not None:
+			owner = getattr(province_obj, "owner", None)
+			if owner:
+				return owner
+
+		return None
+
+	def generate_people(self):
+		"""Startup seeding: 100 in capitals, then 1% of each province population."""
+		if self._people_generated:
+			return
+
+		capital_ids = self._get_capital_province_ids()
+
+		for capital_id in capital_ids:
+			if self.game_map.get_province_object_by_id(capital_id) is None:
+				continue
+			nation_tag = self._get_province_owner_tag(capital_id)
+			self.people_manager.generate_people(location=capital_id, nation=nation_tag, ammount=100)
+
+		for province in getattr(self.game_map, "provinceObjects", []):
+			population = getattr(province, "population", 0) or 0
+			try:
+				population = int(population)
+			except (TypeError, ValueError):
+				population = 0
+
+			ammount = population // 1000
+			if ammount > 0:
+				nation_tag = getattr(province, "owner", None) or self._get_province_owner_tag(province.province_id)
+				self.people_manager.generate_people(location=province.province_id, nation=nation_tag, ammount=ammount)
+
+		self._people_generated = True
+
+	def _find_unit_by_id(self, unit_id):
+		"""Find a unit object across all armies by unit ID."""
+		for army in self.armies.values():
+			unit = army.get_unit(unit_id)
+			if unit is not None:
+				return unit
+		return None
+
+	def _find_main_hq_unit_for_nation(self, nation_tag):
+		"""Return the first Main HQ unit found for a specific nation tag."""
+		if not nation_tag:
+			return None
+
+		for army in self.armies.values():
+			for unit in army.units.values():
+				if getattr(unit, "nation", None) != nation_tag:
+					continue
+				if str(getattr(unit, "name", "")).strip().lower() == "main hq":
+					return unit
+
+		return None
+
+	def _find_train_by_id(self, train_id):
+		if train_id is None:
+			return None
+		return self.trains.get(str(train_id))
+
+	def _movement_ticks_for_unit(self, unit) -> int:
+		"""Return ticks required for one movement step."""
+		speed_value = getattr(unit, "speed", 1)
+		try:
+			speed_value = float(speed_value)
+		except (TypeError, ValueError):
+			speed_value = 1.0
+		if speed_value <= 0:
+			return 16
+		return max(1, int(round(16.0 / speed_value)))
+
+	def _find_movement_index(self, unit_id):
+		for idx, movement in enumerate(self.moviment_list):
+			if movement and movement[0] == unit_id:
+				return idx
+		return None
+
+	def _find_timer_index(self, unit_id):
+		for idx, timer_entry in enumerate(self.moviment_time):
+			if timer_entry and timer_entry[0] == unit_id:
+				return idx
+		return None
+
+	def _train_movement_ticks_for_train(self, train) -> int:
+		speed_value = getattr(train, "speed", 1)
+		#gonna have to touch on this later
+		try:
+			speed_value = float(speed_value)
+		except (TypeError, ValueError):
+			speed_value = 1.0
+		if speed_value <= 0:
+			return 16
+		return max(1, int(round(16.0 / speed_value)))
+
+	def _find_train_movement_index(self, train_id):
+		for idx, movement in enumerate(self.train_moviment_list):
+			if movement and movement[0] == str(train_id):
+				return idx
+		return None
+
+	def _find_train_timer_index(self, train_id):
+		for idx, timer_entry in enumerate(self.train_moviment_time):
+			if timer_entry and timer_entry[0] == str(train_id):
+				return idx
+		return None
+
+	def _process_movements(self) -> None:
+		"""Tick movement countdowns for all queued units."""
+		with self._state_lock:
+			unit_ids = [entry[0] for entry in self.moviment_time if entry]
+
+		for unit_id in unit_ids:
+			self.moveunit(unit_id)
+
+	def _process_train_movements(self) -> None:
+		"""Tick movement countdowns for all queued trains."""
+		with self._state_lock:
+			train_ids = [entry[0] for entry in self.train_moviment_time if entry]
+
+		for train_id in train_ids:
+			self.movetrain(train_id)
+
+
+	def set_speed(self, multiplier: float) -> None:
+		"""Set simulation speed multiplier (0 pauses progression)."""
+		with self._state_lock:
+			self.speed_multiplier = max(0.0, float(multiplier))
+
+	def get_speed(self) -> float:
+		with self._state_lock:
+			return self.speed_multiplier
+
+	def pause(self) -> None:
+		self._pause_event.set()
+
+	def resume(self) -> None:
+		self._pause_event.clear()
+
+	def toggle_pause(self) -> bool:
+		"""Toggle pause state. Returns True if paused after toggle."""
+		if self._pause_event.is_set():
+			self._pause_event.clear()
+			return False
+		self._pause_event.set()
+		return True
+
+	def is_paused(self) -> bool:
+		return self._pause_event.is_set()
+
+	def stop(self) -> None:
+		self._stop_event.set()
+
+	def get_state_snapshot(self) -> dict:
+		"""Return thread-safe counters for UI/debug display."""
+		with self._state_lock:
+			return {
+				"tick_count": self.tick_count,
+				"current_hour": self.current_hour,
+				"current_day": self.current_day,
+				"current_month": self.current_month,
+				"current_year": self.current_year,
+				"speed_multiplier": self.speed_multiplier,
+				"paused": self._pause_event.is_set(),
+			}
+
+	def moveunit(self, unit_id):
+		"""Advance one queued movement step for a unit when timer reaches zero."""
+		with self._state_lock:
+			timer_idx = self._find_timer_index(unit_id)
+			movement_idx = self._find_movement_index(unit_id)
+
+			if timer_idx is None or movement_idx is None:
+				return False
+
+			unit = self._find_unit_by_id(unit_id)
+			if unit is None:
+				del self.moviment_list[movement_idx]
+				del self.moviment_time[timer_idx]
+				return False
+
+			# Resting phase (status 4): count 6 ticks then resume moving
+			if unit.status == 4:
+				unit.counter += 1
+				# Rest costs no extra supply: the daily meal already uses the marching rate.
+				if unit.counter >= 6:
+					unit.counter = 0
+					unit.status = 3
+				return False
+
+			# Only process movement when status is Moving (3)
+			if unit.status != 3:
+				return False
+
+			# Count moving ticks; after 8, force a rest
+			unit.counter += 1
+			if unit.counter >= 8:
+				unit.counter = 0
+				unit.status = 4
+				return False
+
+			# Decrement per-province-step timer
+			self.moviment_time[timer_idx][1] -= 1
+			if self.moviment_time[timer_idx][1] > 0:
+				return False
+
+			# Step to next province
+			movement = self.moviment_list[movement_idx]
+			if len(movement) <= 1:
+				del self.moviment_list[movement_idx]
+				del self.moviment_time[timer_idx]
+				unit.status = 1
+				unit.counter = 0
+				return False
+
+			next_province_id = movement[1]
+			if unit.is_spotted():
+				for spotter_id in list(unit.return_spoted_by()):
+					unit_looking = self._find_unit_by_id(spotter_id)
+					if unit_looking is None:
+						if spotter_id in unit.spoted_by:
+							unit.spoted_by.remove(spotter_id)
+						continue
+					if unit_looking.location == next_province_id:
+						#maybe fire battle, lets see for now 
+						print("hi, battle may occur to be implemented")
+					elif unit.location == unit_looking.location:
+						print("unit see the other unit running away")
+					else:
+						unit_looking.pop_the_unit_from_unit_spoted(unit.id)
+						if unit_looking.id in unit.spoted_by:
+							unit.spoted_by.remove(unit_looking.id)
+						print(f"{unit_looking.name} no longer spots {unit.name} after it moved to province {next_province_id}.")
+				for aspoted in unit.units_spoted:
+					theUnit = self._find_unit_by_id(aspoted)
+					if theUnit.location == next_province_id:
+						print("wow a battle might start! cool.")
+					elif theUnit.location == unit.location:
+						print(f"{unit.name} is still spotting {theUnit.name} after it moved to province {next_province_id} running away.")
+					else:
+						unit.pop_the_unit_from_unit_spoted(aspoted)
+						if unit.id in theUnit.spoted_by:
+							theUnit.spoted_by.remove(unit.id)
+						print(f"{unit.name} no longer spots {theUnit.name} after it moved to province {next_province_id}.")
+
+			unit.location = next_province_id
+			del movement[1]
+
+			if len(movement) == 1:
+				del self.moviment_list[movement_idx]
+				del self.moviment_time[timer_idx]
+				unit.status = 1
+				unit.counter = 0
+			else:
+				self.moviment_time[timer_idx][1] = self._movement_ticks_for_unit(unit)
+
+			return True
+
+	def movetrain(self, train_id):
+		"""Advance one queued movement step for a train when timer reaches zero."""
+		with self._state_lock:
+			timer_idx = self._find_train_timer_index(train_id)
+			movement_idx = self._find_train_movement_index(train_id)
+
+			if timer_idx is None or movement_idx is None:
+				return False
+
+			train = self._find_train_by_id(train_id)
+			if train is None:
+				del self.train_moviment_list[movement_idx]
+				del self.train_moviment_time[timer_idx]
+				return False
+
+			if getattr(train, "status", 0) != 1:
+				return False
+
+			self.train_moviment_time[timer_idx][1] -= 1
+			if self.train_moviment_time[timer_idx][1] > 0:
+				return False
+
+			movement = self.train_moviment_list[movement_idx]
+			if len(movement) <= 1:
+				del self.train_moviment_list[movement_idx]
+				del self.train_moviment_time[timer_idx]
+				train.status = 0
+				train.route = []
+				return False
+
+			next_province_id = movement[1]
+			train.location = next_province_id
+			del movement[1]
+
+			# Train-unit coupling intentionally disabled for now.
+
+			if len(movement) == 1:
+				del self.train_moviment_list[movement_idx]
+				del self.train_moviment_time[timer_idx]
+				train.status = 0
+				train.route = []
+			else:
+				train.route = movement[1:]
+				self.train_moviment_time[timer_idx][1] = self._train_movement_ticks_for_train(train)
+
+			return True
+	
+	def get_unit_by_location(self, province_id):
+		"""Return list of units currently located in the specified province."""
+		units_in_province = []
+		for army in self.armies.values():
+			for unit in army.units.values():
+				if unit.location == province_id:
+					units_in_province.append(unit)
+		return units_in_province
+
+	def _get_root_nation_tag(self, nation_tag):
+		"""Return the top-level nation tag for a nation/substate chain."""
+		if not nation_tag or self.nation_manager is None:
+			return nation_tag
+
+		current_tag = nation_tag
+		visited = set()
+		while current_tag and current_tag not in visited:
+			visited.add(current_tag)
+			nation = self.nation_manager.get_nation(current_tag)
+			if nation is None or not nation.parent:
+				return current_tag
+			current_tag = nation.parent
+
+		return nation_tag
+
+	def _same_side(self, unit_a, unit_b):
+		return self._get_root_nation_tag(unit_a.nation) == self._get_root_nation_tag(unit_b.nation)
+
+	def _spot_units_in_province(self, spotter, province_id, spotting_index):
+		#spotting_index: 0 for nearby provinces, 1 for same province (higher chance)
+		units_in_province = self.get_unit_by_location(province_id)
+		for unit in units_in_province:
+			if unit.id == spotter.id or self._same_side(unit, spotter) or unit.id in spotter.units_spoted:
+				if unit.id in spotter.units_spoted:
+					roll = random.randint(0,100)
+					add = (spotter.return_spotting(spotting_index)+roll) // 10 
+					spotter.edit_spotQuality_from_unit_id(unit.id, add)
+				continue
+			print(f"{spotter.name} is attempting to spot {unit.name} in province {province_id}...")	
+			spotting_power = spotter.return_spotting(spotting_index)
+			spot_chance = (spotting_power + unit.visibility)//2
+			if random.randint(0, 100) < spot_chance:
+				spotter.units_spoted.append(unit.id)
+				spotter.unitCurrentSpoting += 1
+				spotter.spotting_quality.append(1)
+				unit.spoted_by.append(spotter.id)
+				print(f"{spotter.name} spotted {unit.name} in province {province_id}! (chance {spot_chance}%)")
+				
+
+	def spotting(self, spotter, province_id):
+		# First check for units in the same province.
+		self._spot_units_in_province(spotter, province_id, 1)
+
+		# Now check for units in nearby provinces.
+		province = self.game_map.get_province_by_id(province_id)
+		if not province:
+			return
+
+		for nearby_province_id in province.get("nearby_provinces", []):
+			self._spot_units_in_province(spotter, nearby_province_id, 0)
+
+	def _get_nearby_province_objects(self, province_id):
+		"""Return nearby provinces as Province objects for the given province id."""
+		province_data = self.game_map.get_province_by_id(province_id)
+		if not province_data:
+			return []
+
+		nearby_objects = []
+		for nearby_id in province_data.get("nearby_provinces", []):
+			province_obj = self.game_map.get_province_object_by_id(nearby_id)
+			if province_obj is not None:
+				nearby_objects.append(province_obj)
+
+		return nearby_objects
+
+	def _get_richest_supply_province(self, province_objects):
+		"""Return the province object with the highest available supply."""
+		richest = None
+		highest_supply = -1
+		for province_obj in province_objects:
+			if province_obj is None:
+				continue
+			suply_amount = province_obj.return_suply()
+			if suply_amount > highest_supply:
+				highest_supply = suply_amount
+				richest = province_obj
+		return richest
+
+	def Unit_spotting(self):
+		for army in self.armies.values():
+			for unit in army.units.values():
+				unit.update_spotting()
+				self.spotting(unit, unit.location)
+
+	def Unit_tick(self):
+		for army in self.armies.values():
+			for unit in army.units.values():
+				self.unit_simulation(unit.id)
+
+	def train_tick(self):
+		for train in self.trains.values():
+			self.train_simulation(train.id)
+
+	def unit_simulation(self, unit_id):
+		unit = self._find_unit_by_id(unit_id)
+		if unit is None:
+			return
+		province = self.game_map.get_province_object_by_id(unit.location)
+		if province is None:
+			return
+		# Keep logistics capacity current as soldier count and transport assets change.
+		unit.calculate_logistics_value()
+		nearby_provinces = self._get_nearby_province_objects(unit.location)
+		nearby_has_supply = any(p.return_suply() > 0 for p in nearby_provinces)
+		unit_home = unit.return_home()
+		if unit_home == unit.location:
+			if unit.soldiers < unit.targetsize:
+				if unit.status == 2 or unit.status == 13:
+					if province.province_recruits > 100:
+						unit.add_soldiers(100)
+						province.add_soldiers(100)
+		
+		marching = unit.status == 3 or (unit.status == 4 and self._find_movement_index(unit.id) is not None)
+		unit.calculate_logistic_consumption(marching=marching)
+
+		if unit.eats_local_food():
+			# Militia at home live off the province's food; they draw no army supply.
+			pass
+		elif province.return_suply() > 0:
+			#for now it won't take into account other units in the same province... to change this to let the player set prioririties or home priority.
+			unit.calculate_logistic_request()
+			take = min(unit.suply_request, province.return_suply(), unit.free_suply_capacity())
+			if unit.type == 4:
+				# A logistics unit only takes its own rations from a province; cargo is
+				# loaded by its assignment, so it never soaks back up what it just unloaded.
+				take = min(take, max(0, unit.ration_reserve(days=3) - unit.suply))
+			if take > 0:
+				unit.add_suply(take)
+				province.transfer_suply(take)
+		
+		elif unit.has_logistics_capacity() and nearby_has_supply and unit.type != 4:
+			# Part of the unit goes to a neighbouring province to fetch supply with its wagons/trucks.
+			max_delivery = unit.calculate_logistic_request_nextProvince()
+			unit.calculate_logistic_request()
+			source_province = self._get_richest_supply_province(nearby_provinces)
+
+			if source_province is not None and unit.suply_request > 0 and max_delivery > 0:
+				delivery_amount = min(max_delivery, source_province.return_suply(), unit.suply_request, unit.free_suply_capacity())
+				if delivery_amount > 0 and self.Suply_tick:
+					print(f"Unit {unit.name} is requesting {delivery_amount} supply from nearby province {source_province.province_id}.")
+					unit.add_suply(delivery_amount)
+					source_province.transfer_suply(delivery_amount)
+		
+
+		if self.Suply_tick:
+			if unit.eats_local_food():
+				self._feed_from_local_food(unit, province)
+			else:
+				unit.use_suply()
+
+		if unit.status == 11:
+			# Mobilizing needs supply on hand, but only costs the normal daily meal.
+			if unit.suply > 0:
+				unit.mobilize(10*province.infrastructure)
+		#think this is it for now correct?
+
+	
+
+	def _feed_from_local_food(self, unit, province):
+		"""Daily meal from the province's food stock; whatever is missing comes from the unit's own supply."""
+		needed = max(0, int(unit.suply_consumption))
+		from_food = min(needed, max(0, int(getattr(province, "food", 0) or 0)))
+		province.food -= from_food
+		unit.use_suply(needed - from_food)
+
+	def train_simulation(self, train_id):
+		train = self._find_train_by_id(train_id)
+		if train is None:
+			return
+		province = self.game_map.get_province_object_by_id(train.location)
+		if province is None:
+			return
+
+		# Trains on a logistics assignment are loaded/unloaded by the assignment itself;
+		# the hand-set Loading/Unloading statuses below are for trains the player runs.
+		if self.is_train_reserved(train.id):
+			if self.Suply_tick:
+				train.train_usage()
+			return
+
+		if train.status == 3 :
+			if province.return_suply() > 0:
+				
+				if 1000 < province.suply:
+					train.loading_suply(1000)
+					province.transfer_suply(1000)
+				else:
+					train.loading_suply(province.suply)
+					province.transfer_suply(province.suply)
+		
+		if train.status == 4:
+			if train.suply > 0:
+				province.add_suply(train.unloading_suply(1000))
+
+		if train.status == 0:
+			if train.health < 80:
+				train.update_status(5)
+
+		if train.status == 5:
+			train.repair()
+
+		if self.Suply_tick:
+			train.train_usage()
+		
+
+				
+		
+		
+
+	def combat(self, province_id):
+		pass
+	
+	def activeCombat(self, unit_ida, unit_idb, province_id):
+		pass
+
+	def _is_water_province(self, province) -> bool:
+		"""Return True when the province is considered water for pathing."""
+		if not province:
+			return False
+
+		is_water = province.get("is_water")
+		if isinstance(is_water, bool):
+			return is_water
+		if isinstance(is_water, (int, float)):
+			return bool(is_water)
+		if isinstance(is_water, str):
+			return is_water.strip().lower() in {"1", "true", "t", "yes", "y", "water"}
+
+		terrain = province.get("terrain")
+		if isinstance(terrain, str):
+			return terrain.strip().lower() == "water"
+
+		return False
+	
+	def pathing(self, unit_id, destination_province_id):
+		"""Queue shortest path movement using A* over already-loaded nearby provinces."""
+		with self._state_lock:
+			unit = self._find_unit_by_id(unit_id)
+			if unit is None:
+				return []
+
+			start_province_id = unit.location
+			if start_province_id == destination_province_id:
+				return [start_province_id]
+
+			destination_province = self.game_map.get_province_by_id(destination_province_id)
+			if destination_province is None or self._is_water_province(destination_province):
+				return []
+
+			open_heap = []
+			heapq.heappush(open_heap, (0, start_province_id))
+
+			came_from = {}
+			g_cost = {start_province_id: 0}
+
+			while open_heap:
+				_, current = heapq.heappop(open_heap)
+
+				if current == destination_province_id:
+					break
+
+				province = self.game_map.get_province_by_id(current)
+				if province is None:
+					continue
+
+				for neighbor in province.get("nearby_provinces", []):
+					neighbor_province = self.game_map.get_province_by_id(neighbor)
+					if neighbor_province is None or self._is_water_province(neighbor_province):
+						continue
+
+					tentative_cost = g_cost[current] + 1
+					if tentative_cost < g_cost.get(neighbor, float("inf")):
+						came_from[neighbor] = current
+						g_cost[neighbor] = tentative_cost
+						# Heuristic is 0 for now -> Dijkstra behavior (shortest hops).
+						heapq.heappush(open_heap, (tentative_cost, neighbor))
+
+			if destination_province_id not in g_cost:
+				return []
+
+			path = [destination_province_id]
+			while path[-1] != start_province_id:
+				path.append(came_from[path[-1]])
+			path.reverse()
+
+			# Store movement queue as requested: [unit_id, next_province, ..., objective]
+			route_entry = [unit_id] + path[1:]
+
+			# Determine when the unit can start moving based on current status
+			if unit.status == 1:  # Active -> start moving immediately
+				unit.status = 3
+				unit.counter = 0
+			elif unit.status != 3:  # Not already moving -> apply mobilization delay
+				delay = 72 if unit.status == 0 else 12
+				# Replace any existing mobilization entry for this unit
+				mob_idx = next((i for i, e in enumerate(self.mobilization_queue) if e and e[0] == unit_id), None)
+				if mob_idx is not None:
+					self.mobilization_queue[mob_idx][1] = delay
+				else:
+					self.mobilization_queue.append([unit_id, delay])
+
+			existing_movement_idx = self._find_movement_index(unit_id)
+			existing_timer_idx = self._find_timer_index(unit_id)
+
+			if existing_movement_idx is not None:
+				self.moviment_list[existing_movement_idx] = route_entry
+			else:
+				self.moviment_list.append(route_entry)
+
+			ticks_for_step = self._movement_ticks_for_unit(unit)
+			timer_entry = [unit_id, ticks_for_step]
+
+			if existing_timer_idx is not None:
+				self.moviment_time[existing_timer_idx] = timer_entry
+			else:
+				self.moviment_time.append(timer_entry)
+
+			return path
+
+	def train_pathing(self, train_id, destination_province_id):
+		"""Queue shortest rail-only movement path for a train."""
+		with self._state_lock:
+			train = self._find_train_by_id(train_id)
+			if train is None:
+				return []
+
+			start_province_id = getattr(train, "location", None)
+			if start_province_id is None:
+				return []
+
+			if start_province_id == destination_province_id:
+				return [start_province_id]
+
+			destination_province = self.game_map.get_province_by_id(destination_province_id)
+			if destination_province is None:
+				return []
+
+			path = self.game_map.find_rail_path(start_province_id, destination_province_id)
+			if len(path) < 2:
+				return []
+
+			route_entry = [str(train_id)] + path[1:]
+			train.status = 1
+			train.route = path[1:]
+
+			existing_movement_idx = self._find_train_movement_index(train_id)
+			existing_timer_idx = self._find_train_timer_index(train_id)
+
+			if existing_movement_idx is not None:
+				self.train_moviment_list[existing_movement_idx] = route_entry
+			else:
+				self.train_moviment_list.append(route_entry)
+
+			ticks_for_step = self._train_movement_ticks_for_train(train)
+			timer_entry = [str(train_id), ticks_for_step]
+
+			if existing_timer_idx is not None:
+				self.train_moviment_time[existing_timer_idx] = timer_entry
+			else:
+				self.train_moviment_time.append(timer_entry)
+
+			return path
+
+	def update_suply_list(self):
+		self.suply_list = []
+		self.logistics_units = []
+		for army in self.armies.values():
+			for unit in army.units.values():
+				self.add_suply_request(unit)
+					
+	def set_player_job(self):
+		"""Assign the player person to the nation's Main HQ and set that unit's leader."""
+		player = self.people_manager.get_person(1)  # Player is created first.
+		if player is None:
+			return False
+
+		main_hq_unit = self._find_main_hq_unit_for_nation(self.player_nation)
+		if main_hq_unit is None:
+			print(f"No Main HQ unit found for nation {self.player_nation}.")
+			return False
+
+		# Keep both systems in sync: people job assignment and unit leader assignment.
+		self.people_manager.give_player_job(main_hq_unit.id, 1)
+		main_hq_unit.set_unit_leader(player.id)
+		return True
+	
+	def starter_jobs(self):
+		"""Assign startup unit leaders/officers from Army-type people in each unit home province.
+
+		Rules:
+		- Skip units that already have a leader.
+		- Only people with type == 1 (Army) are eligible.
+		- A person can only be assigned to one unit (via person.Unit).
+		- Leader is assigned first; officers are then filled from remaining local candidates.
+		"""
+		def _is_unassigned(person):
+			return getattr(person, "Unit", 0) in (0, None, "")
+
+		def _province_army_candidates(province_id):
+			candidates = []
+			for person in self.people_manager.get_people_in_province(province_id):
+				if getattr(person, "type", 0) != 1:
+					continue
+				if not _is_unassigned(person):
+					continue
+				candidates.append(person)
+			candidates.sort(key=lambda p: getattr(p, "id", 0))
+			return candidates
+
+		all_units = []
+		for army in self.armies.values():
+			all_units.extend(list(army.units.values()))
+
+		# Deterministic assignment order improves repeatability.
+		all_units.sort(key=lambda u: str(getattr(u, "id", "")))
+
+		leaders_assigned = 0
+		officers_assigned = 0
+
+		for unit in all_units:
+			current_leader = getattr(unit, "leader_id", 0)
+			if current_leader not in (0, None, ""):
+				continue
+
+			home_province = getattr(unit, "home", None)
+			if home_province is None:
+				continue
+
+			candidates = _province_army_candidates(home_province)
+			if not candidates:
+				continue
+
+			leader = candidates[0]
+			unit.set_unit_leader(leader.id)
+			leader.give_job(1)
+			leader.Unit = unit.id
+			leaders_assigned += 1
+
+			# Keep officers at least 1 when a leader exists.
+			current_officers = int(getattr(unit, "officers", 0) or 0)
+			if current_officers < 1:
+				unit.officers = 1
+				current_officers = 1
+
+			# Fill additional officers from remaining local Army candidates.
+			# Baseline target: 1 officer per 500 soldiers (minimum 1 total).
+			soldiers = int(getattr(unit, "soldiers", 0) or 0)
+			desired_officers_total = max(1, soldiers // 500)
+			needed = max(0, desired_officers_total - current_officers)
+
+			if needed > 0:
+				remaining_candidates = _province_army_candidates(home_province)
+				for person in remaining_candidates:
+					if needed <= 0:
+						break
+					person.give_job(1)
+					person.Unit = unit.id
+					unit.officers = int(getattr(unit, "officers", 0) or 0) + 1
+					officers_assigned += 1
+					needed -= 1
+
+		print(f"Starter jobs complete: leaders assigned={leaders_assigned}, officers assigned={officers_assigned}")
+
+	def starting_oob(self):
+		"""Build initial OOB: each nation's Main HQ gets all same-nation units as subordinates."""
+		units_by_nation = {}
+		main_hq_by_nation = {}
+
+		for army in self.armies.values():
+			for unit in army.units.values():
+				nation = getattr(unit, "nation", None)
+				if not nation:
+					continue
+
+				if nation not in units_by_nation:
+					units_by_nation[nation] = []
+				units_by_nation[nation].append(unit)
+
+				if str(getattr(unit, "name", "")).strip().lower() == "main hq" and nation not in main_hq_by_nation:
+					main_hq_by_nation[nation] = unit
+
+		for nation, hq_unit in main_hq_by_nation.items():
+			# Rebuild from scratch to avoid duplicates/stale references.
+			hq_unit.subordinate_units_ids = []
+
+			for unit in units_by_nation.get(nation, []):
+				if unit.id == hq_unit.id:
+					continue
+				hq_unit.subordinate_units_ids.append(unit.id)
+
+		print(f"Starting OOB complete: {len(main_hq_by_nation)} Main HQ units wired.")
+
+	#will require to see if this is working as it should... it probably will need to be changed 
+
+	def start_logistics(self):
+		identifier = 0
+		for nation in self.nation_manager.get_all_nations():
+			print(f"Initializing logistics for nation {nation.tag}...")
+			logistics_manager = logisticsManager(nation.tag, simulation=self)
+			print(f"Logistics manager created for nation {nation.tag}.")
+			self.logistic_get[nation.tag] = identifier
+			print(f"Logistics manager ID {identifier} assigned to nation {nation.tag}.")
+			print(f"the current logistics manager dict: {self.logistic_get}")
+			self.logistic_man.append(logistics_manager)
+			print(f"Logistics manager for nation {nation.tag} stored in simulation.")
+			identifier += 1
+
+		self.initialize_logistics()
+
+	def _get_logistics_manager(self, nation_tag):
+		if not nation_tag:
+			return None
+		index = self.logistic_get.get(nation_tag)
+		if index is None:
+			return None
+		if index < 0 or index >= len(self.logistic_man):
+			return None
+		return self.logistic_man[index]
+
+	def _get_logistics_managers_for_nation(self, nation_tag):
+		"""Return nation and root-nation logistics managers for shared logistics assets."""
+		managers = []
+		seen_tags = set()
+
+		for tag in (nation_tag, self._get_root_nation_tag(nation_tag)):
+			if not tag or tag in seen_tags:
+				continue
+			seen_tags.add(tag)
+			manager = self._get_logistics_manager(tag)
+			if manager is not None:
+				managers.append(manager)
+
+		return managers
+		
+	def _get_nation_family_tags(self, nation_tag):
+		"""Return the root nation tag plus every substate under that root."""
+		root_tag = self._get_root_nation_tag(nation_tag)
+		tags = [root_tag] if root_tag else []
+		if self.nation_manager is None:
+			return tags
+		for nation in self.nation_manager.get_all_nations():
+			if nation.tag != root_tag and self._get_root_nation_tag(nation.tag) == root_tag:
+				tags.append(nation.tag)
+		return tags
+
+	def is_train_reserved(self, train_id):
+		"""True if any logistics manager has an open assignment using this train.
+
+		Trains are shared by every manager in a nation family, so a train is only
+		free when no manager in the whole simulation is using it.
+		"""
+		for manager in self.logistic_man:
+			if manager._train_busy_local(train_id):
+				return True
+		return False
+
+	def initialize_logistics(self):
+		"""Populate nation logistics from map control, rail lines, and trains."""
+		#this might not be necessary... 
+		for manager in self.logistic_man:
+			manager.bind_context(self)
+			manager.reset_runtime_lists()
+
+		for province in getattr(self.game_map, "provinceObjects", []):
+			nation_tag = getattr(province, "controller", None)
+			managers = self._get_logistics_managers_for_nation(nation_tag)
+			if not managers:
+				continue
+
+			if province.iswater:
+				continue
+
+			for manager in managers:
+				manager.add_province(province.province_id)
+
+			if getattr(province, "logistic_hub", False):
+				for manager in managers:
+					manager.add_logistics_hub(province.province_id)
+
+			for rail_id in getattr(province, "railid", []):
+				for manager in managers:
+					manager.add_rail(rail_id)
+
+			for built in getattr(province, "buildings", []):
+				building_type = getattr(built, "building_type", None)
+				for manager in managers:
+					if building_type == 3:
+						manager.add_production_suply(province.province_id)
+					elif building_type == 7:
+						manager.add_production_ammo(province.province_id)
+
+		# Trains are a family asset: a Brazilian train can serve Rio Grande do Sul,
+		# and a Corrientes train can serve Entre Rios. is_train_reserved() stops two
+		# managers from booking the same train.
+		for train in self.trains.values():
+			nation_tag = getattr(train, "nation", None)
+			managers = [
+				self._get_logistics_manager(tag)
+				for tag in self._get_nation_family_tags(nation_tag)
+			]
+			managers = [manager for manager in managers if manager is not None]
+			if not managers:
+				continue
+			for manager in managers:
+				manager.add_train(getattr(train, "id", None), getattr(train, "location", None))
+
+		for army in self.armies.values():
+			for unit in army.units.values():
+				manager = self._get_logistics_manager(getattr(unit, "nation", None))
+				if manager is None:
+					continue
+				manager.add_suply_request(unit)
+
+		for manager in self.logistic_man:
+			manager.refresh_province_stockpiles()
+
+	def debug_logistics(self):
+		for manager in self.logistic_man:
+			manager.debug_print()
+
+	def set_logistics_hub(self, nation_tag, province_id, enabled=True):
+		# Mirror initialize_logistics(): a substate's hub is also known to its root nation.
+		managers = self._get_logistics_managers_for_nation(nation_tag)
+		if not managers:
+			print(f"No logistics manager found for nation {nation_tag}.")
+			return False
+		for manager in managers:
+			if enabled:
+				manager.add_logistics_hub(province_id)
+			else:
+				manager.remove_logistics_hub(province_id)
+		state_text = "set" if enabled else "cleared"
+		print(f"Logistics hub {state_text} for nation {nation_tag} in province {province_id}.")
+		return True
+
+
+	def Autonumous_logi(self):
+		for manager in self.logistic_man:
+			manager.execute_manual_train_assignments_tick()
+			manager.execute_manual_logistics_assignments_tick()
+
+		if not self.Suply_tick:
+			return
+
+		if self._last_logistics_planning_day == self.current_day:
+			return
+
+		self._last_logistics_planning_day = self.current_day
+
+		for nation_ai in getattr(self, "nation_ais", {}).values():
+			nation_ai.daily_decisions()
+
+		for manager in self.logistic_man:
+			manager.routine()
+
+class logisticsManager:
+	
+	def __init__(self, nation, simulation=None):
+		self.nation = nation
+		self.simulation = simulation
+		self.debug_enabled = True
+		self.source_surplus_buffer = 3000
+		# Trains keep a big buffer at the hubs they load from; logistics units exist to
+		# empty front hubs, so they may take everything above the hub's target.
+		self.logistics_source_buffer = 0
+		self.provinces = []
+		self.suply_list = []
+		self.ammo_list = []
+		self.pending_supply_requests = []
+		self.pending_province_supply_requests = []
+		self._request_counter = 0
+		
+		self.logistics_units = []
+
+		
+		self.suply_production = []
+		self.ammo_production = []
+		self.logistics_hubs = []
+		self.rails = [] #the rail ids that the nation has control. 
+		self.trains = []#the train ids that the nation has control.
+		self.train_locations = {}
+		self.manual_train_assignments = []
+		self._train_assignment_counter = 0
+		self.manual_logistics_assignments = []
+		self._logistics_assignment_counter = 0
+		# Player priority lists: the earlier an id is, the sooner the planner serves it.
+		# Ids not in a list come after the listed ones, in the planner's own order.
+		self.unit_priority = []
+		self.province_priority = []
+
+	def _debug(self, message):
+		if self.debug_enabled:
+			print(f"[LOGI][{self.nation}] {message}")
+
+	def bind_context(self, simulation):
+		self.simulation = simulation
+
+	def reset_runtime_lists(self):
+		self.provinces = []
+		self.suply_list = []
+		self.ammo_list = []
+		self.pending_supply_requests = []
+		self.suply_production = []
+		self.ammo_production = []
+		self.logistics_hubs = []
+		self.rails = []
+		self.trains = []
+		self.train_locations = {}
+
+	def debug_print(self):
+		print(f"Logistics Manager for nation {self.nation}:")
+		print(f"  Provinces: {self.provinces}")
+		print(f"  Supply Requests: {self.suply_list}")
+		print(f"  Ammo Requests: {self.ammo_list}")
+		print(f"  Supply Production: {self.suply_production}")
+		print(f"  Ammo Production: {self.ammo_production}")
+		print(f"  Logistics Hubs: {self.logistics_hubs}")
+		print(f"  Rails: {self.rails}")
+		print(f"  Trains: {self.trains}")
+		print(f"  Train Locations: {self.train_locations}")
+		print(f"  Logistics Units: {self.logistics_units}")
+		print(f"  Pending Supply Requests: {self.pending_supply_requests}")
+		print(f"  Pending Province Supply Requests: {self.pending_province_supply_requests}")
+		print(f"  Manual Train Assignments: {self.manual_train_assignments}")
+		print(f"  Manual Logistics Assignments: {self.manual_logistics_assignments}")
+
+	def add_province(self, province_id,current_suply=0, current_ammo=0):
+		for entry in self.provinces:
+			if entry[0] == province_id:
+				entry[1] = current_suply
+				entry[2] = current_ammo
+				return
+		self.provinces.append([province_id,current_suply, current_ammo])
+
+	def _get_province_object(self, province_id):
+		if self.simulation is None:
+			return None
+		return self.simulation.game_map.get_province_object_by_id(province_id)
+
+	def _get_train(self, train_id):
+		if self.simulation is None:
+			return None
+		return self.simulation.trains.get(str(train_id))
+
+	def _next_train_assignment_id(self):
+		self._train_assignment_counter += 1
+		return f"{self.nation}-TRN-{self._train_assignment_counter}"
+
+	def _next_logistics_assignment_id(self):
+		self._logistics_assignment_counter += 1
+		return f"{self.nation}-LOGI-{self._logistics_assignment_counter}"
+
+	def _rail_path_exists(self, source_province_id, destination_province_id):
+		if self.simulation is None:
+			return False
+		path = self.simulation.game_map.find_rail_path(source_province_id, destination_province_id)
+		return len(path) > 1
+
+	def _is_train_automatic(self, train):
+		if train is None:
+			return False
+		if getattr(train, "automatic", True) is False:
+			return False
+		if getattr(train, "manual_order", False):
+			return False
+		if getattr(train, "manual_assignment", None):
+			return False
+		if getattr(train, "automation_locked", False):
+			return False
+		return True
+
+	def _get_unit(self, unit_id):
+		if self.simulation is None:
+			return None
+		return self.simulation._find_unit_by_id(unit_id)
+
+	def _is_logistics_unit_automatic(self, unit):
+		if unit is None:
+			return False
+		if getattr(unit, "type", None) != 4:
+			return False
+		if getattr(unit, "logistics_automatic", True) is False:
+			return False
+		if getattr(unit, "manual_order", False):
+			return False
+		if getattr(unit, "manual_assignment", None):
+			return False
+		if getattr(unit, "automation_locked", False):
+			return False
+		return True
+
+	def _source_is_train_eligible(self, source_province_id):
+		province = self._get_province_object(source_province_id)
+		if province is None:
+			return False
+		current_suply = self._province_suply_value(province)
+		target_suply = max(0, int(getattr(province, "target_suply", 0) or 0))
+		return current_suply > (target_suply + self.source_surplus_buffer)
+
+	def _source_is_logistics_eligible(self, source_province_id):
+		# Logistics companies load from hubs in this phase.
+		if source_province_id not in self.logistics_hubs:
+			return False
+		province = self._get_province_object(source_province_id)
+		if province is None:
+			return False
+		current_suply = self._province_suply_value(province)
+		target_suply = max(0, int(getattr(province, "target_suply", 0) or 0))
+		return current_suply > (target_suply + self.logistics_source_buffer)
+
+	def _logistics_stock_snapshot(self):
+		"""Supply each hub can still give logistics units: what's above its target,
+		minus what open logistics assignments are still going to load there."""
+		stock = {}
+		for hub_id in self.logistics_hubs:
+			province = self._get_province_object(hub_id)
+			if province is None:
+				continue
+			target_suply = max(0, int(getattr(province, "target_suply", 0) or 0))
+			stock[hub_id] = max(0, self._province_suply_value(province) - target_suply - self.logistics_source_buffer)
+		for assignment in self.manual_logistics_assignments:
+			if not self._assignment_is_open(assignment) or assignment.get("phase") not in ("to_source", "loading"):
+				continue
+			hub_id = assignment.get("source_province_id")
+			if hub_id in stock:
+				still_to_load = max(0, int(assignment.get("target_amount", 0)) + int(assignment.get("ration_amount", 0)) - int(assignment.get("loaded_amount", 0)))
+				stock[hub_id] = max(0, stock[hub_id] - still_to_load)
+		return stock
+
+	# --- Player priorities -------------------------------------------------
+
+	def _priority_list(self, kind):
+		if kind == "unit":
+			return self.unit_priority
+		if kind == "province":
+			return self.province_priority
+		raise ValueError(f"unknown priority kind {kind!r}")
+
+	@staticmethod
+	def _priority_key(kind, item_id):
+		return str(item_id) if kind == "unit" else int(item_id)
+
+	def priority_rank(self, kind, item_id):
+		"""Position in the player's list (0 = most urgent); unlisted ids rank after all listed ones."""
+		order = self._priority_list(kind)
+		key = self._priority_key(kind, item_id)
+		try:
+			return order.index(key)
+		except ValueError:
+			return len(order)
+
+	def priority_order(self, kind, item_ids):
+		"""Return item_ids sorted by the player's priority; unlisted ids keep their given order at the end."""
+		keyed = [self._priority_key(kind, item_id) for item_id in item_ids]
+		return sorted(keyed, key=lambda item: self.priority_rank(kind, item))
+
+	def move_priority(self, kind, item_id, delta, current_ids):
+		"""Move an item up (delta < 0) or down (delta > 0) in the list shown to the player.
+
+		current_ids is everything the player sees, so the stored list is rebuilt
+		in that order first: ids that no longer exist drop out and new ones join at the end.
+		"""
+		order = self.priority_order(kind, current_ids)
+		key = self._priority_key(kind, item_id)
+		if key not in order:
+			return False
+		index = order.index(key)
+		new_index = max(0, min(len(order) - 1, index + int(delta)))
+		order.pop(index)
+		order.insert(new_index, key)
+		self._priority_list(kind)[:] = order
+		return new_index != index
+
+	def cancel_assignment(self, assignment_id):
+		"""Cancel one open order. A player order hands its vehicle back to the AI."""
+		for assignments, id_key, get_vehicle in (
+			(self.manual_train_assignments, "train_id", self._get_train),
+			(self.manual_logistics_assignments, "logistics_unit_id", self._get_unit),
+		):
+			for assignment in assignments:
+				if assignment.get("assignment_id") != assignment_id or not self._assignment_is_open(assignment):
+					continue
+				assignment["status"] = "cancelled"
+				assignment["reason"] = "cancelled-by-player"
+				if assignment.get("created_by") == "player":
+					still_ordered = any(
+						other is not assignment
+						and other.get(id_key) == assignment.get(id_key)
+						and other.get("created_by") == "player"
+						and self._assignment_is_open(other)
+						for other in assignments
+					)
+					vehicle = get_vehicle(assignment.get(id_key))
+					if vehicle is not None and not still_ordered:
+						vehicle.manual_order = False
+					assignment["vehicle_released"] = True
+				self._debug(f"Assignment {assignment_id} cancelled by player")
+				return True
+		return False
+
+	def open_assignments(self):
+		"""All open train and logistics orders, trains first."""
+		return [a for a in self.manual_train_assignments if self._assignment_is_open(a)] + [
+			a for a in self.manual_logistics_assignments if self._assignment_is_open(a)
+		]
+
+	def _assignment_is_open(self, assignment):
+		return assignment.get("status") not in ("completed", "failed", "cancelled")
+
+	def _distance_hops(self, start_id, goal_id):
+		if start_id == goal_id:
+			return 0
+		if self.simulation is None or start_id is None or goal_id is None:
+			return float("inf")
+
+		visited = {start_id}
+		queue = [(start_id, 0)]
+
+		while queue:
+			current, distance = queue.pop(0)
+			province = self.simulation.game_map.get_province_by_id(current)
+			if not province:
+				continue
+			for neighbor in province.get("nearby_provinces", []):
+				if neighbor in visited:
+					continue
+				if neighbor == goal_id:
+					return distance + 1
+				visited.add(neighbor)
+				queue.append((neighbor, distance + 1))
+
+		return float("inf")
+
+	def _nearest_hub(self, province_id, candidate_hubs):
+		best_hub = None
+		best_distance = float("inf")
+		for hub_id in candidate_hubs:
+			distance = self._distance_hops(province_id, hub_id)
+			if distance < best_distance:
+				best_distance = distance
+				best_hub = hub_id
+		return best_hub, best_distance
+
+	def _train_busy(self, train_id):
+		is_train_reserved = getattr(self.simulation, "is_train_reserved", None)
+		if callable(is_train_reserved):
+			return is_train_reserved(train_id)
+		return self._train_busy_local(train_id)
+
+	def _train_busy_local(self, train_id):
+		for assignment in self.manual_train_assignments:
+			if not self._assignment_is_open(assignment):
+				continue
+			if assignment.get("train_id") == str(train_id):
+				return True
+		return False
+
+	def _logistics_unit_busy(self, unit_id):
+		for assignment in self.manual_logistics_assignments:
+			if not self._assignment_is_open(assignment):
+				continue
+			if assignment.get("logistics_unit_id") == str(unit_id):
+				return True
+		return False
+
+	# --- Order authorship -------------------------------------------------
+	# Orders are created either by the player ("player") or by the AI planner
+	# ("planner"). A player order takes the vehicle away from the AI
+	# (manual_order = True) until the order ends or the player releases it.
+
+	def _cancel_open_assignments_for(self, assignments, id_key, vehicle_id, reason):
+		for assignment in assignments:
+			if self._assignment_is_open(assignment) and assignment.get(id_key) == str(vehicle_id):
+				assignment["status"] = "cancelled"
+				assignment["reason"] = reason
+				self._debug(f"Assignment {assignment.get('assignment_id')} cancelled: {reason}")
+
+	def _release_vehicles_of_finished_player_orders(self, assignments, id_key, get_vehicle):
+		"""Hand vehicles back to the AI once their player orders have ended."""
+		still_ordered = {
+			assignment.get(id_key)
+			for assignment in assignments
+			if assignment.get("created_by") == "player" and self._assignment_is_open(assignment)
+		}
+		for assignment in assignments:
+			if assignment.get("created_by") != "player" or self._assignment_is_open(assignment):
+				continue
+			if assignment.get("vehicle_released"):
+				continue
+			assignment["vehicle_released"] = True
+			vehicle_id = assignment.get(id_key)
+			if vehicle_id in still_ordered:
+				continue
+			vehicle = get_vehicle(vehicle_id)
+			if vehicle is not None:
+				vehicle.manual_order = False
+				self._debug(f"Vehicle {vehicle_id} returned to automatic control")
+
+	def release_train(self, train_id):
+		"""Cancel the player's order for a train and hand it back to the AI."""
+		self._cancel_open_assignments_for(self.manual_train_assignments, "train_id", train_id, "released-by-player")
+		train = self._get_train(train_id)
+		if train is not None:
+			train.manual_order = False
+
+	def release_logistics_unit(self, unit_id):
+		"""Cancel the player's order for a logistics company and hand it back to the AI."""
+		self._cancel_open_assignments_for(self.manual_logistics_assignments, "logistics_unit_id", unit_id, "released-by-player")
+		unit = self._get_unit(unit_id)
+		if unit is not None:
+			unit.manual_order = False
+
+	def _has_open_delivery_for_unit(self, destination_unit_id):
+		for assignment in self.manual_logistics_assignments:
+			if not self._assignment_is_open(assignment):
+				continue
+			if assignment.get("destination_unit_id") == str(destination_unit_id):
+				return True
+		return False
+
+	def _has_open_delivery_for_province(self, destination_province_id):
+		for assignment in self.manual_logistics_assignments:
+			if not self._assignment_is_open(assignment):
+				continue
+			if assignment.get("destination_province_id") == int(destination_province_id):
+				return True
+		return False
+
+	def _available_trains_for_planning(self):
+		trains = []
+		for train_id in self.trains:
+			train = self._get_train(train_id)
+			if train is None:
+				continue
+			if not self._is_train_automatic(train):
+				continue
+			if getattr(train, "status", 0) != 0:
+				continue  # only idle trains: not moving, loading by hand, in repair, damaged...
+			if self._train_busy(train.id):
+				continue
+			trains.append(train)
+		self._debug(f"Planner train pool: {[str(getattr(t, 'id', '')) for t in trains]}")
+		return trains
+
+	def _available_logistics_units_for_planning(self):
+		units = []
+		for unit in self._iter_nation_units() or []:
+			if getattr(unit, "type", None) != 4:
+				continue
+			if not self._is_logistics_unit_automatic(unit):
+				continue
+			if getattr(unit, "status", 0) in (3, 4):
+				continue
+			if self._logistics_unit_busy(unit.id):
+				continue
+			units.append(unit)
+		self._debug(f"Planner logistics pool: {[str(getattr(u, 'id', '')) for u in units]}")
+		return units
+
+	def _available_hub_stockpiles_for_planning(self):
+		stock_by_hub = {}
+		for province_id, current_suply, _ in self.provinces:
+			if province_id not in self.logistics_hubs:
+				continue
+			province = self._get_province_object(province_id)
+			target_suply = max(0, int(getattr(province, "target_suply", 0) or 0)) if province is not None else 0
+			current_suply = max(0, int(current_suply or 0))
+			reservable_surplus = max(0, current_suply - (target_suply + self.source_surplus_buffer))
+			stock_by_hub[province_id] = reservable_surplus
+		self._debug(
+			f"Planner hub reservable surplus snapshot (buffer={self.source_surplus_buffer}): {stock_by_hub}"
+		)
+		return stock_by_hub
+
+	def _create_train_assignment_for_plan(self, train, source_hub, destination_hub, amount):
+		assignment = self.create_manual_train_supply_assignment(
+			train_id=train.id,
+			source_province_id=source_hub,
+			destination_province_id=destination_hub,
+			amount=amount,
+			created_by="planner",
+		)
+		if assignment is not None:
+			self._debug(
+				f"Planner created train assignment {assignment['assignment_id']} train={assignment['train_id']} "
+				f"{source_hub}->{destination_hub} amount={amount}"
+			)
+		else:
+			self._debug(
+				f"Planner failed to create train assignment train={getattr(train, 'id', None)} "
+				f"{source_hub}->{destination_hub} amount={amount}"
+			)
+		return assignment
+
+	def _create_logistics_assignment_for_plan(self, logistics_unit, source_hub, amount, destination_unit_id=None, destination_province_id=None):
+		assignment = self.create_manual_logistics_supply_assignment(
+			logistics_unit_id=logistics_unit.id,
+			source_hub_province_id=source_hub,
+			destination_unit_id=destination_unit_id,
+			destination_province_id=destination_province_id,
+			amount=amount,
+			created_by="planner",
+		)
+		if assignment is not None:
+			if destination_unit_id is not None:
+				destination_text = f"unit={destination_unit_id}"
+			else:
+				destination_text = f"province={destination_province_id}"
+			self._debug(
+				f"Planner created logistics assignment {assignment['assignment_id']} unit={assignment['logistics_unit_id']} "
+				f"source_hub={source_hub} -> {destination_text} amount={amount}"
+			)
+		else:
+			if destination_unit_id is not None:
+				destination_text = f"unit={destination_unit_id}"
+			else:
+				destination_text = f"province={destination_province_id}"
+			self._debug(
+				f"Planner failed to create logistics assignment unit={getattr(logistics_unit, 'id', None)} "
+				f"source_hub={source_hub} -> {destination_text} amount={amount}"
+			)
+		return assignment
+
+	def _allocate_train_refill_for_hub(self, front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
+		if reserved_stock.get(front_hub, 0) > 0:
+			return False
+		if not available_trains:
+			return False
+
+		candidate_source = None
+		candidate_amount = 0
+		for hub_id in available_hubs:
+			if hub_id == front_hub:
+				continue
+			if reserved_stock.get(hub_id, 0) <= 0:
+				continue
+			if not self._rail_path_exists(hub_id, front_hub):
+				continue
+			available_amount = min(requested_suply, reserved_stock.get(hub_id, 0))
+			if available_amount > candidate_amount:
+				candidate_source = hub_id
+				candidate_amount = available_amount
+
+		if candidate_source is None or candidate_amount <= 0:
+			return False
+
+		train_idx = None
+		for idx, candidate_train in enumerate(available_trains):
+			train_location = getattr(candidate_train, "location", None)
+			if train_location == candidate_source or self._rail_path_exists(train_location, candidate_source):
+				train_idx = idx
+				break
+		if train_idx is None:
+			self._debug(f"  Hub refill skipped: no available train can reach source {candidate_source} by rail")
+			return False
+
+		train = available_trains.pop(train_idx)
+		self._debug(
+			f"  Hub refill needed: using train {getattr(train, 'id', None)} source={candidate_source} "
+			f"to front_hub={front_hub} amount={candidate_amount}"
+		)
+		assignment = self._create_train_assignment_for_plan(train, candidate_source, front_hub, candidate_amount)
+		if assignment is None:
+			return False
+
+		reserved_stock[candidate_source] = max(0, reserved_stock.get(candidate_source, 0) - candidate_amount)
+		reserved_stock[front_hub] = reserved_stock.get(front_hub, 0) + candidate_amount
+		self._debug(
+			f"  Virtual reserve updated: source_hub={candidate_source}->{reserved_stock.get(candidate_source, 0)} "
+			f"front_hub={front_hub}->{reserved_stock.get(front_hub, 0)}"
+		)
+		return True
+
+	def _logistics_unit_capacity(self, logistics_unit):
+		logistics_unit.calculate_logistics_value()
+		return max(0, int(getattr(logistics_unit, "logistics_value", 0) or 0) - int(getattr(logistics_unit, "suply", 0) or 0))
+
+	def _trip_rations(self, logistics_unit, source_province_id, destination_province_id):
+		"""Supply a company eats marching from the hub to the destination (one day per province, plus two spare)."""
+		hops = self._distance_hops(source_province_id, destination_province_id)
+		if hops == float("inf"):
+			hops = 0
+		marching_daily = max(0, int(getattr(logistics_unit, "soldiers", 0) or 0)) * 3 // 2
+		return marching_daily * (int(hops) + 2)
+
+	def _assign_logistics_delivery(self, destination_location, requested_suply, available_logistics_units, logistics_stock, destination_unit_id=None, destination_province_id=None):
+		"""Send the logistics unit with the shortest trip (unit -> stocked hub -> destination)."""
+		if not available_logistics_units:
+			self._debug("  Logistics: no available logistics units")
+			return False
+
+		best = None
+		for idx, logistics_unit in enumerate(available_logistics_units):
+			capacity = self._logistics_unit_capacity(logistics_unit)
+			if capacity <= 0:
+				continue
+			unit_location = getattr(logistics_unit, "location", None)
+			for hub_id, stock in logistics_stock.items():
+				if stock <= 0:
+					continue
+				trip = self._distance_hops(unit_location, hub_id) + self._distance_hops(hub_id, destination_location)
+				if trip == float("inf"):
+					continue
+				rations = self._trip_rations(logistics_unit, hub_id, destination_location)
+				amount = min(requested_suply, stock - rations, capacity - rations)
+				if amount <= 0:
+					continue
+				key = (trip, -amount)
+				if best is None or key < best[0]:
+					best = (key, idx, hub_id, amount)
+
+		if best is None:
+			self._debug("  Logistics: no logistics unit can reach a stocked hub and the destination")
+			return False
+
+		_, idx, hub_id, amount = best
+		logistics_unit = available_logistics_units[idx]
+		assignment = self._create_logistics_assignment_for_plan(
+			logistics_unit,
+			source_hub=hub_id,
+			amount=amount,
+			destination_unit_id=destination_unit_id,
+			destination_province_id=destination_province_id,
+		)
+		if assignment is None:
+			return False
+		available_logistics_units.pop(idx)
+		logistics_stock[hub_id] = max(0, logistics_stock[hub_id] - amount - assignment.get("ration_amount", 0))
+		return True
+
+	def _generate_province_target_requests(self):
+		"""Create daily requests for provinces below player-defined target supply."""
+		self.pending_province_supply_requests = []
+
+		for province_id, current_suply, _ in self.provinces:
+			province = self._get_province_object(province_id)
+			if province is None:
+				continue
+
+			# Root managers also track substate provinces; only the controller asks for
+			# deliveries, so the same province is not supplied twice.
+			if getattr(province, "controller", None) not in self.served_nation_tags():
+				continue
+
+			target_suply = max(0, int(getattr(province, "target_suply", 0) or 0))
+			if target_suply <= 0:
+				continue
+
+			current_suply = max(0, int(current_suply or 0))
+			requested_amount = max(0, target_suply - current_suply)
+			if requested_amount <= 0:
+				continue
+
+			request_id = f"{self.nation}-PRVREQ-{province_id}"
+			request_entry = {
+				"request_id": request_id,
+				"province_id": int(province_id),
+				"nation": self.nation,
+				"current_suply": current_suply,
+				"target_suply": target_suply,
+				"requested_suply": requested_amount,
+			}
+			self.pending_province_supply_requests.append(request_entry)
+			self._debug(
+				f"Generated province target request {request_id} province={province_id} "
+				f"current={current_suply} target={target_suply} requested={requested_amount}"
+			)
+
+		self._debug(f"Province target request generation done: {len(self.pending_province_supply_requests)} requests")
+
+	def _run_daily_logistics_planner(self):
+		"""Create daily transport assignments from requests without moving inventories."""
+		total_requests = len(self.pending_supply_requests) + len(self.pending_province_supply_requests)
+		self._debug(
+			f"Daily planner start: unit_requests={len(self.pending_supply_requests)} "
+			f"province_requests={len(self.pending_province_supply_requests)}"
+		)
+		if total_requests <= 0:
+			self._debug("Daily planner exit: no pending requests")
+			return {"train_assignments": 0, "logistics_assignments": 0}
+
+		available_trains = self._available_trains_for_planning()
+		available_logistics_units = self._available_logistics_units_for_planning()
+		available_hubs = list(self.logistics_hubs)
+		if not available_hubs:
+			self._debug("Daily planner exit: no logistics hubs available")
+			return {"train_assignments": 0, "logistics_assignments": 0}
+
+		reserved_stock = self._available_hub_stockpiles_for_planning()
+		logistics_stock = self._logistics_stock_snapshot()
+		train_created = 0
+		logistics_created = 0
+
+		# Units first: the player's priority list, then whoever runs out soonest.
+		def days_left(req):
+			daily = max(1, int(req.get("daily_consumption", 0) or 0))
+			return int(req.get("projected_after_daily", 0) or 0) / daily
+
+		requests = sorted(
+			self.pending_supply_requests,
+			key=lambda req: (
+				self.priority_rank("unit", req.get("unit_id")),
+				days_left(req),
+				-int(req.get("requested_suply", 0)),
+			),
+		)
+
+		for request in requests:
+			unit_id = request.get("unit_id")
+			unit_location = request.get("location")
+			requested_suply = max(0, int(request.get("requested_suply", 0) or 0))
+			self._debug(
+				f"Planner request {request.get('request_id')} unit={unit_id} loc={unit_location} requested={requested_suply}"
+			)
+			if requested_suply <= 0:
+				self._debug("  Skipped: requested supply <= 0")
+				continue
+			if self._has_open_delivery_for_unit(unit_id):
+				self._debug(f"  Skipped: unit {unit_id} already has open delivery assignment")
+				continue
+
+			front_hub, _ = self._nearest_hub(unit_location, available_hubs)
+			if front_hub is not None and self._allocate_train_refill_for_hub(front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
+				train_created += 1
+
+			if self._assign_logistics_delivery(
+				destination_location=unit_location,
+				requested_suply=requested_suply,
+				available_logistics_units=available_logistics_units,
+				logistics_stock=logistics_stock,
+				destination_unit_id=unit_id,
+			):
+				logistics_created += 1
+
+		# Then provinces below their target, in the player's priority order.
+		province_requests = sorted(
+			self.pending_province_supply_requests,
+			key=lambda req: (self.priority_rank("province", req.get("province_id")), -int(req.get("requested_suply", 0))),
+		)
+		for request in province_requests:
+			province_id = int(request.get("province_id"))
+			requested_suply = max(0, int(request.get("requested_suply", 0) or 0))
+			self._debug(
+				f"Planner province request {request.get('request_id')} province={province_id} requested={requested_suply}"
+			)
+			if requested_suply <= 0:
+				self._debug("  Skipped: requested supply <= 0")
+				continue
+			if self._has_open_delivery_for_province(province_id):
+				self._debug(f"  Skipped: province {province_id} already has open delivery assignment")
+				continue
+
+			front_hub, _ = self._nearest_hub(province_id, available_hubs)
+			if front_hub is None:
+				self._debug("  Skipped: no reachable front hub")
+				continue
+			self._debug(f"  Front hub selected: {front_hub} current_reserved={reserved_stock.get(front_hub, 0)}")
+
+			if self._allocate_train_refill_for_hub(front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
+				train_created += 1
+
+			if self._assign_logistics_delivery(
+				destination_location=province_id,
+				requested_suply=requested_suply,
+				available_logistics_units=available_logistics_units,
+				logistics_stock=logistics_stock,
+				destination_province_id=province_id,
+			):
+				logistics_created += 1
+
+		self._debug(
+			f"Daily planner done: train_assignments={train_created}, logistics_assignments={logistics_created}"
+		)
+
+		return {
+			"train_assignments": train_created,
+			"logistics_assignments": logistics_created,
+		}
+
+	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player"):
+		"""Create a train supply transfer order.
+
+		created_by is "player" or "planner". The planner may only use automatic,
+		idle trains. A player order may use any train: it replaces the train's
+		current order and keeps the AI away from it until the order ends.
+		"""
+		train = self._get_train(train_id)
+		if train is None:
+			self._debug(f"Train assignment rejected: train {train_id} not found")
+			return None
+		if created_by != "player" and not self._is_train_automatic(train):
+			self._debug(f"Train assignment rejected: train {train_id} is under player control")
+			return None
+
+		source = int(source_province_id)
+		destination = int(destination_province_id)
+		amount = max(0, int(amount or 0))
+		if amount <= 0:
+			self._debug("Train assignment rejected: amount <= 0")
+			return None
+
+		current_suply = max(0, int(getattr(train, "suply", 0) or 0))
+		capacity = max(0, int(getattr(train, "suplyCapacity", 0) or 0))
+		available_capacity = max(0, capacity - current_suply)
+		amount = min(amount, available_capacity)
+		if amount <= 0:
+			self._debug("Train assignment rejected: no available train capacity")
+			return None
+
+		if source == destination:
+			self._debug("Train assignment rejected: source equals destination")
+			return None
+		if destination not in self.logistics_hubs:
+			self._debug(f"Train assignment rejected: destination {destination} is not a logistics hub")
+			return None
+		if not self._source_is_train_eligible(source):
+			self._debug(f"Train assignment rejected: source {source} is not eligible")
+			return None
+		if not self._rail_path_exists(source, destination):
+			self._debug(f"Train assignment rejected: no rail path {source}->{destination}")
+			return None
+
+		assignment = {
+			"assignment_id": self._next_train_assignment_id(),
+			"assignment_type": "manual_train_supply",
+			"created_by": created_by,
+			"train_id": str(train.id),
+			"source_province_id": source,
+			"destination_province_id": destination,
+			"target_amount": amount,
+			"loaded_amount": 0,
+			"delivered_amount": 0,
+			"phase": "to_source",
+			"status": "planned",
+		}
+
+		if created_by == "player":
+			self._cancel_open_assignments_for(self.manual_train_assignments, "train_id", train.id, "replaced-by-player-order")
+			train.manual_order = True
+			if int(getattr(train, "location", 0)) != source and self.simulation is not None:
+				# Replace whatever route the train was on with the way to the new source.
+				self.simulation.train_pathing(train.id, source)
+
+		self.manual_train_assignments.append(assignment)
+		self._debug(
+			f"Train assignment created: id={assignment['assignment_id']} train={assignment['train_id']} "
+			f"{source}->{destination} target={amount}"
+		)
+		return assignment
+
+	def create_manual_logistics_supply_assignment(self, logistics_unit_id, source_hub_province_id, amount, destination_unit_id=None, destination_province_id=None, created_by="player"):
+		"""Create a logistics-company supply order.
+
+		created_by is "player" or "planner". The planner may only use automatic
+		companies. A player order may use any logistics company: it replaces the
+		company's current order and keeps the AI away from it until the order ends.
+		"""
+		logistics_unit = self._get_unit(logistics_unit_id)
+		if logistics_unit is None:
+			self._debug(f"Logistics assignment rejected: logistics unit {logistics_unit_id} not found")
+			return None
+		if getattr(logistics_unit, "type", None) != 4:
+			self._debug(f"Logistics assignment rejected: unit {logistics_unit_id} is not a logistics company")
+			return None
+		if created_by != "player" and not self._is_logistics_unit_automatic(logistics_unit):
+			self._debug(f"Logistics assignment rejected: unit {logistics_unit_id} is under player control")
+			return None
+
+		source = int(source_hub_province_id)
+
+		has_destination_unit = destination_unit_id is not None
+		has_destination_province = destination_province_id is not None
+		if has_destination_unit == has_destination_province:
+			self._debug("Logistics assignment rejected: destination must be exactly one of unit or province")
+			return None
+
+		destination_unit = None
+		destination_province = None
+		if has_destination_unit:
+			destination_unit = self._get_unit(destination_unit_id)
+			if destination_unit is None:
+				self._debug(f"Logistics assignment rejected: destination unit {destination_unit_id} not found")
+				return None
+			if getattr(destination_unit, "nation", None) not in self.served_nation_tags() and getattr(destination_unit, "nation", None) != self.nation:
+				self._debug(f"Logistics assignment rejected: destination unit {destination_unit_id} not in nation {self.nation}")
+				return None
+			if getattr(destination_unit, "type", None) == 4:
+				self._debug("Logistics assignment rejected: destination unit is logistics type")
+				return None
+		else:
+			destination_province = self._get_province_object(int(destination_province_id))
+			if destination_province is None:
+				self._debug(f"Logistics assignment rejected: destination province {destination_province_id} not found")
+				return None
+
+		amount = max(0, int(amount or 0))
+		if amount <= 0:
+			self._debug("Logistics assignment rejected: amount <= 0")
+			return None
+		if not self._source_is_logistics_eligible(source):
+			self._debug(f"Logistics assignment rejected: source hub {source} not eligible")
+			return None
+
+		assignment = {
+			"assignment_id": self._next_logistics_assignment_id(),
+			"assignment_type": "manual_logistics_supply",
+			"created_by": created_by,
+			"logistics_unit_id": str(logistics_unit.id),
+			"source_province_id": source,
+			"destination_unit_id": str(destination_unit.id) if destination_unit is not None else None,
+			"destination_province_id": int(destination_province_id) if destination_province is not None else None,
+			"target_amount": amount,
+			# Food the company eats on the way out is loaded on top of the cargo.
+			"ration_amount": self._trip_rations(logistics_unit, source, destination_unit.location if destination_unit is not None else int(destination_province_id)),
+			"loaded_amount": 0,
+			"delivered_amount": 0,
+			"phase": "to_source",
+			"status": "planned",
+		}
+
+		if created_by == "player":
+			self._cancel_open_assignments_for(self.manual_logistics_assignments, "logistics_unit_id", logistics_unit.id, "replaced-by-player-order")
+			logistics_unit.manual_order = True
+			if int(getattr(logistics_unit, "location", 0)) != source and self.simulation is not None:
+				# Replace whatever route the company was on with the way to the new source.
+				self.simulation.pathing(logistics_unit.id, source)
+
+		self.manual_logistics_assignments.append(assignment)
+		if destination_unit is not None:
+			destination_text = f"destination_unit={assignment['destination_unit_id']}"
+		else:
+			destination_text = f"destination_province={assignment['destination_province_id']}"
+		self._debug(
+			f"Logistics assignment created: id={assignment['assignment_id']} logi_unit={assignment['logistics_unit_id']} "
+			f"source_hub={source} {destination_text} target={amount}"
+		)
+		return assignment
+
+	def _execute_single_train_assignment_tick(self, assignment):
+		if self.simulation is None:
+			assignment["status"] = "failed"
+			assignment["reason"] = "no-simulation"
+			self._debug(f"Train assignment {assignment.get('assignment_id')} failed: no simulation")
+			return
+
+		train = self._get_train(assignment["train_id"])
+		if train is None:
+			assignment["status"] = "failed"
+			assignment["reason"] = "train-missing"
+			self._debug(f"Train assignment {assignment.get('assignment_id')} failed: train missing")
+			return
+		if assignment.get("created_by") != "player" and not self._is_train_automatic(train):
+			# The player took this train over; the AI's order no longer applies.
+			assignment["status"] = "cancelled"
+			assignment["reason"] = "taken-over-by-player"
+			self._debug(f"Train assignment {assignment.get('assignment_id')} cancelled: train under player control")
+			return
+
+		source = assignment["source_province_id"]
+		destination = assignment["destination_province_id"]
+
+		if assignment["phase"] == "to_source":
+			if int(getattr(train, "location", 0)) != source:
+				if self.simulation._find_train_movement_index(train.id) is None:
+					if not self.simulation.train_pathing(train.id, source):
+						assignment["status"] = "failed"
+						assignment["reason"] = "no-rail-route"
+						self._debug(
+							f"Train assignment {assignment.get('assignment_id')} failed: no rail route "
+							f"from {getattr(train, 'location', None)} to source {source}"
+						)
+						return
+					self._debug(f"Train assignment {assignment.get('assignment_id')} pathing train {train.id} to source {source}")
+				assignment["status"] = "active"
+				return
+			assignment["phase"] = "loading"
+			self._debug(f"Train assignment {assignment.get('assignment_id')} reached source {source}, switching to loading")
+			assignment["status"] = "active"
+
+		if assignment["phase"] == "loading":
+			train.status = 3  # Loading
+			province = self._get_province_object(source)
+			if province is None:
+				assignment["status"] = "failed"
+				assignment["reason"] = "source-missing"
+				self._debug(f"Train assignment {assignment.get('assignment_id')} failed: source province missing")
+				return
+
+			remaining_to_load = max(0, int(assignment["target_amount"] - assignment["loaded_amount"]))
+			if remaining_to_load <= 0:
+				assignment["phase"] = "to_destination"
+				self._debug(f"Train assignment {assignment.get('assignment_id')} already loaded target, switching to destination")
+				return
+
+			current_suply = max(0, int(getattr(train, "suply", 0) or 0))
+			capacity = max(0, int(getattr(train, "suplyCapacity", 0) or 0))
+			free_capacity = max(0, capacity - current_suply)
+			source_available = self._province_suply_value(province)
+
+			load_amount = min(1000, remaining_to_load, free_capacity, source_available)
+			if load_amount <= 0:
+				# Wait at source until enough supply is available to finish the assigned load.
+				self._debug(
+					f"Train assignment {assignment.get('assignment_id')} waiting at source={source} "
+					f"remaining_to_load={remaining_to_load} source_available={source_available} free_capacity={free_capacity}"
+				)
+				return
+
+			province.transfer_suply(load_amount)
+			train.suply = current_suply + load_amount
+			assignment["loaded_amount"] += load_amount
+			assignment["status"] = "active"
+			self._debug(
+				f"Train assignment {assignment.get('assignment_id')} loaded {load_amount} at source={source} "
+				f"loaded_total={assignment['loaded_amount']} train_suply={getattr(train, 'suply', 0)}"
+			)
+
+			remaining_to_load = max(0, int(assignment["target_amount"] - assignment["loaded_amount"]))
+			if remaining_to_load <= 0:
+				assignment["phase"] = "to_destination"
+				self._debug(f"Train assignment {assignment.get('assignment_id')} switching to destination phase")
+			return
+
+		if assignment["phase"] == "to_destination":
+			if int(getattr(train, "location", 0)) != destination:
+				if self.simulation._find_train_movement_index(train.id) is None:
+					if not self.simulation.train_pathing(train.id, destination):
+						assignment["status"] = "failed"
+						assignment["reason"] = "no-rail-route"
+						self._debug(
+							f"Train assignment {assignment.get('assignment_id')} failed: no rail route "
+							f"from {getattr(train, 'location', None)} to destination {destination}"
+						)
+						return
+					self._debug(f"Train assignment {assignment.get('assignment_id')} pathing train {train.id} to destination {destination}")
+				assignment["status"] = "active"
+				return
+			assignment["phase"] = "unloading"
+			self._debug(f"Train assignment {assignment.get('assignment_id')} reached destination {destination}, switching to unloading")
+			assignment["status"] = "active"
+
+		if assignment["phase"] == "unloading":
+			train.status = 4  # Unloading
+			province = self._get_province_object(destination)
+			if province is None:
+				assignment["status"] = "failed"
+				assignment["reason"] = "destination-missing"
+				self._debug(f"Train assignment {assignment.get('assignment_id')} failed: destination province missing")
+				return
+
+			remaining_to_deliver = max(0, int(assignment["loaded_amount"] - assignment["delivered_amount"]))
+			train_suply = max(0, int(getattr(train, "suply", 0) or 0))
+			unload_amount = min(1000, remaining_to_deliver, train_suply)
+
+			if unload_amount <= 0:
+				assignment["status"] = "completed"
+				self._debug(f"Train assignment {assignment.get('assignment_id')} completed with unload_amount=0")
+				return
+
+			train.suply = train_suply - unload_amount
+			province.add_suply(unload_amount)
+			assignment["delivered_amount"] += unload_amount
+			assignment["status"] = "active"
+			self._debug(
+				f"Train assignment {assignment.get('assignment_id')} unloaded {unload_amount} at destination={destination} "
+				f"delivered_total={assignment['delivered_amount']} train_suply={getattr(train, 'suply', 0)}"
+			)
+
+			remaining_to_deliver = max(0, int(assignment["loaded_amount"] - assignment["delivered_amount"]))
+			if remaining_to_deliver <= 0:
+				assignment["status"] = "completed"
+				self._debug(f"Train assignment {assignment.get('assignment_id')} completed")
+
+	def execute_manual_train_assignments_tick(self):
+		"""Execute existing manual train assignments without creating new plans."""
+		for assignment in self.manual_train_assignments:
+			if assignment.get("status") in ("completed", "failed", "cancelled"):
+				continue
+			self._execute_single_train_assignment_tick(assignment)
+			if not self._assignment_is_open(assignment):
+				train = self._get_train(assignment.get("train_id"))
+				if train is not None and train.status in (3, 4):
+					train.status = 0  # done loading/unloading: idle
+		self._release_vehicles_of_finished_player_orders(self.manual_train_assignments, "train_id", self._get_train)
+
+	def _execute_single_logistics_assignment_tick(self, assignment):
+		if self.simulation is None:
+			assignment["status"] = "failed"
+			assignment["reason"] = "no-simulation"
+			self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: no simulation")
+			return
+
+		logistics_unit = self._get_unit(assignment["logistics_unit_id"])
+		if logistics_unit is None:
+			assignment["status"] = "failed"
+			assignment["reason"] = "logistics-unit-missing"
+			self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: logistics unit missing")
+			return
+		if assignment.get("created_by") != "player" and not self._is_logistics_unit_automatic(logistics_unit):
+			# The player took this company over; the AI's order no longer applies.
+			assignment["status"] = "cancelled"
+			assignment["reason"] = "taken-over-by-player"
+			self._debug(f"Logistics assignment {assignment.get('assignment_id')} cancelled: unit under player control")
+			return
+
+		destination_unit_id = assignment.get("destination_unit_id")
+		destination_province_id = assignment.get("destination_province_id")
+		destination_unit = None
+		destination_province = None
+		if destination_unit_id is not None:
+			destination_unit = self._get_unit(destination_unit_id)
+			if destination_unit is None:
+				assignment["status"] = "failed"
+				assignment["reason"] = "destination-unit-missing"
+				self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: destination unit missing")
+				return
+			destination = int(getattr(destination_unit, "location", 0) or 0)
+		elif destination_province_id is not None:
+			destination_province = self._get_province_object(int(destination_province_id))
+			if destination_province is None:
+				assignment["status"] = "failed"
+				assignment["reason"] = "destination-province-missing"
+				self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: destination province missing")
+				return
+			destination = int(destination_province_id)
+		else:
+			assignment["status"] = "failed"
+			assignment["reason"] = "invalid-destination"
+			self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: invalid destination")
+			return
+
+		source = assignment["source_province_id"]
+
+		if assignment["phase"] == "to_source":
+			if int(getattr(logistics_unit, "location", 0) or 0) != source:
+				if self.simulation._find_movement_index(logistics_unit.id) is None:
+					self.simulation.pathing(logistics_unit.id, source)
+					self._debug(f"Logistics assignment {assignment.get('assignment_id')} pathing unit {logistics_unit.id} to source {source}")
+				assignment["status"] = "active"
+				return
+			assignment["phase"] = "loading"
+			self._debug(f"Logistics assignment {assignment.get('assignment_id')} reached source {source}, switching to loading")
+			assignment["status"] = "active"
+
+		if assignment["phase"] == "loading":
+			logistics_unit.status = 15  # Logistics work
+			province = self._get_province_object(source)
+			if province is None:
+				assignment["status"] = "failed"
+				assignment["reason"] = "source-missing"
+				self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: source province missing")
+				return
+
+			if not self._source_is_logistics_eligible(source):
+				assignment["status"] = "failed"
+				assignment["reason"] = "source-not-eligible"
+				self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: source {source} not eligible")
+				return
+
+			logistics_unit.calculate_logistics_value()
+			current_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
+			capacity = max(0, int(getattr(logistics_unit, "logistics_value", 0) or 0))
+			free_capacity = max(0, capacity - current_suply)
+			remaining_to_load = max(0, int(assignment["target_amount"] + assignment.get("ration_amount", 0) - assignment["loaded_amount"]))
+			source_available = self._province_suply_value(province)
+
+			load_amount = min(1000, remaining_to_load, free_capacity, source_available)
+			if load_amount <= 0:
+				if assignment["loaded_amount"] <= 0:
+					assignment["status"] = "failed"
+					assignment["reason"] = "nothing-loaded"
+					self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: nothing loaded")
+					return
+				assignment["phase"] = "to_destination"
+				logistics_unit.status = 1  # loaded: ready to march at once
+				self._debug(f"Logistics assignment {assignment.get('assignment_id')} switching to destination with partial load")
+				return
+
+			province.transfer_suply(load_amount)
+			logistics_unit.load_suply(load_amount)
+			assignment["loaded_amount"] += load_amount
+			assignment["status"] = "active"
+			self._debug(
+				f"Logistics assignment {assignment.get('assignment_id')} loaded {load_amount} at source={source} "
+				f"loaded_total={assignment['loaded_amount']} unit_suply={getattr(logistics_unit, 'suply', 0)}"
+			)
+
+			remaining_to_load = max(0, int(assignment["target_amount"] + assignment.get("ration_amount", 0) - assignment["loaded_amount"]))
+			current_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
+			free_capacity = max(0, capacity - current_suply)
+			if remaining_to_load <= 0 or free_capacity <= 0:
+				assignment["phase"] = "to_destination"
+				logistics_unit.status = 1  # loaded: ready to march at once
+				self._debug(f"Logistics assignment {assignment.get('assignment_id')} switching to destination phase")
+			return
+
+		if assignment["phase"] == "to_destination":
+			current_location = int(getattr(logistics_unit, "location", 0) or 0)
+			if current_location != destination:
+				if self.simulation._find_movement_index(logistics_unit.id) is None:
+					self.simulation.pathing(logistics_unit.id, destination)
+					self._debug(f"Logistics assignment {assignment.get('assignment_id')} pathing unit {logistics_unit.id} to destination {destination}")
+				assignment["status"] = "active"
+				return
+			assignment["phase"] = "unloading"
+			self._debug(f"Logistics assignment {assignment.get('assignment_id')} reached destination {destination}, switching to unloading")
+			assignment["status"] = "active"
+
+		if assignment["phase"] == "unloading":
+			logistics_unit.status = 15  # Logistics work
+			remaining_to_deliver = max(0, int(min(assignment["target_amount"], assignment["loaded_amount"]) - assignment["delivered_amount"]))
+			carrier_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
+			unload_amount = min(1000, remaining_to_deliver, carrier_suply)
+			# Keep enough rations to get back.
+			logistics_unit.last_moviment_suply_estimate()
+
+			if unload_amount <= 0:
+				assignment["status"] = "completed"
+				self._debug(f"Logistics assignment {assignment.get('assignment_id')} completed with unload_amount=0")
+				return
+
+			actual_unloaded = logistics_unit.unload_suply(unload_amount)
+			actual_unloaded = max(0, int(actual_unloaded or 0))
+			if actual_unloaded <= 0:
+				assignment["status"] = "completed"
+				self._debug(f"Logistics assignment {assignment.get('assignment_id')} completed with actual_unloaded=0")
+				return
+
+			if destination_unit is not None:
+				# Supply is dropped in the province the unit is in; the unit draws it from there.
+				drop_province = self._get_province_object(destination)
+				if drop_province is None:
+					logistics_unit.add_suply(actual_unloaded)
+					assignment["status"] = "failed"
+					assignment["reason"] = "destination-province-missing"
+					return
+				drop_province.add_suply(actual_unloaded)
+				assignment["unloaded_in_province_id"] = destination
+				destination_text = f"province={destination} for unit={destination_unit.id}"
+			else:
+				destination_province.add_suply(actual_unloaded)
+				destination_text = f"province={destination}"
+			assignment["delivered_amount"] += actual_unloaded
+			assignment["status"] = "active"
+			self._debug(
+				f"Logistics assignment {assignment.get('assignment_id')} unloaded {actual_unloaded} to {destination_text} "
+				f"delivered_total={assignment['delivered_amount']} carrier_suply={getattr(logistics_unit, 'suply', 0)}"
+			)
+
+			remaining_to_deliver = max(0, int(min(assignment["target_amount"], assignment["loaded_amount"]) - assignment["delivered_amount"]))
+			if remaining_to_deliver <= 0:
+				assignment["status"] = "completed"
+				self._debug(f"Logistics assignment {assignment.get('assignment_id')} completed")
+
+	def execute_manual_logistics_assignments_tick(self):
+		"""Execute existing manual logistics-company assignments without auto planning."""
+		for assignment in self.manual_logistics_assignments:
+			if assignment.get("status") in ("completed", "failed", "cancelled"):
+				continue
+			self._execute_single_logistics_assignment_tick(assignment)
+			if not self._assignment_is_open(assignment):
+				logistics_unit = self._get_unit(assignment.get("logistics_unit_id"))
+				if logistics_unit is not None and logistics_unit.status == 15:
+					logistics_unit.status = 1  # done: deployed and ready for the next order
+		self._release_vehicles_of_finished_player_orders(self.manual_logistics_assignments, "logistics_unit_id", self._get_unit)
+
+	def _province_ammo_value(self, province):
+		if province is None:
+			return 0
+		return max(0, int(getattr(province, "ammo", 0) or 0))
+
+	def _province_suply_value(self, province):
+		if province is None:
+			return 0
+		return max(0, int(getattr(province, "suply", 0) or 0))
+
+	def refresh_province_stockpiles(self):
+		"""Snapshot current province supply/ammo from game state into planner cache."""
+		for entry in self.provinces:
+			province_id = entry[0]
+			province = self._get_province_object(province_id)
+			entry[1] = self._province_suply_value(province)
+			entry[2] = self._province_ammo_value(province)
+
+	def _daily_factory_output(self):
+		"""Return total daily supply output from factories (building type 3)."""
+		total_suply = 0
+		for province_id in self.suply_production:
+			province = self._get_province_object(province_id)
+			if province is None:
+				continue
+			for built in getattr(province, "buildings", []):
+				if getattr(built, "building_type", None) == 3:
+					production_factor = getattr(built, "building_level", 1) * (getattr(built, "production", 100) / 100)
+					total_suply += int(8000 * production_factor)
+		return total_suply
+
+	def _daily_arsenal_output(self):
+		"""Return total daily ammo output from arsenals (building type 7)."""
+		total_ammo = 0
+		for province_id in self.ammo_production:
+			province = self._get_province_object(province_id)
+			if province is None:
+				continue
+			for built in getattr(province, "buildings", []):
+				if getattr(built, "building_type", None) == 7:
+					production_factor = getattr(built, "building_level", 1) * (getattr(built, "production", 100) / 100)
+					total_ammo += int(15000 * production_factor)
+		return total_ammo
+
+	def _build_supply_entry(self, unit):
+		current_suply = max(0, int(getattr(unit, "suply", 0) or 0))
+		daily_consumption = max(0, int(getattr(unit, "suply_consumption", 0) or 0))
+		eats_local_food = getattr(unit, "eats_local_food", None)
+		if callable(eats_local_food) and eats_local_food():
+			daily_consumption = 0  # fed by the province's food, not army supply
+		projected_after_daily = max(0, current_suply - daily_consumption)
+		return [
+			getattr(unit, "id", None),
+			getattr(unit, "location", None),
+			current_suply,
+			daily_consumption,
+			projected_after_daily,
+		]
+
+	def _iter_nation_units(self):
+		if self.simulation is None:
+			return
+		served = self.served_nation_tags()
+		for army in self.simulation.armies.values():
+			for unit in army.units.values():
+				if getattr(unit, "nation", None) in served:
+					yield unit
+
+	def _next_request_id(self):
+		self._request_counter += 1
+		return f"{self.nation}-SUPREQ-{self._request_counter}"
+
+	def _collect_unit_supply_cycle(self):
+		"""Refresh manager-side unit supply state for this logistics cycle."""
+		self.suply_list = []
+		for unit in self._iter_nation_units() or []:
+			self.add_suply_request(unit)
+
+	def _is_low_supply(self, current_suply, daily_consumption, projected_after_daily):
+		if daily_consumption <= 0:
+			return False
+		if projected_after_daily <= 0:
+			return True
+		return projected_after_daily < (daily_consumption * 2)
+
+	def _generate_supply_requests(self):
+		"""Create daily supply requests for units projected to run low."""
+		self.pending_supply_requests = []
+
+		for entry in self.suply_list:
+			if not entry or len(entry) < 5:
+				continue
+
+			unit_id = entry[0]
+			location = entry[1]
+			current_suply = max(0, int(entry[2] or 0))
+			daily_consumption = max(0, int(entry[3] or 0))
+			projected_after_daily = max(0, int(entry[4] or 0))
+
+			if not self._is_low_supply(current_suply, daily_consumption, projected_after_daily):
+				continue
+			requesting_unit = self._get_unit(unit_id)
+			if requesting_unit is not None and getattr(requesting_unit, "type", None) == 4:
+				continue  # logistics units feed themselves at the hubs they load from
+
+			target_buffer = daily_consumption * 3
+			requested_amount = max(0, target_buffer - projected_after_daily)
+			if requested_amount <= 0:
+				continue
+
+			request_entry = {
+				"request_id": self._next_request_id(),
+				"unit_id": str(unit_id),
+				"nation": self.nation,
+				"location": location,
+				"current_suply": current_suply,
+				"daily_consumption": daily_consumption,
+				"projected_after_daily": projected_after_daily,
+				"requested_suply": requested_amount,
+			}
+			self.pending_supply_requests.append(request_entry)
+			self._debug(
+				f"Generated request {request_entry['request_id']} unit={request_entry['unit_id']} "
+				f"loc={location} current={current_suply} daily={daily_consumption} "
+				f"projected={projected_after_daily} requested={requested_amount}"
+			)
+
+		self._debug(f"Request generation done: {len(self.pending_supply_requests)} requests")
+
+	def _player_nation(self):
+		return getattr(self.simulation, "player_nation", None)
+
+	def defers_to_root(self):
+		"""A state's logistics are planned by its parent nation (BRA plans for RGS),
+		unless the player controls the state."""
+		if self.simulation is None or self.nation == self._player_nation():
+			return False
+		root_tag = self.simulation._get_root_nation_tag(self.nation)
+		return root_tag != self.nation and self.simulation._get_logistics_manager(root_tag) is not None
+
+	def served_nation_tags(self):
+		"""Nations whose units and provinces this manager plans for."""
+		if self.simulation is None:
+			return [self.nation]
+		if self.defers_to_root():
+			return []
+		tags = [self.nation]
+		if self.simulation._get_root_nation_tag(self.nation) == self.nation:
+			for tag in self.simulation._get_nation_family_tags(self.nation):
+				if tag == self.nation:
+					continue
+				state_manager = self.simulation._get_logistics_manager(tag)
+				if state_manager is not None and state_manager.defers_to_root():
+					tags.append(tag)
+		return tags
+
+	def _controls_land_province(self, province_id):
+		province = self._get_province_object(province_id)
+		if province is None or province.iswater:
+			return False
+		return getattr(province, "controller", None) in self.served_nation_tags()
+
+	def _nearest_controlled_rail_province(self, province_id, max_hops=3):
+		"""Closest province this nation controls that has a railroad, within max_hops."""
+		if self.simulation is None or province_id is None:
+			return None
+		visited = {province_id}
+		queue = [(province_id, 0)]
+		while queue:
+			current, distance = queue.pop(0)
+			province = self._get_province_object(current)
+			if province is not None and province.hasRailroad and self._controls_land_province(current):
+				return current
+			if distance >= max_hops:
+				continue
+			province_data = self.simulation.game_map.get_province_by_id(current)
+			for neighbor in (province_data or {}).get("nearby_provinces", []):
+				if neighbor not in visited:
+					visited.add(neighbor)
+					queue.append((neighbor, distance + 1))
+		return None
+
+	def routine(self):
+		if self.defers_to_root():
+			# The parent nation plans this state's logistics; open orders still run each tick.
+			return
+		self._debug("Daily logistics routine start")
+		self.refresh_province_stockpiles()
+		self._collect_unit_supply_cycle()
+		self._generate_supply_requests()
+		self._generate_province_target_requests()
+		planner_result = self._run_daily_logistics_planner()
+		total_suply = sum(entry[1] for entry in self.provinces)
+		total_ammo = sum(entry[2] for entry in self.provinces)
+		factory_output = self._daily_factory_output()
+		arsenal_output = self._daily_arsenal_output()
+		total_suply_needed = self.suply_cost()
+		print(
+			f"Nation {self.nation} stockpiles -> supply={total_suply}, ammo={total_ammo}, "
+			f"daily_factory_supply={factory_output}, daily_arsenal_ammo={arsenal_output}, "
+			f"daily_unit_consumption={total_suply_needed}, generated_supply_requests={len(self.pending_supply_requests)}, "
+			f"planner_train_assignments={planner_result['train_assignments']}, "
+			f"planner_logistics_assignments={planner_result['logistics_assignments']}"
+		)
+		self._debug("Daily logistics routine end")
+
+	def suply_cost(self):
+		#this takes all the unit costs and adds them up to see how much supply is needed for the nation and provide that info for the player 
+		suply_needed = 0
+		for unit_entry in self.suply_list:
+			if not unit_entry:
+				continue
+			if len(unit_entry) >= 4:
+				suply_needed += unit_entry[3]
+		return suply_needed
+	
+	
+	
+	def add_suply_request(self, unit_or_id):
+		if hasattr(unit_or_id, "id"):
+			unit_entry = self._build_supply_entry(unit_or_id)
+			if unit_entry[0] is None:
+				return
+			for idx, existing in enumerate(self.suply_list):
+				if existing and existing[0] == unit_entry[0]:
+					self.suply_list[idx] = unit_entry
+					break
+			else:
+				self.suply_list.append(unit_entry)
+			if getattr(unit_or_id, "type", None) == 4 and unit_entry[0] not in self.logistics_units:
+				self.logistics_units.append(unit_entry[0])
+			return
+
+		unit_id = unit_or_id
+		if unit_id not in [entry[0] for entry in self.suply_list if entry]:
+			self.suply_list.append([unit_id, None, 0, 0])
+
+	def add_production_suply(self, province_id):
+		if province_id not in self.suply_production:
+			self.suply_production.append(province_id)
+
+	def add_production_ammo(self, province_id):
+		if province_id not in self.ammo_production:
+			self.ammo_production.append(province_id)
+	
+	def add_logistics_hub(self, province_id):
+		if province_id not in self.logistics_hubs:
+			self.logistics_hubs.append(province_id)
+			print(f"Logistics hub added on the manager for nation {self.nation} in province {province_id}." )
+
+	def remove_logistics_hub(self, province_id):
+		if province_id in self.logistics_hubs:
+			self.logistics_hubs.remove(province_id) 
+			print(f"Logistics hub removed from the manager for nation {self.nation} in province {province_id}.")
+
+	def add_rail(self, rail_id):
+		if rail_id not in self.rails:
+			self.rails.append(rail_id)
+
+	def add_train(self, train_id, location=None):
+		if train_id is None:
+			return
+		if train_id not in self.trains:
+			self.trains.append(train_id)
+		if location is not None:
+			self.train_locations[train_id] = location
+
+	def update_train_location(self, train_id, new_location):
+		if train_id in self.train_locations:
+			self.train_locations[train_id] = new_location
+	
+	def update_province_suply(self, province_id, new_suply):
+		for entry in self.provinces:
+			if entry[0] == province_id:
+				entry[1] = new_suply
+				return
+		self.provinces.append([province_id, new_suply, 0])
+
+	def update_province_ammo(self, province_id, new_ammo):
+		for entry in self.provinces:
+			if entry[0] == province_id:
+				entry[2] = new_ammo
+				return
+		self.provinces.append([province_id, 0, new_ammo])
+	
+	
+
+
+
+	
+
+	

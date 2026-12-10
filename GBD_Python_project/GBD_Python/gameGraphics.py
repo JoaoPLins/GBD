@@ -1,0 +1,2362 @@
+import pygame
+from typing import Optional, Tuple, Dict
+from pathlib import Path
+
+from shapely.geometry import Polygon as ShapelyPolygon
+from shapely.ops import unary_union
+
+import uiTheme as theme
+from logisticsWindow import LogisticsWindow
+from unitCreationWindow import UnitCreationWindow
+
+
+class Graphics:
+    def __init__(self, game, screen, art_path: str = "Art"):
+        self.game = game
+        self.screen = screen
+        self.art_path = Path(art_path)
+
+        # Camera state (world -> screen transform)
+        self.camera_origin: Tuple[float, float] = (0.0, 0.0)
+        self.camera_scale: float = 1.0
+        
+        # Image cache
+        self.images: Dict[str, pygame.Surface] = {}
+        self.base_map_image: Optional[pygame.Surface] = None
+        self.base_map_world_origin: Tuple[float, float] = (0.0, 0.0)
+        self.base_map_pixels_per_unit: float = 1.0
+        self._base_map_screen_cache: Optional[pygame.Surface] = None
+        self._base_map_cache_key: Optional[Tuple[float, float, float, int, int]] = None
+        self.rbar_image: Optional[pygame.Surface] = None
+        _screen_h = screen.get_height()
+        _ui_font_size = max(14, min(22, _screen_h // 50))
+        self.ui_font: pygame.font.Font = pygame.font.Font(None, _ui_font_size)
+        self._unit_portrait_cache: Dict[str, Optional[pygame.Surface]] = {}
+        self._unit_icon_cache: Dict[str, Optional[pygame.Surface]] = {}
+        self._unit_flag_cache: Dict[str, Optional[pygame.Surface]] = {}
+        self.fog_of_war = 1 #0 = off. 1 = on
+        self.player_nation_tag = self._get_player_nation_tag()
+        self._unit_status_dropdown_open: bool = False
+        self._unit_status_combobox_rect: Optional[pygame.Rect] = None
+        self._unit_status_dropdown_rects: list[tuple[pygame.Rect, int]] = []
+        self._unit_target_size_input_rect: Optional[pygame.Rect] = None
+        self._unit_target_size_input_active: bool = False
+        self._unit_target_size_input_text: str = ""
+        self._unit_screen_rects: Dict[int, pygame.Rect] = {}
+        self._unit_draw_order: list[int] = []
+        self._unit_stack_hitboxes: list[tuple[pygame.Rect, list[int]]] = []
+        self._train_screen_rects: Dict[str, pygame.Rect] = {}
+        self._train_draw_order: list[str] = []
+        self._province_create_unit_button_rect: Optional[pygame.Rect] = None
+        self._province_logistics_hub_checkbox_rect: Optional[pygame.Rect] = None
+        self._province_target_suply_minus_rect: Optional[pygame.Rect] = None
+        self._province_target_suply_plus_rect: Optional[pygame.Rect] = None
+        self.people_button_image: Optional[pygame.Surface] = None
+        self.people_overlay_bg_image: Optional[pygame.Surface] = None
+        self.people_quit_button_image: Optional[pygame.Surface] = None
+        self._people_button_rect: Optional[pygame.Rect] = None
+        self._train_automatic_button_rect: Optional[pygame.Rect] = None
+        self._people_overlay_open: bool = False
+        self._people_overlay_rect: Optional[pygame.Rect] = None
+        self._people_overlay_quit_rect: Optional[pygame.Rect] = None
+        self._people_overlay_scroll_offset: int = 0
+        self._people_overlay_scrollbar_rect: Optional[pygame.Rect] = None
+        self._people_overlay_scrollbar_thumb_rect: Optional[pygame.Rect] = None
+        self._people_overlay_scrollbar_range: tuple = (0, 0)
+
+        # Theme / map rendering caches
+        self.show_debug_connections: bool = False  # F3 toggles the province-connection debug lines
+        self._paper_texture: Optional[pygame.Surface] = None
+        self._steel_panel: Optional[pygame.Surface] = None
+        self._nation_border_key = None
+        self._nation_border_rings: list = []  # world-coordinate rings of nation and coast borders
+        self._label_fonts: Dict[int, pygame.font.Font] = {}
+        self.panel_width: int = 304
+        self.map_mode: str = "political"
+        self._map_mode_button_rects: list = []  # (rect, mode key)
+        
+        self.logistics_window = LogisticsWindow(self)
+        self.unit_creation_window = UnitCreationWindow(self)
+
+        # Load base map if available
+        self._load_base_map()
+        self._load_ui_assets()
+
+    def _get_player_nation_tag(self) -> Optional[str]:
+        """Return the player nation tag configured on the game, if any."""
+        nation_tag = str(getattr(self.game, "nation", "")).strip()
+        return nation_tag or None
+
+    def _get_root_nation_tag(self, nation_tag: Optional[str]) -> Optional[str]:
+        """Return the top-level nation tag for a nation or substate."""
+        if not nation_tag:
+            return nation_tag
+
+        manager = getattr(self.game, "nation_manager", None)
+        if manager is None:
+            return nation_tag
+
+        current_tag = nation_tag
+        visited = set()
+        while current_tag and current_tag not in visited:
+            visited.add(current_tag)
+            nation = manager.get_nation(current_tag)
+            if nation is None or not nation.parent:
+                return current_tag
+            current_tag = nation.parent
+
+        return nation_tag
+
+    def _is_player_side_nation(self, nation_tag: Optional[str]) -> bool:
+        """Return True when a nation belongs to the player side or one of its substates."""
+        player_root = self._get_root_nation_tag(self._get_player_nation_tag())
+        if player_root is None:
+            return False
+
+        return self._get_root_nation_tag(nation_tag) == player_root
+
+    def _province_is_player_controlled(self, province: dict) -> bool:
+        """Return True when the province is owned or controlled by the player side."""
+        for tag_key in ("controler", "owner"):
+            if self._is_player_side_nation(province.get(tag_key)):
+                return True
+        return False
+
+    def _province_has_player_side_unit(self, province: dict) -> bool:
+        """Return True when a player-side unit is stationed in the province."""
+        province_id = province.get("id")
+        if province_id is None:
+            return False
+
+        armies = getattr(self.game, "armies", {})
+        for army in armies.values():
+            for unit in army.get_all_units():
+                if getattr(unit, "location", None) == province_id and self._is_player_side_nation(getattr(unit, "nation", None)):
+                    return True
+
+        return False
+
+    def _province_is_visible_under_fog(self, province: dict) -> bool:
+        """Return True when a province should stay lit under fog of war."""
+        if not self.fog_of_war:
+            return True
+
+        if self._province_is_player_controlled(province):
+            return True
+
+        if self._province_has_player_side_unit(province):
+            return True
+
+        for nearby_id in province.get("nearby_provinces", []):
+            nearby_province = self.game.map.get_province_by_id(nearby_id)
+            if nearby_province and (
+                self._province_is_player_controlled(nearby_province)
+                or self._province_has_player_side_unit(nearby_province)
+            ):
+                return True
+
+        return False
+
+    def _is_unit_visible_to_player(self, unit) -> bool:
+        """Return True when a unit should be visible to the player under fog of war."""
+        if not self.fog_of_war:
+            return True
+
+        if self._is_player_side_nation(getattr(unit, "nation", None)):
+            return True
+
+        for spotter_id in getattr(unit, "spoted_by", []):
+            spotter = self._find_unit_by_id(spotter_id)
+            if spotter is not None and self._is_player_side_nation(getattr(spotter, "nation", None)):
+                return True
+
+        return False
+
+    @staticmethod
+    def _shade_color(color: Tuple[int, int, int], factor: float) -> Tuple[int, int, int]:
+        """Darken a color by multiplying each channel by factor."""
+        return tuple(max(0, min(255, int(channel * factor))) for channel in color)
+
+    def _load_ui_assets(self) -> None:
+        """Load UI overlays such as Art/UI/RBar.png."""
+        screen_h = self.screen.get_height()
+        if screen_h >= 1080:
+            candidates = [
+                self.art_path / "UI" / "RBar1080.png",
+                self.art_path / "ui" / "RBar1080.png",
+                self.art_path / "UI" / "RBar.png",
+                self.art_path / "ui" / "RBar.png",
+            ]
+        else:
+            candidates = [
+                self.art_path / "UI" / "RBar.png",
+                self.art_path / "ui" / "RBar.png",
+            ]
+
+        for ui_path in candidates:
+            if ui_path.exists():
+                try:
+                    self.rbar_image = pygame.image.load(str(ui_path)).convert_alpha()
+                    print(f"Loaded UI bar: {ui_path}")
+                    break
+                except Exception as e:
+                    print(f"Failed to load UI bar {ui_path}: {e}")
+
+        if self.rbar_image is None:
+            print("UI bar not found (expected Art/UI/RBar.png or Art/ui/RBar.png)")
+
+        people_btn_candidates = [
+            self.art_path / "UI" / "peopleBtn.PNG",
+            self.art_path / "ui" / "peopleBtn.PNG",
+            self.art_path / "UI" / "peopleBtn.png",
+            self.art_path / "ui" / "peopleBtn.png",
+        ]
+        for btn_path in people_btn_candidates:
+            if btn_path.exists():
+                try:
+                    self.people_button_image = pygame.image.load(str(btn_path)).convert_alpha()
+                    break
+                except Exception as e:
+                    print(f"Failed to load People button {btn_path}: {e}")
+
+        people_bg_candidates = [
+            self.art_path / "UI" / "BackgroundUI.png",
+            self.art_path / "ui" / "BackgroundUI.png",
+        ]
+        for bg_path in people_bg_candidates:
+            if bg_path.exists():
+                try:
+                    self.people_overlay_bg_image = pygame.image.load(str(bg_path)).convert_alpha()
+                    break
+                except Exception as e:
+                    print(f"Failed to load people overlay background {bg_path}: {e}")
+
+        quit_btn_candidates = [
+            self.art_path / "UI" / "QuitBtn.PNG",
+            self.art_path / "ui" / "QuitBtn.PNG",
+            self.art_path / "UI" / "quitbtn.png",
+            self.art_path / "ui" / "quitbtn.png",
+        ]
+        for quit_path in quit_btn_candidates:
+            if quit_path.exists():
+                try:
+                    self.people_quit_button_image = pygame.image.load(str(quit_path)).convert_alpha()
+                    break
+                except Exception as e:
+                    print(f"Failed to load people quit button {quit_path}: {e}")
+
+    def _load_base_map(self) -> None:
+        """Load the base map image from Art/baseMap/provincemapbase.png"""
+        print(f"Art path: {self.art_path}")
+        print(f"Art path exists: {self.art_path.exists()}")
+        
+        base_map_path = self.art_path / "baseMap" / "provincemapbase.png"
+        
+        print(f"Looking for base map at: {base_map_path}")
+        print(f"Full path: {base_map_path.resolve()}")
+        
+        if base_map_path.exists():
+            try:
+                self.base_map_image = pygame.image.load(str(base_map_path))
+                # Grey out the rest of the continent: it's outside the playable area.
+                self.base_map_image.fill(theme.OUT_OF_PLAY, special_flags=pygame.BLEND_MULT)
+                print(f"✓ Loaded base map: {base_map_path}")
+                print(f"  Base map size: {self.base_map_image.get_size()}")
+                print(f"  Screen size: {self.screen.get_size()}")
+                print("  Base map world mapping: ix=x, iy=-y")
+            except Exception as e:
+                print(f"✗ Failed to load base map: {e}")
+        else:
+            print(f"✗ Base map not found at: {base_map_path}")
+            # List what's in the Art directory
+            if self.art_path.exists():
+                print(f"Contents of {self.art_path}:")
+                for item in self.art_path.iterdir():
+                    print(f"  - {item.name}")
+
+    def _base_map_level_for_zoom(self):
+        """Pick the smallest pre-shrunk copy of the base map that is still at least screen resolution.
+
+        Rescaling the full 10000px image on every camera move was the main cost when panning.
+        """
+        levels = getattr(self, "_base_map_levels", None)
+        if levels is None:
+            levels = [(self.base_map_image, self.base_map_pixels_per_unit)]
+            image, ppu = levels[0]
+            while image.get_width() > 1500:
+                image = pygame.transform.smoothscale(image, (image.get_width() // 2, image.get_height() // 2))
+                ppu /= 2.0
+                # Display pixel format makes blits much faster.
+                levels.append((image.convert_alpha() if pygame.display.get_surface() else image, ppu))
+            self._base_map_levels = levels
+        for image, ppu in reversed(levels):
+            # Allow up to ~1.7x upscaling: it's a greyed-out background, slight softness is fine.
+            if ppu >= self.camera_scale * 0.6:
+                return image, ppu
+        return levels[0]
+
+    def _draw_base_map(self) -> None:
+        """Draw only the visible world-aligned crop of the base map."""
+        if self.base_map_image is None:
+            return
+
+        screen_w, screen_h = self.screen.get_size()
+        ox, oy = self.camera_origin
+        cache_key = (round(ox, 3), round(oy, 3), round(self.camera_scale, 5), screen_w, screen_h)
+
+        if self._base_map_screen_cache is not None and self._base_map_cache_key == cache_key:
+            self.screen.blit(self._base_map_screen_cache, (0, 0))
+            return
+
+        bx, by = self.base_map_world_origin
+        image, ppu = self._base_map_level_for_zoom()
+        if ppu <= 0:
+            return
+
+        # Visible world rectangle.
+        w_left, w_top = self.screen_to_world(0, 0)
+        w_right, w_bottom = self.screen_to_world(screen_w, screen_h)
+
+        min_wx = min(w_left, w_right)
+        max_wx = max(w_left, w_right)
+        min_wy = min(w_top, w_bottom)
+        max_wy = max(w_top, w_bottom)
+
+        # World -> image mapping: ix = (x - bx) * ppu, iy = (by - y) * ppu
+        ix0 = int((min_wx - bx) * ppu)
+        ix1 = int((max_wx - bx) * ppu)
+        iy0 = int((by - max_wy) * ppu)
+        iy1 = int((by - min_wy) * ppu)
+
+        img_w, img_h = image.get_size()
+        crop_left = max(0, min(ix0, ix1))
+        crop_top = max(0, min(iy0, iy1))
+        crop_right = min(img_w, max(ix0, ix1))
+        crop_bottom = min(img_h, max(iy0, iy1))
+
+        if crop_right <= crop_left or crop_bottom <= crop_top:
+            return
+
+        crop_rect = pygame.Rect(crop_left, crop_top, crop_right - crop_left, crop_bottom - crop_top)
+        crop_surface = image.subsurface(crop_rect)
+
+        # Convert crop bounds back to world to place the image correctly on screen.
+        world_left = bx + crop_left / ppu
+        world_right = bx + crop_right / ppu
+        world_top = by - crop_top / ppu
+        world_bottom = by - crop_bottom / ppu
+
+        s_left, s_top = self.world_to_screen(world_left, world_top)
+        s_right, s_bottom = self.world_to_screen(world_right, world_bottom)
+
+        dest_x = min(s_left, s_right)
+        dest_y = min(s_top, s_bottom)
+        dest_w = abs(s_right - s_left)
+        dest_h = abs(s_bottom - s_top)
+        if dest_w <= 0 or dest_h <= 0:
+            return
+
+        scaled = pygame.transform.scale(crop_surface, (dest_w, dest_h))
+        cached_surface = pygame.Surface((screen_w, screen_h), pygame.SRCALPHA)
+        cached_surface.blit(scaled, (dest_x, dest_y))
+
+        self._base_map_screen_cache = cached_surface
+        self._base_map_cache_key = cache_key
+        self.screen.blit(cached_surface, (0, 0))
+    
+    def load_image(self, image_path: str) -> Optional[pygame.Surface]:
+        """Load an image from the art directory and cache it."""
+        if image_path in self.images:
+            return self.images[image_path]
+        
+        full_path = self.art_path / image_path
+        
+        if not full_path.exists():
+            print(f"Image not found: {full_path}")
+            return None
+        
+        try:
+            image = pygame.image.load(str(full_path))
+            self.images[image_path] = image
+            return image
+        except Exception as e:
+            print(f"Failed to load image {full_path}: {e}")
+            return None
+
+    def reset_camera(self) -> None:
+        """Reset the camera to fit the entire map."""
+        bbox = self.game.map.get_bbox()
+        if bbox is None:
+            return
+        self._set_camera_from_bbox(bbox)
+
+    def _set_camera_from_bbox(self, bbox: Tuple[float, float, float, float]) -> None:
+        min_x, min_y, max_x, max_y = bbox
+        width = max_x - min_x
+        height = max_y - min_y
+
+        screen_w, screen_h = self.screen.get_size()
+
+        if width <= 0 or height <= 0:
+            self.camera_scale = 1.0
+        else:
+            # Leave a bit of padding to avoid clipping to the screen edges.
+            padding = 0.85
+            self.camera_scale = min(screen_w / width, screen_h / height) * padding
+
+        # Center the camera on the bounding box center
+        self.camera_origin = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0)
+        self._base_map_cache_key = None
+
+    def center_on_province_id(self, province_id: int) -> None:
+        """Center the view on the given province ID."""
+        province = self.game.map.get_province_by_id(province_id)
+        if province is None:
+            self.reset_camera()
+            return
+
+        bbox = self.game.map.get_bbox(province)
+        if bbox is None:
+            return
+
+        self._set_camera_from_bbox(bbox)
+
+    def fit_playable_area(self) -> None:
+        """Zoom out to show every land province, centred in the map area left of the side panel."""
+        pts = []
+        for province in self.game.map.get_all_provinces():
+            if province.get("is_water"):
+                continue
+            for poly in province["polygons"]:
+                pts.extend(poly)
+        if not pts:
+            self.reset_camera()
+            return
+        min_x = min(p[0] for p in pts)
+        max_x = max(p[0] for p in pts)
+        min_y = min(p[1] for p in pts)
+        max_y = max(p[1] for p in pts)
+        screen_w, screen_h = self.screen.get_size()
+        map_w = max(100, screen_w - self.panel_width)
+        width = max(1e-9, max_x - min_x)
+        height = max(1e-9, max_y - min_y)
+        self.camera_scale = min(map_w / width, screen_h / height) * 0.9
+        # Shift the camera right by half the panel so the map is centred in the visible area.
+        shift = (self.panel_width / 2.0) / self.camera_scale
+        self.camera_origin = ((min_x + max_x) / 2.0 + shift, (min_y + max_y) / 2.0)
+        self._base_map_cache_key = None
+
+    def move(self, dx: float, dy: float) -> None:
+        """Move (pan) the viewport by (dx, dy) in world coordinates."""
+        ox, oy = self.camera_origin
+        self.camera_origin = (ox + dx, oy + dy)
+        self._base_map_cache_key = None
+
+    def zoom(self, factor: float) -> None:
+        """Zoom the camera by a factor (e.g., 1.1 to zoom in, 0.9 to zoom out)."""
+        self.camera_scale *= factor
+        # Clamp to reasonable bounds
+        self.camera_scale = max(0.1, min(100.0, self.camera_scale))
+        self._base_map_cache_key = None
+
+    def world_to_screen(self, x: float, y: float) -> Tuple[int, int]:
+        """Transform a point in world coordinates to screen coordinates."""
+        screen_w, screen_h = self.screen.get_size()
+        ox, oy = self.camera_origin
+
+        sx = (x - ox) * self.camera_scale + screen_w * 0.5
+        sy = screen_h * 0.5 - (y - oy) * self.camera_scale
+
+        return int(sx), int(sy)
+
+    def screen_to_world(self, sx: int, sy: int) -> Tuple[float, float]:
+        """Transform a point in screen coordinates to world coordinates."""
+        screen_w, screen_h = self.screen.get_size()
+        ox, oy = self.camera_origin
+
+        x = (sx - screen_w * 0.5) / self.camera_scale + ox
+        y = (screen_h * 0.5 - sy) / self.camera_scale + oy
+
+        return x, y
+
+    def _calculate_centroid(self, polygon: list) -> Tuple[float, float]:
+        """Calculate the centroid (center point) of a polygon."""
+        if not polygon:
+            return 0.0, 0.0
+        
+        x_coords = [p[0] for p in polygon]
+        y_coords = [p[1] for p in polygon]
+        
+        return sum(x_coords) / len(x_coords), sum(y_coords) / len(y_coords)
+
+    def _parse_rgb_color(self, value) -> Optional[Tuple[int, int, int]]:
+        """Parse a color in the form '(r, g, b)' into an RGB tuple."""
+        if not isinstance(value, str):
+            return None
+
+        s = value.strip()
+        if len(s) < 5 or not s.startswith("(") or not s.endswith(")"):
+            return None
+
+        parts = [p.strip() for p in s[1:-1].split(",")]
+        if len(parts) != 3:
+            return None
+
+        try:
+            r, g, b = (int(parts[0]), int(parts[1]), int(parts[2]))
+        except ValueError:
+            return None
+
+        return (
+            max(0, min(255, r)),
+            max(0, min(255, g)),
+            max(0, min(255, b)),
+        )
+
+    def _get_province_color(self, province: dict) -> Tuple[int, int, int]:
+        """Resolve province draw color from owner/controller nation color data."""
+        manager = getattr(self.game, "nation_manager", None)
+        if manager is None:
+            return (200, 200, 200)
+
+        for tag_key in ("controler", "owner"):
+            nation_tag = province.get(tag_key)
+            if not nation_tag:
+                continue
+
+            nation = manager.get_nation(nation_tag)
+            if nation is None:
+                continue
+
+            rgb = self._parse_rgb_color(nation.extra.get("color"))
+            if rgb is not None:
+                return rgb
+
+        return (200, 200, 200)
+
+    def _get_province_center(self, province: dict) -> Tuple[float, float]:
+        """Get the center point of a province by averaging all polygon centroids."""
+        center = self.game.map.get_province_center(province)
+        if center is not None:
+            return center
+
+        # Legacy in-graphics center calculation kept for reference.
+        # if not province["polygons"]:
+        #     return 0.0, 0.0
+        #
+        # centroids = [self._calculate_centroid(poly) for poly in province["polygons"]]
+        # avg_x = sum(c[0] for c in centroids) / len(centroids)
+        # avg_y = sum(c[1] for c in centroids) / len(centroids)
+        #
+        # return avg_x, avg_y
+
+        return 0.0, 0.0
+
+    def draw_nearby_connections(self, color: Tuple[int, int, int] = (255, 0, 0), width: int = 2) -> None:
+        """Draw lines connecting nearby provinces."""
+        #print(">>> DRAW_NEARBY_CONNECTIONS CALLED")
+        lines_drawn = 0
+        for province in self.game.map.get_all_provinces():
+            if not province.get("nearby_provinces"):
+                continue
+            
+            center = self._get_province_center(province)
+            center_screen = self.world_to_screen(center[0], center[1])
+            
+            for nearby_id in province["nearby_provinces"]:
+                nearby_province = self.game.map.get_province_by_id(nearby_id)
+                if nearby_province:
+                    nearby_center = self._get_province_center(nearby_province)
+                    nearby_center_screen = self.world_to_screen(nearby_center[0], nearby_center[1])
+                    
+                    # Draw line between the two centers
+                    pygame.draw.line(self.screen, color, center_screen, nearby_center_screen, width)
+                    lines_drawn += 1
+        
+        if lines_drawn == 0:
+            print("WARNING: No nearby province lines drawn - check if nearby_provinces data is loaded")
+
+    def draw_rails(self, color: Tuple[int, int, int] = (214, 204, 180), width: int = 2) -> None:
+        """Draw rail lines by connecting the centers of provinces in each rail path."""
+        rails = getattr(self.game.map, "get_all_rails", lambda: [])()
+        if not rails:
+            return
+
+        underlay = (52, 44, 36)
+        cap_radius = max(2, width // 2)
+
+        for rail in rails:
+            points = rail.get("points", [])
+            if len(points) < 2:
+                continue
+
+            for idx in range(len(points) - 1):
+                start_province = self.game.map.get_province_by_id(points[idx])
+                end_province = self.game.map.get_province_by_id(points[idx + 1])
+                if not start_province or not end_province:
+                    continue
+
+                start_center = self._get_province_center(start_province)
+                end_center = self._get_province_center(end_province)
+                start_screen = self.world_to_screen(start_center[0], start_center[1])
+                end_screen = self.world_to_screen(end_center[0], end_center[1])
+                # Outline + light core keeps rails visible on mixed map colors.
+                pygame.draw.line(self.screen, underlay, start_screen, end_screen, width + 2)
+                pygame.draw.line(self.screen, color, start_screen, end_screen, width)
+                pygame.draw.circle(self.screen, underlay, start_screen, cap_radius + 1)
+                pygame.draw.circle(self.screen, color, start_screen, cap_radius)
+                pygame.draw.circle(self.screen, underlay, end_screen, cap_radius + 1)
+                pygame.draw.circle(self.screen, color, end_screen, cap_radius)
+
+    def _get_unit_color(self, unit) -> Tuple[int, int, int]:
+        """Get the color of a unit based on its nation."""
+        manager = getattr(self.game, "nation_manager", None)
+        if manager is None:
+            return (100, 100, 100)
+        
+        nation = manager.get_nation(unit.nation)
+        if nation is None:
+            return (100, 100, 100)
+        
+        rgb = self._parse_rgb_color(nation.extra.get("color"))
+        if rgb is not None:
+            return rgb
+        
+        return (100, 100, 100)
+
+    def _get_train_color(self, train) -> Tuple[int, int, int]:
+        """Get train color based on nation color."""
+        manager = getattr(self.game, "nation_manager", None)
+        if manager is None:
+            return (170, 170, 170)
+
+        nation = manager.get_nation(getattr(train, "nation", None))
+        if nation is None:
+            return (170, 170, 170)
+
+        rgb = self._parse_rgb_color(nation.extra.get("color"))
+        return rgb if rgb is not None else (170, 170, 170)
+
+    def _draw_single_train(self, train, cx: int, cy: int, size: int) -> None:
+        """Draw one train marker and register click rect."""
+        rect = pygame.Rect(cx - size // 2, cy - size // 2, size, size)
+        train_id = str(getattr(train, "id", ""))
+        self._train_screen_rects[train_id] = rect
+        self._train_draw_order.append(train_id)
+
+        # Small dark rail badge with a nation-coloured stripe.
+        rect.width = int(size * 1.3)
+        rect.center = (cx, cy)
+        self._train_screen_rects[train_id] = rect
+        selected = str(getattr(self.game, "train_selected", "")) == train_id
+        pygame.draw.rect(self.screen, (38, 36, 34), rect)
+        stripe = pygame.Rect(rect.left, rect.top, max(3, rect.width // 5), rect.height)
+        pygame.draw.rect(self.screen, theme.counter_body_color(self._get_train_color(train)), stripe)
+        pygame.draw.rect(self.screen, theme.SELECT_GOLD if selected else theme.COUNTER_INK, rect, 2 if selected else 1)
+        # Wheels and cab: a tiny locomotive glyph.
+        body = pygame.Rect(stripe.right + 2, rect.top + rect.height // 4, rect.right - stripe.right - 5, rect.height // 3)
+        pygame.draw.rect(self.screen, (214, 204, 180), body)
+        cab = pygame.Rect(body.right - body.width // 3, body.top - body.height // 2, body.width // 3, body.height // 2)
+        pygame.draw.rect(self.screen, (214, 204, 180), cab)
+        wheel_r = max(1, rect.height // 9)
+        for wx in (body.left + wheel_r + 1, body.centerx, body.right - wheel_r - 1):
+            pygame.draw.circle(self.screen, (214, 204, 180), (wx, body.bottom + wheel_r + 1), wheel_r)
+
+    def draw_trains(self) -> None:
+        """Draw trains on map with unit-like markers."""
+        trains = getattr(self.game, "trains", {})
+        if not trains:
+            self._train_screen_rects = {}
+            self._train_draw_order = []
+            return
+
+        self._train_screen_rects = {}
+        self._train_draw_order = []
+
+        marker_size = max(12, int(self._get_unit_draw_size() * 0.52))
+        stacked: Dict[int, int] = {}  # trains already drawn per province
+        occupied = self._provinces_with_units()
+        for train in trains.values():
+            province = self.game.map.get_province_by_id(getattr(train, "location", None))
+            if province is None:
+                continue
+
+            # Keep same visibility logic spirit as units under fog.
+            if self.fog_of_war and not self._province_is_visible_under_fog(province):
+                if not self._is_player_side_nation(getattr(train, "nation", None)):
+                    continue
+
+            center = self._get_province_center(province)
+            cx, cy = self.world_to_screen(center[0], center[1])
+            # On the rail at the province centre; if units are there too, sit to the
+            # left of their counters so both can be seen and clicked.
+            stack_index = stacked.get(province.get("id"), 0)
+            stacked[province.get("id")] = stack_index + 1
+            if province.get("id") in occupied:
+                counter_w, _ = self._counter_size(self._get_unit_draw_size())
+                cx -= counter_w // 2 + int(marker_size * 0.65) + 6
+            cy += stack_index * (marker_size + 3)
+            self._draw_single_train(train, cx, cy, marker_size)
+
+    def get_train_at_point(self, wx: float, wy: float):
+        """Return top-most clicked train from cached train rects."""
+        sx, sy = self.world_to_screen(wx, wy)
+        for train_id in reversed(self._train_draw_order):
+            rect = self._train_screen_rects.get(train_id)
+            if rect is None or not rect.collidepoint(sx, sy):
+                continue
+            return getattr(self.game, "trains", {}).get(str(train_id))
+        return None
+    
+    def _get_unit_screen_position(self, unit):
+        """Get the screen position of a unit based on its location (province ID)."""
+        province = self.game.map.get_province_by_id(unit.location)
+        if province is None:
+            return None
+        
+        center = self._get_province_center(province)
+        screen_pos = self.world_to_screen(center[0], center[1])
+        return screen_pos
+
+    def _get_unit_draw_size(self) -> int:
+        """Scale unit marker with zoom; keep small size only when very zoomed out."""
+        # At very low zoom, keep marker compact. Otherwise ramp quickly to larger sizes.
+        if self.camera_scale <= 0.35:
+            return 24
+
+        zoom_factor = min(1.0, self.camera_scale / 4.0)
+        return int(24 + (44 * zoom_factor))
+
+    def _get_unit_type_key(self, unit) -> str:
+        type_aliases = {
+            1: "infantry",
+            2: "cav",
+            3: "arty",
+            4: "logi",
+            5: "hq",
+            6: "militia",
+            7: "engineer",
+            8: "mountaineer",
+        }
+
+        raw_type = getattr(unit, "type", None)
+        if raw_type is not None:
+            try:
+                type_id = int(raw_type)
+                if type_id in type_aliases:
+                    return type_aliases[type_id]
+            except (TypeError, ValueError):
+                type_str = str(raw_type).strip().lower()
+                if type_str:
+                    return type_str.replace("-", "_").replace(" ", "_")
+
+        raw_name = str(getattr(unit, "name", "")).strip().lower()
+        if raw_name:
+            return raw_name.replace("-", "_").replace(" ", "_")
+
+        return "unit"
+
+    def _get_unit_icon(self, unit, size: int) -> Optional[pygame.Surface]:
+        unit_key = self._get_unit_type_key(unit)
+        cache_key = f"{unit_key}:{size}"
+        if cache_key in self._unit_icon_cache:
+            return self._unit_icon_cache[cache_key]
+
+        base_key = unit_key.split("_")[0]
+        candidates = [
+            f"ui/{unit_key}.png",
+            f"ui/{unit_key}.jpg",
+            f"ui/{base_key}.png",
+            f"ui/{base_key}.jpg",
+            "ui/unit.png",
+            "ui/default_unit.png",
+        ]
+
+        for image_path in candidates:
+            image = self.load_image(image_path)
+            if image is not None:
+                src_w, src_h = image.get_size()
+                if src_w <= 0 or src_h <= 0:
+                    continue
+
+                ratio = min(size / src_w, size / src_h)
+                target_w = max(1, int(src_w * ratio))
+                target_h = max(1, int(src_h * ratio))
+                scaled = pygame.transform.smoothscale(image, (target_w, target_h))
+                self._unit_icon_cache[cache_key] = scaled
+                return scaled
+
+        self._unit_icon_cache[cache_key] = None
+        return None
+
+    def _get_unit_flag(self, unit, max_width: int, max_height: int) -> Optional[pygame.Surface]:
+        """Return scaled nation flag image for a unit, if available."""
+        nation_tag = str(getattr(unit, "nation", "")).strip().upper()
+        if not nation_tag:
+            return None
+
+        root_tag = self._get_root_nation_tag(nation_tag)
+        candidate_tags = [nation_tag]
+        if root_tag:
+            candidate_tags.append(str(root_tag).strip().upper())
+
+        for tag in candidate_tags:
+            cache_key = f"{tag}:{max_width}x{max_height}"
+            if cache_key in self._unit_flag_cache:
+                return self._unit_flag_cache[cache_key]
+
+            for image_path in (f"flags/{tag}.png", f"flags/{tag}.jpg"):
+                image = self.load_image(image_path)
+                if image is None:
+                    continue
+
+                try:
+                    scaled = self._get_scaled_surface_to_fit(image, max_width, max_height)
+                except Exception:
+                    scaled = None
+                self._unit_flag_cache[cache_key] = scaled
+                return scaled
+
+            self._unit_flag_cache[cache_key] = None
+
+        return None
+
+    def _get_scaled_surface_to_fit(
+        self,
+        surface: pygame.Surface,
+        max_width: int,
+        max_height: int,
+    ) -> Optional[pygame.Surface]:
+        """Scale a surface to fit inside bounds while preserving aspect ratio."""
+        src_w, src_h = surface.get_size()
+        if src_w <= 0 or src_h <= 0 or max_width <= 0 or max_height <= 0:
+            return None
+
+        ratio = min(max_width / src_w, max_height / src_h)
+        target_w = max(1, int(src_w * ratio))
+        target_h = max(1, int(src_h * ratio))
+
+        # Some image formats (palette/indexed) are not compatible with smoothscale.
+        # Convert first and fallback to regular scale if smoothscale still fails.
+        try:
+            return pygame.transform.smoothscale(surface, (target_w, target_h))
+        except Exception:
+            try:
+                converted = surface.convert_alpha()
+                return pygame.transform.smoothscale(converted, (target_w, target_h))
+            except Exception:
+                try:
+                    converted = surface.convert()
+                    return pygame.transform.scale(converted, (target_w, target_h))
+                except Exception:
+                    try:
+                        return pygame.transform.scale(surface, (target_w, target_h))
+                    except Exception:
+                        return None
+
+    def _get_unit_stat_line(self, unit) -> str:
+        """Return compact attack/defense string shown inside large unit boxes."""
+        attack = getattr(unit, "attack", None)
+        defense = getattr(unit, "defense", None)
+        if attack is None or defense is None:
+            return ""
+        return f"{attack}|{defense}"
+
+    def _get_unit_status_text(self, unit) -> str:
+        """Return human-readable unit status for marker overlay text."""
+        status_fn = getattr(unit, "return_status", None)
+        if callable(status_fn):
+            return str(status_fn())
+
+        return str(getattr(unit, "status", ""))
+
+    @staticmethod
+    def _get_status_label(status_code: int) -> str:
+        labels = {
+            0: "Reserve",
+            1: "Deployed",
+            2: "Quartered",
+            3: "Moving",
+            4: "Resting",
+            5: "Defending",
+            6: "Improving Defenses",
+            7: "Securing Province",
+            8: "Disorganized",
+            9: "Guerrilla/Recon",
+            10: "Attacking",
+            11: "Mobilizing",
+            12: "Strategic Redeployment",
+            13: "Forming Up",
+        }
+        return labels.get(status_code, f"Status {status_code}")
+
+    @staticmethod
+    def _get_train_status_label(status_code: int) -> str:
+        labels = {
+            0: "Idle",
+            1: "Moving",
+            2: "Stopped",
+            3: "Loading",
+            4: "Unloading",
+            5: "Maintenance",
+            6: "Damaged",
+            7: "Disabled",
+            8: "Loading/Unloading Troops",
+        }
+        return labels.get(status_code, f"Status {status_code}")
+
+    def _get_unit_status_options(self, unit) -> list[tuple[int, str, bool]]:
+        """Return available unit status options as (code, label, is_current)."""
+        possible_status_fn = getattr(unit, "possible_status", None)
+        if not callable(possible_status_fn):
+            return []
+
+        current_status = getattr(unit, "status", None)
+        seen_statuses = set()
+        options: list[tuple[int, str, bool]] = []
+        for status_code in possible_status_fn():
+            if status_code in seen_statuses:
+                continue
+            seen_statuses.add(status_code)
+            options.append((status_code, self._get_status_label(status_code), status_code == current_status))
+
+        return options
+
+    def _get_train_status_options(self, train) -> list[tuple[int, str, bool]]:
+        """Return available train status options as (code, label, is_current)."""
+        possible_status_fn = getattr(train, "return_possible_status", None)
+        if not callable(possible_status_fn):
+            return []
+
+        current_status = getattr(train, "status", None)
+        seen_statuses = set()
+        options: list[tuple[int, str, bool]] = []
+        for status_code in possible_status_fn():
+            if status_code in seen_statuses:
+                continue
+            seen_statuses.add(status_code)
+            options.append((status_code, self._get_train_status_label(status_code), status_code == current_status))
+
+        return options
+
+    def can_edit_train_status(self, train) -> bool:
+        """Return True when status controls should be shown for a train."""
+        return train is not None and self._is_player_side_nation(getattr(train, "nation", None))
+
+    def _draw_train_status_panel(self, train, panel_x: int, start_y: int, content_w: int) -> int:
+        """Draw combo box dropdown for train status selection."""
+        self._unit_status_dropdown_rects = []
+        self._unit_status_combobox_rect = None
+
+        options = self._get_train_status_options(train)
+        if not options:
+            return start_y
+
+        base = self.ui_font.size("A")[1]
+        title_font = pygame.font.Font(None, max(18, base + 6))
+        item_font = pygame.font.Font(None, max(14, base + 2))
+        heading = title_font.render("Train Status", True, (240, 240, 240))
+        self.screen.blit(heading, (panel_x, start_y))
+
+        combobox_top = start_y + max(22, base + 8)
+        combobox_height = max(26, base + 14)
+        combobox_rect = pygame.Rect(panel_x, combobox_top, content_w, combobox_height)
+        self._unit_status_combobox_rect = combobox_rect
+
+        current_status = getattr(train, "status", None)
+        current_label = self._get_train_status_label(current_status)
+
+        pygame.draw.rect(self.screen, (42, 48, 56), combobox_rect, border_radius=4)
+        pygame.draw.rect(self.screen, (120, 120, 120), combobox_rect, 1, border_radius=4)
+
+        text = self._fit_text(current_label, content_w - 20)
+        text_surface = item_font.render(text, True, (245, 245, 245))
+        text_rect = text_surface.get_rect(midleft=(panel_x + 8, combobox_rect.centery))
+        self.screen.blit(text_surface, text_rect)
+
+        if self._unit_status_dropdown_open:
+            dropdown_top = combobox_top + combobox_height + 2
+            item_height = max(22, base + 10)
+            for index, (status_code, label, is_current) in enumerate(options):
+                item_rect = pygame.Rect(panel_x, dropdown_top + (index * item_height), content_w, item_height)
+                fill_color = (70, 110, 150) if is_current else (55, 60, 70)
+                pygame.draw.rect(self.screen, fill_color, item_rect)
+                pygame.draw.rect(self.screen, (100, 100, 100), item_rect, 1)
+
+                item_text = self._fit_text(label, content_w - 16)
+                item_surface = item_font.render(item_text, True, (240, 240, 240))
+                item_text_rect = item_surface.get_rect(midleft=(panel_x + 8, item_rect.centery))
+                self.screen.blit(item_surface, item_text_rect)
+
+                self._unit_status_dropdown_rects.append((item_rect, status_code))
+
+            return dropdown_top + (len(options) * item_height)
+
+        return combobox_top + combobox_height
+
+    def begin_unit_target_size_input(self, unit) -> None:
+        """Focus target-size input and prefill with current value."""
+        current_target = int(getattr(unit, "targetsize", getattr(unit, "soldiers", 0)))
+        self._unit_target_size_input_text = str(current_target)
+        self._unit_target_size_input_active = True
+
+    def end_unit_target_size_input(self) -> None:
+        """Unfocus target-size input."""
+        self._unit_target_size_input_active = False
+
+    def append_unit_target_size_digit(self, digit: str) -> None:
+        """Append one numeric digit to target-size input."""
+        if digit.isdigit() and len(self._unit_target_size_input_text) < 9:
+            self._unit_target_size_input_text += digit
+
+    def backspace_unit_target_size_input(self) -> None:
+        """Remove one character from target-size input."""
+        self._unit_target_size_input_text = self._unit_target_size_input_text[:-1]
+
+    def commit_unit_target_size_input(self, unit) -> tuple[bool, str]:
+        """Apply typed target-size value with reserve-only downsizing rule."""
+        raw = self._unit_target_size_input_text.strip()
+        if not raw:
+            return False, "Type a target size first."
+
+        try:
+            new_target = int(raw)
+        except ValueError:
+            return False, "Target size must be a number."
+
+        if new_target <= 0:
+            return False, "Target size must be greater than 0."
+
+        current_target = int(getattr(unit, "targetsize", getattr(unit, "soldiers", 0)))
+        if new_target < current_target and getattr(unit, "status", None) != 0:
+            return False, "Can't reduce target size unless unit is in Reserve."
+
+        set_target_fn = getattr(unit, "set_target_size", None)
+        if callable(set_target_fn):
+            set_target_fn(new_target)
+        elif getattr(unit, "home", None) == getattr(unit, "location", None):
+            unit.targetsize = new_target
+
+        if int(getattr(unit, "targetsize", current_target)) != new_target:
+            return False, "unit can't change it's size because its not at home,"
+
+        self._unit_target_size_input_text = str(new_target)
+        self._unit_target_size_input_active = False
+        return True, f"Set unit {unit.id} target size to {new_target}"
+
+    def get_unit_by_id(self, unit_id):
+        """Return a unit by id from any army."""
+        return self._find_unit_by_id(unit_id)
+
+    def can_edit_unit_status(self, unit) -> bool:
+        """Return True when status controls should be shown for the unit."""
+        return unit is not None and self._is_player_side_nation(getattr(unit, "nation", None))
+
+    def get_unit_status_option_at_point(self, sx: int, sy: int) -> Optional[int]:
+        """Return the status code for a clicked dropdown item, if any."""
+        for rect, status_code in self._unit_status_dropdown_rects:
+            if rect.collidepoint(sx, sy):
+                return status_code
+        return None
+
+    def is_unit_status_panel_point(self, sx: int, sy: int) -> bool:
+        """Return True when the screen point falls inside the combo box or dropdown."""
+        if self._unit_status_combobox_rect and self._unit_status_combobox_rect.collidepoint(sx, sy):
+            return True
+        return any(rect.collidepoint(sx, sy) for rect, _ in self._unit_status_dropdown_rects)
+
+    def is_unit_target_size_panel_point(self, sx: int, sy: int) -> bool:
+        """Return True when the point falls inside target-size input box."""
+        return self._unit_target_size_input_rect is not None and self._unit_target_size_input_rect.collidepoint(sx, sy)
+
+    def toggle_unit_status_dropdown(self) -> None:
+        """Toggle the unit status dropdown open/closed."""
+        self._unit_status_dropdown_open = not self._unit_status_dropdown_open
+
+    def is_unit_target_size_input_active(self) -> bool:
+        """Return True when target-size input has focus."""
+        return self._unit_target_size_input_active
+
+    def can_create_unit_in_selected_province(self, province: dict, province_obj) -> bool:
+        """Return True when the selected province can spawn a new unit."""
+        if province is None or province_obj is None:
+            return False
+
+        if not self._province_is_player_controlled(province):
+            return False
+
+        return getattr(province_obj, "province_recruits", 0) > 0
+
+    def can_toggle_logistic_hub_in_selected_province(self, province: dict, province_obj) -> bool:
+        """Return True when player-side ownership/control allows editing hub state."""
+        if province is None or province_obj is None:
+            return False
+
+        return self._province_is_player_controlled(province)
+
+    def is_province_create_unit_panel_point(self, sx: int, sy: int) -> bool:
+        """Return True when a click lands on the province recruit button."""
+        return self._province_create_unit_button_rect is not None and self._province_create_unit_button_rect.collidepoint(sx, sy)
+
+    def is_train_automatic_button_point(self, sx: int, sy: int) -> bool:
+        """Return True when a click lands on the selected train's Automatic on/off button."""
+        return self._train_automatic_button_rect is not None and self._train_automatic_button_rect.collidepoint(sx, sy)
+
+    def is_province_create_logistics_panel_point(self, sx: int, sy: int) -> bool:
+        """Return True when a click lands on the province logistics recruit button."""
+        return self._province_create_logistics_button_rect is not None and self._province_create_logistics_button_rect.collidepoint(sx, sy)
+
+    def is_province_logistics_hub_checkbox_point(self, sx: int, sy: int) -> bool:
+        """Return True when a click lands on the province logistics hub checkbox."""
+        return self._province_logistics_hub_checkbox_rect is not None and self._province_logistics_hub_checkbox_rect.collidepoint(sx, sy)
+
+    def is_province_target_suply_minus_point(self, sx: int, sy: int) -> bool:
+        """Return True when a click lands on the province target-supply decrement button."""
+        return self._province_target_suply_minus_rect is not None and self._province_target_suply_minus_rect.collidepoint(sx, sy)
+
+    def is_province_target_suply_plus_point(self, sx: int, sy: int) -> bool:
+        """Return True when a click lands on the province target-supply increment button."""
+        return self._province_target_suply_plus_rect is not None and self._province_target_suply_plus_rect.collidepoint(sx, sy)
+
+    def _draw_unit_status_panel(self, unit, panel_x: int, start_y: int, content_w: int, screen_h: int) -> int:
+        """Draw a combo box dropdown for unit status selection."""
+        self._unit_status_dropdown_rects = []
+        self._unit_status_combobox_rect = None
+
+        options = self._get_unit_status_options(unit)
+        if not options:
+            return start_y
+
+        base = self.ui_font.size("A")[1]
+        title_font = pygame.font.Font(None, max(18, base + 6))
+        item_font = pygame.font.Font(None, max(14, base + 2))
+        heading = title_font.render("Status", True, (240, 240, 240))
+        self.screen.blit(heading, (panel_x, start_y))
+
+        combobox_top = start_y + max(22, base + 8)
+        combobox_height = max(26, base + 14)
+        combobox_rect = pygame.Rect(panel_x, combobox_top, content_w, combobox_height)
+        self._unit_status_combobox_rect = combobox_rect
+
+        current_status = getattr(unit, "status", None)
+        current_label = self._get_status_label(current_status)
+
+        pygame.draw.rect(self.screen, (42, 48, 56), combobox_rect, border_radius=4)
+        pygame.draw.rect(self.screen, (120, 120, 120), combobox_rect, 1, border_radius=4)
+
+        text = self._fit_text(current_label, content_w - 20)
+        text_surface = item_font.render(text, True, (245, 245, 245))
+        text_rect = text_surface.get_rect(midleft=(panel_x + 8, combobox_rect.centery))
+        self.screen.blit(text_surface, text_rect)
+
+        if self._unit_status_dropdown_open:
+            dropdown_top = combobox_top + combobox_height + 2
+            item_height = max(22, base + 10)
+            for index, (status_code, label, is_current) in enumerate(options):
+                item_rect = pygame.Rect(panel_x, dropdown_top + (index * item_height), content_w, item_height)
+                fill_color = (70, 110, 150) if is_current else (55, 60, 70)
+                pygame.draw.rect(self.screen, fill_color, item_rect)
+                pygame.draw.rect(self.screen, (100, 100, 100), item_rect, 1)
+
+                item_text = self._fit_text(label, content_w - 16)
+                item_surface = item_font.render(item_text, True, (240, 240, 240))
+                item_text_rect = item_surface.get_rect(midleft=(panel_x + 8, item_rect.centery))
+                self.screen.blit(item_surface, item_text_rect)
+
+                self._unit_status_dropdown_rects.append((item_rect, status_code))
+
+            dropdown_bottom = dropdown_top + (len(options) * item_height)
+            return dropdown_bottom
+        else:
+            return combobox_top + combobox_height
+
+    def _draw_unit_target_size_panel(self, unit, panel_x: int, start_y: int, content_w: int) -> int:
+        """Draw target-size text input when at home; otherwise show explanation text."""
+        self._unit_target_size_input_rect = None
+
+        if getattr(unit, "location", None) != getattr(unit, "home", None):
+            self._unit_target_size_input_active = False
+            message_font = pygame.font.Font(None, max(14, self.ui_font.size("A")[1] + 1))
+            msg = "unit can't change it's size because its not at home,"
+            fitted = self._fit_text(msg, content_w)
+            if fitted:
+                self.screen.blit(message_font.render(fitted, True, (230, 200, 200)), (panel_x, start_y))
+            return start_y + (message_font.get_linesize() + 6)
+
+        base = self.ui_font.size("A")[1]
+        title_font = pygame.font.Font(None, max(18, base + 6))
+        item_font = pygame.font.Font(None, max(14, base + 2))
+        heading = title_font.render("Target Size", True, (240, 240, 240))
+        self.screen.blit(heading, (panel_x, start_y))
+
+        input_top = start_y + max(22, base + 8)
+        input_h = max(26, base + 14)
+        input_rect = pygame.Rect(panel_x, input_top, content_w, input_h)
+        self._unit_target_size_input_rect = input_rect
+
+        if not self._unit_target_size_input_active:
+            self._unit_target_size_input_text = str(int(getattr(unit, "targetsize", getattr(unit, "soldiers", 0))))
+
+        current_target = int(getattr(unit, "targetsize", getattr(unit, "soldiers", 0)))
+        fill = (50, 56, 64) if self._unit_target_size_input_active else (42, 48, 56)
+        border = (160, 190, 230) if self._unit_target_size_input_active else (120, 120, 120)
+        pygame.draw.rect(self.screen, fill, input_rect, border_radius=4)
+        pygame.draw.rect(self.screen, border, input_rect, 1, border_radius=4)
+
+        if self._unit_target_size_input_active:
+            # Keep empty text visible while editing and show a blinking cursor.
+            cursor = "|" if (pygame.time.get_ticks() // 450) % 2 == 0 else ""
+            show_text = f"{self._unit_target_size_input_text}{cursor}"
+        else:
+            show_text = str(current_target)
+
+        text = self._fit_text(show_text, content_w - 20)
+        text_surface = item_font.render(text, True, (245, 245, 245))
+        text_rect = text_surface.get_rect(midleft=(panel_x + 8, input_rect.centery))
+        self.screen.blit(text_surface, text_rect)
+        hint = self._fit_text("Type number and press Enter", content_w)
+        if hint:
+            self.screen.blit(item_font.render(hint, True, (205, 205, 205)), (panel_x, input_rect.bottom + 3))
+        return input_rect.bottom + item_font.get_linesize() + 3
+    
+    @staticmethod
+    def _counter_size(unit_size: int) -> Tuple[int, int]:
+        """Counter is wider than tall, like a board-wargame counter."""
+        return int(unit_size * 1.4), unit_size
+
+    def _draw_single_unit(self, unit, cx: int, cy: int, unit_size: int, draw_icon: bool, show_stats: bool, text_font: "pygame.font.Font") -> None:
+        """Render one unit counter centred on (cx, cy) and cache its screen rect.
+
+        Layout: nation-coloured body, military symbol box, flag, soldiers,
+        name (when zoomed in) and an organisation bar along the bottom.
+        """
+        counter_w, counter_h = self._counter_size(unit_size)
+        rect = pygame.Rect(cx - counter_w // 2, cy - counter_h // 2, counter_w, counter_h)
+        self._unit_screen_rects[unit.id] = rect
+        self._unit_draw_order.append(unit.id)
+
+        body = theme.counter_body_color(self._get_unit_color(unit))
+        selected_ids = set(getattr(self.game, "unit_multi_selected", []))
+        is_selected = getattr(self.game, "unit_selected", 0) == unit.id
+        is_multi = unit.id in selected_ids
+
+        # Drop shadow, body with a light top edge, dark outline.
+        shadow = pygame.Surface(rect.size, pygame.SRCALPHA)
+        shadow.fill((0, 0, 0, 90))
+        self.screen.blit(shadow, rect.move(2, 2))
+        pygame.draw.rect(self.screen, body, rect)
+        pygame.draw.line(self.screen, theme.shade(body, 1.25), rect.topleft, (rect.right - 1, rect.top))
+        pygame.draw.line(self.screen, theme.shade(body, 1.25), rect.topleft, (rect.left, rect.bottom - 1))
+        pygame.draw.rect(self.screen, theme.COUNTER_INK, rect, 1)
+
+        pad = max(2, counter_h // 12)
+        bar_h = max(3, counter_h // 9)
+        symbol_font = self._label_font(max(10, int(counter_h * 0.32)))
+
+        # Military symbol box.
+        sym_h = max(8, int(counter_h * (0.42 if show_stats else 0.5)))
+        sym_w = max(12, int(sym_h * 1.5))
+        sym_rect = pygame.Rect(0, 0, sym_w, sym_h)
+        sym_rect.midtop = (rect.centerx, rect.top + pad)
+        theme.draw_unit_symbol(self.screen, sym_rect, self._get_unit_type_key(unit), symbol_font)
+
+        # Flag in the top-left corner.
+        if counter_h >= 30:
+            flag = self._get_unit_flag(unit, max(10, counter_w // 5), max(7, counter_h // 6))
+            if flag is not None:
+                self.screen.blit(flag, flag.get_rect(topleft=(rect.left + pad, rect.top + pad)))
+
+        # Out of supply: red corner flag.
+        if getattr(unit, "out_of_supply", False):
+            corner = max(6, counter_h // 5)
+            pygame.draw.polygon(self.screen, (200, 46, 36), [(rect.right - corner, rect.top), (rect.right - 1, rect.top), (rect.right - 1, rect.top + corner)])
+
+        # Organisation bar along the bottom.
+        bar_rect = pygame.Rect(rect.left + pad, rect.bottom - pad - bar_h, rect.width - pad * 2, bar_h)
+        pygame.draw.rect(self.screen, (24, 22, 20), bar_rect)
+        org = max(0, min(100, int(getattr(unit, "organization", 100) or 0)))
+        fill_rect = bar_rect.inflate(-2, -2)
+        fill_rect.width = max(0, int(fill_rect.width * org / 100))
+        if fill_rect.width > 0:
+            pygame.draw.rect(self.screen, theme.strength_color(org / 100), fill_rect)
+
+        # Soldiers (and name when zoomed in) between the symbol and the bar.
+        text_color = (240, 234, 216)
+        if counter_h >= 34:
+            y = sym_rect.bottom + 1
+            soldiers = self._fit_text_with_font(text_font, f"{getattr(unit, 'soldiers', 0)}", counter_w - 4)
+            label = text_font.render(soldiers, True, text_color)
+            self.screen.blit(label, label.get_rect(midtop=(rect.centerx, y)))
+            y += text_font.get_linesize() - 2
+            if show_stats and y + text_font.get_linesize() <= bar_rect.top + 2:
+                name = self._fit_text_with_font(text_font, str(getattr(unit, "name", "")), counter_w - 6)
+                label = text_font.render(name, True, text_color)
+                self.screen.blit(label, label.get_rect(midtop=(rect.centerx, y)))
+
+        if is_selected or is_multi:
+            outline = theme.SELECT_GOLD if is_selected else (198, 214, 246)
+            pygame.draw.rect(self.screen, outline, rect.inflate(2, 2), 2)
+
+    @staticmethod
+    def _fit_text_with_font(font: "pygame.font.Font", text: str, max_width: int) -> str:
+        if font.size(text)[0] <= max_width:
+            return text
+        while text and font.size(text + "…")[0] > max_width:
+            text = text[:-1]
+        return text + "…" if text else ""
+
+    def draw_units(self) -> None:
+        """Draw all visible units as overlapped card stacks per province."""
+        unit_size = self._get_unit_draw_size()
+        draw_icon = unit_size >= 40
+        show_stats = unit_size >= 55
+        text_font = self._label_font(max(13, unit_size // 4))
+        stack_dx = max(3, unit_size // 8)
+        stack_dy = max(3, unit_size // 8)
+
+        def _unit_sort_key(unit) -> tuple[int, int, str]:
+            raw_id = getattr(unit, "id", "")
+            as_text = str(raw_id)
+
+            # Keep numeric IDs ordered numerically when possible.
+            try:
+                return (0, int(raw_id), as_text)
+            except (TypeError, ValueError):
+                pass
+
+            # Fallback for IDs like "unit1": extract digits and sort naturally.
+            digits = "".join(ch for ch in as_text if ch.isdigit())
+            if digits:
+                return (1, int(digits), as_text)
+
+            # Final fallback: lexical order for non-numeric IDs.
+            return (2, 0, as_text)
+
+        armies = getattr(self.game, "armies", {})
+        if not armies:
+            return
+
+        self._unit_screen_rects = {}
+        self._unit_draw_order = []
+        self._unit_stack_hitboxes = []
+
+        # Group visible units by province.
+        province_groups: Dict[int, list] = {}
+        for army in armies.values():
+            for unit in army.get_all_units():
+                if not self._is_unit_visible_to_player(unit):
+                    continue
+                loc = getattr(unit, "location", None)
+                if loc is None:
+                    continue
+                if loc not in province_groups:
+                    province_groups[loc] = []
+                province_groups[loc].append(unit)
+
+        for province_id, units in province_groups.items():
+            province = self.game.map.get_province_by_id(province_id)
+            if province is None:
+                continue
+
+            units.sort(key=_unit_sort_key)
+            selected_id = getattr(self.game, "unit_selected", 0)
+            if selected_id:
+                units.sort(key=lambda u: getattr(u, "id", None) == selected_id)
+
+            center = self._get_province_center(province)
+            cx, cy = self.world_to_screen(center[0], center[1])
+            count = len(units)
+            counter_w, counter_h = self._counter_size(unit_size)
+            half_w, half_h = counter_w // 2, counter_h // 2
+
+            base_cx = cx - ((count - 1) * stack_dx) // 2
+            base_cy = cy - ((count - 1) * stack_dy) // 2
+
+            stack_unit_ids: list[int] = []
+
+            for idx, unit in enumerate(units):
+                unit_cx = base_cx + idx * stack_dx
+                unit_cy = base_cy + idx * stack_dy
+                self._draw_single_unit(unit, unit_cx, unit_cy, unit_size, draw_icon, show_stats, text_font)
+                stack_unit_ids.append(unit.id)
+
+            if stack_unit_ids:
+                last_cx = base_cx + (count - 1) * stack_dx
+                last_cy = base_cy + (count - 1) * stack_dy
+                left = min(base_cx, last_cx) - half_w
+                top = min(base_cy, last_cy) - half_h
+                right = max(base_cx, last_cx) + half_w
+                bottom = max(base_cy, last_cy) + half_h
+                stack_rect = pygame.Rect(left, top, max(1, right - left), max(1, bottom - top))
+                stack_rect.inflate_ip(max(6, unit_size // 6), max(6, unit_size // 6))
+                self._unit_stack_hitboxes.append((stack_rect, stack_unit_ids))
+    
+    def get_unit_at_point(self, wx: float, wy: float):
+        """Get the unit at a given world position using cached screen rects."""
+        test_sx, test_sy = self.world_to_screen(wx, wy)
+
+        # Prefer stack-level hitboxes so clicking anywhere on a grouped stack picks its top unit.
+        for stack_rect, stack_unit_ids in reversed(self._unit_stack_hitboxes):
+            if not stack_rect.collidepoint(test_sx, test_sy):
+                continue
+
+            top_to_bottom = list(reversed(stack_unit_ids))
+            return self._find_unit_by_id(top_to_bottom[0])
+
+        hit_unit_ids: list[int] = []
+        for unit_id in self._unit_draw_order:
+            rect = self._unit_screen_rects.get(unit_id)
+            if rect is not None and rect.collidepoint(test_sx, test_sy):
+                hit_unit_ids.append(unit_id)
+
+        if not hit_unit_ids:
+            return None
+
+        # Draw order is bottom -> top, so reverse for click priority.
+        top_to_bottom = list(reversed(hit_unit_ids))
+        return self._find_unit_by_id(top_to_bottom[0])
+
+    def get_next_visible_unit_in_province(self, unit_id):
+        """Return next visible unit in the same province, cycling by stable id order."""
+        current = self._find_unit_by_id(unit_id)
+        if current is None:
+            return None
+
+        province_id = getattr(current, "location", None)
+        if province_id is None:
+            return current
+
+        same_province_units = []
+        armies = getattr(self.game, "armies", {})
+        for army in armies.values():
+            for unit in army.get_all_units():
+                if getattr(unit, "location", None) != province_id:
+                    continue
+                if not self._is_unit_visible_to_player(unit):
+                    continue
+                same_province_units.append(unit)
+
+        if len(same_province_units) <= 1:
+            return current
+
+        def _unit_sort_key(unit) -> tuple[int, int, str]:
+            raw_id = getattr(unit, "id", "")
+            as_text = str(raw_id)
+            try:
+                return (0, int(raw_id), as_text)
+            except (TypeError, ValueError):
+                digits = "".join(ch for ch in as_text if ch.isdigit())
+                if digits:
+                    return (1, int(digits), as_text)
+                return (2, 0, as_text)
+
+        same_province_units.sort(key=_unit_sort_key)
+        for idx, unit in enumerate(same_province_units):
+            if getattr(unit, "id", None) == unit_id:
+                return same_province_units[(idx + 1) % len(same_province_units)]
+
+        return same_province_units[0]
+
+    def get_units_in_screen_rect(self, selection_rect: pygame.Rect):
+        """Return visible units whose markers intersect the given screen-space rectangle."""
+        if selection_rect.width <= 0 or selection_rect.height <= 0:
+            return []
+
+        found_units = []
+        found_ids = set()
+        for unit_id in reversed(self._unit_draw_order):
+            unit_rect = self._unit_screen_rects.get(unit_id)
+            if unit_rect is None or not unit_rect.colliderect(selection_rect):
+                continue
+
+            unit = self._find_unit_by_id(unit_id)
+            if unit is None or unit_id in found_ids:
+                continue
+
+            found_units.append(unit)
+            found_ids.add(unit_id)
+
+        return found_units
+
+    def _find_unit_by_id(self, unit_id):
+        armies = getattr(self.game, "armies", {})
+        for army in armies.values():
+            unit = army.get_unit(unit_id)
+            if unit is not None:
+                return unit
+        return None
+
+    def _fit_text(self, text: str, max_width: int) -> str:
+        """Trim text with ellipsis so it fits within max_width pixels."""
+        if max_width <= 0:
+            return ""
+
+        if self.ui_font.size(text)[0] <= max_width:
+            return text
+
+        ellipsis = "..."
+        if self.ui_font.size(ellipsis)[0] > max_width:
+            return ""
+
+        trimmed = text
+        while trimmed and self.ui_font.size(f"{trimmed}{ellipsis}")[0] > max_width:
+            trimmed = trimmed[:-1]
+
+        return f"{trimmed}{ellipsis}"
+
+    def close_people_overlay(self) -> None:
+        self._people_overlay_open = False
+
+    def _get_people_for_selected_province(self, province_id: int):
+        simulation = getattr(self.game, "simulation", None)
+        if simulation is None:
+            return []
+
+        manager = getattr(simulation, "people_manager", None)
+        if manager is None:
+            return []
+
+        province_people = manager.get_people_in_province(province_id)
+        return [p for p in province_people if self._is_player_side_nation(getattr(p, "nation", None))]
+
+    def handle_people_ui_click(self, sx: int, sy: int) -> bool:
+        """Handle people button/overlay clicks. Returns True when click is consumed."""
+        if self._people_overlay_open:
+            if self._people_overlay_quit_rect and self._people_overlay_quit_rect.collidepoint(sx, sy):
+                self._people_overlay_open = False
+            elif self._people_overlay_scrollbar_rect and self._people_overlay_scrollbar_rect.collidepoint(sx, sy):
+                # Click on scrollbar: calculate new scroll position
+                total_items, max_rows = self._people_overlay_scrollbar_range
+                if total_items > max_rows:
+                    scrollbar_rect = self._people_overlay_scrollbar_rect
+                    relative_y = sy - scrollbar_rect.top
+                    scrollbar_fraction = max(0.0, min(1.0, relative_y / scrollbar_rect.height))
+                    max_scroll = total_items - max_rows
+                    self._people_overlay_scroll_offset = int(scrollbar_fraction * max_scroll)
+            return True
+
+        if self._people_button_rect and self._people_button_rect.collidepoint(sx, sy):
+            self._people_overlay_open = True
+            self._people_overlay_scroll_offset = 0
+            return True
+
+        return False
+
+    def scroll_people_overlay(self, delta: int) -> None:
+        """Scroll people list by delta rows (negative = up, positive = down)."""
+        if not self._people_overlay_open:
+            return
+        self._people_overlay_scroll_offset = max(0, self._people_overlay_scroll_offset + delta)
+
+    def _draw_people_overlay(self) -> None:
+        if not self._people_overlay_open:
+            self._people_overlay_rect = None
+            self._people_overlay_quit_rect = None
+            return
+
+        selected_province_id = getattr(self.game, "province_selected", 0)
+        if not selected_province_id:
+            self._people_overlay_open = False
+            self._people_overlay_rect = None
+            self._people_overlay_quit_rect = None
+            return
+
+        screen_w, screen_h = self.screen.get_size()
+        overlay_w = int(screen_w * 0.78)
+        overlay_h = int(screen_h * 0.72)
+        overlay_w = max(540, min(1200, overlay_w))
+        overlay_h = max(360, min(900, overlay_h))
+
+        overlay_x = (screen_w - overlay_w) // 2
+        overlay_y = (screen_h - overlay_h) // 2
+        overlay_rect = pygame.Rect(overlay_x, overlay_y, overlay_w, overlay_h)
+        self._people_overlay_rect = overlay_rect
+
+        dim = pygame.Surface((screen_w, screen_h), pygame.SRCALPHA)
+        dim.fill((0, 0, 0, 130))
+        self.screen.blit(dim, (0, 0))
+
+        if self.people_overlay_bg_image is not None:
+            bg = pygame.transform.smoothscale(self.people_overlay_bg_image, (overlay_w, overlay_h))
+            self.screen.blit(bg, overlay_rect.topleft)
+        else:
+            pygame.draw.rect(self.screen, (35, 40, 48), overlay_rect, border_radius=8)
+            pygame.draw.rect(self.screen, (110, 120, 135), overlay_rect, 2, border_radius=8)
+
+        title_font = pygame.font.Font(None, max(26, self.ui_font.get_linesize() + 10))
+        row_font = pygame.font.Font(None, max(18, self.ui_font.get_linesize() + 2))
+
+        province = self.game.map.get_province_by_id(selected_province_id)
+        province_name = str(province.get("name")) if province else f"Province {selected_province_id}"
+        title = title_font.render(f"People in {province_name}", True, (245, 245, 245))
+        self.screen.blit(title, (overlay_x + 24, overlay_y + 16))
+
+        quit_size = max(30, min(50, overlay_h // 10))
+        quit_x = overlay_x + overlay_w - quit_size - 14
+        quit_y = overlay_y + 14
+        quit_rect = pygame.Rect(quit_x, quit_y, quit_size, quit_size)
+        self._people_overlay_quit_rect = quit_rect
+
+        if self.people_quit_button_image is not None:
+            quit_img = pygame.transform.smoothscale(self.people_quit_button_image, (quit_size, quit_size))
+            self.screen.blit(quit_img, quit_rect.topleft)
+        else:
+            pygame.draw.rect(self.screen, (130, 40, 40), quit_rect, border_radius=4)
+            x_font = pygame.font.Font(None, max(24, quit_size - 6))
+            x_text = x_font.render("X", True, (245, 245, 245))
+            self.screen.blit(x_text, x_text.get_rect(center=quit_rect.center))
+
+        list_x = overlay_x + 24
+        list_y = overlay_y + 66
+        list_w = overlay_w - 48
+        list_h = overlay_h - 90
+        list_rect = pygame.Rect(list_x, list_y, list_w, list_h)
+        pygame.draw.rect(self.screen, (38, 38, 38), list_rect, border_radius=6)
+        pygame.draw.rect(self.screen, (72, 72, 72), list_rect, 1, border_radius=6)
+
+        headers = ["Name", "Age", "Job", "Home"]
+        col_offsets = [16, int(list_w * 0.50), int(list_w * 0.64), int(list_w * 0.80)]
+        header_y = list_y + 10
+        for header, offset in zip(headers, col_offsets):
+            header_surface = row_font.render(header, True, (250, 250, 250))
+            self.screen.blit(header_surface, (list_x + offset, header_y))
+
+        pygame.draw.line(self.screen, (115, 115, 115), (list_x + 10, header_y + 24), (list_x + list_w - 10, header_y + 24), 1)
+
+        people_list = self._get_people_for_selected_province(selected_province_id)
+
+        row_height = max(20, row_font.get_linesize() + 3)
+        max_rows = max(1, (list_h - 42) // row_height)
+        
+        start_idx = min(self._people_overlay_scroll_offset, max(0, len(people_list) - max_rows))
+        visible_people = people_list[start_idx : start_idx + max_rows]
+
+        for idx, person in enumerate(visible_people):
+            row_y = header_y + 30 + (idx * row_height)
+            row_rect = pygame.Rect(list_x + 8, row_y - 1, list_w - 16, row_height)
+            row_color = (58, 58, 58) if (start_idx + idx) % 2 == 0 else (46, 46, 46)
+            pygame.draw.rect(self.screen, row_color, row_rect)
+
+            age = person.get_age() if hasattr(person, "get_age") else max(0, int(getattr(person, "age", 0)))
+            full_name = f"{person.name} {person.familyName}".strip()
+            job_label = person.get_job_label() if hasattr(person, "get_job_label") else str(getattr(person, "job", "None"))
+
+            values = [full_name, str(age), job_label, str(getattr(person, "home", "-"))]
+            widths = [col_offsets[1] - col_offsets[0] - 8, col_offsets[2] - col_offsets[1] - 8, col_offsets[3] - col_offsets[2] - 8, list_w - col_offsets[3] - 20]
+
+            for value, offset, max_w in zip(values, col_offsets, widths):
+                text = self._fit_text(value, max(20, max_w))
+                text_surface = row_font.render(text, True, (245, 245, 245))
+                self.screen.blit(text_surface, (list_x + offset, row_y))
+
+        if not people_list:
+            empty_text = row_font.render("No visible people in this province.", True, (235, 235, 235))
+            self.screen.blit(empty_text, (list_x + 16, header_y + 36))
+
+        if len(people_list) > max_rows:
+            scrollbar_x = list_x + list_w - 12
+            scrollbar_top = header_y + 30
+            scrollbar_h = max_rows * row_height
+            scrollbar_w = 8
+
+            self._people_overlay_scrollbar_rect = pygame.Rect(scrollbar_x, scrollbar_top, scrollbar_w, scrollbar_h)
+            pygame.draw.rect(self.screen, (50, 50, 50), self._people_overlay_scrollbar_rect)
+
+            thumb_h = max(10, int((max_rows / len(people_list)) * scrollbar_h))
+            thumb_pos = int((start_idx / max(1, len(people_list) - max_rows)) * (scrollbar_h - thumb_h))
+            self._people_overlay_scrollbar_thumb_rect = pygame.Rect(scrollbar_x, scrollbar_top + thumb_pos, scrollbar_w, thumb_h)
+            pygame.draw.rect(self.screen, (110, 110, 110), self._people_overlay_scrollbar_thumb_rect)
+            self._people_overlay_scrollbar_range = (len(people_list), max_rows)
+        else:
+            self._people_overlay_scrollbar_rect = None
+            self._people_overlay_scrollbar_thumb_rect = None
+            self._people_overlay_scrollbar_range = (0, 0)
+
+    def _get_unit_portrait(self, unit, size: int = 85) -> Optional[pygame.Surface]:
+        unit_type = str(getattr(unit, "name", "")).strip().lower()
+        if not unit_type:
+            return None
+
+        cache_key = f"{unit_type}:{size}.jpg"
+        if cache_key in self._unit_portrait_cache:
+            return self._unit_portrait_cache[cache_key]
+
+        image = self.load_image(f"picture/{unit_type}.jpg")
+        if image is None:
+            self._unit_portrait_cache[cache_key] = None
+            return None
+
+        scaled = pygame.transform.smoothscale(image, (size, size))
+        self._unit_portrait_cache[cache_key] = scaled
+        return scaled
+
+    MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    # Speed keys 1-4 map to these multipliers in game.py.
+    SPEED_STEPS = (1.0, 2.0, 3.0, 5.0)
+
+    def _draw_top_bar(self, year: int, month: int, day: int, hour: int, speed: float, paused: bool, map_right: int) -> None:
+        """Date, speed pips and pause state, centred over the map area."""
+        font = self.ui_font
+        month_name = self.MONTH_NAMES[(month - 1) % 12] if month else "?"
+        date_text = f"{day} {month_name} {year}  {hour:02d}:00"
+        bar_h = font.get_linesize() + 14
+        pip_w, pip_gap = 10, 4
+        pips_w = len(self.SPEED_STEPS) * (pip_w + pip_gap)
+        state_text = "PAUSED" if paused else ""
+        width = font.size(date_text)[0] + pips_w + font.size("PAUSED")[0] + 60
+        rect = pygame.Rect(0, 0, width, bar_h)
+        rect.midtop = (map_right // 2, 0)
+
+        cache = getattr(self, "_top_bar_panels", None)
+        if cache is None:
+            cache = self._top_bar_panels = {}
+        if rect.size not in cache:
+            cache[rect.size] = theme.make_steel_panel(rect.size)
+        self.screen.blit(cache[rect.size], rect)
+        x = rect.left + 12
+        label = font.render(date_text, True, theme.PANEL_TEXT)
+        self.screen.blit(label, label.get_rect(midleft=(x, rect.centery)))
+        x += label.get_width() + 16
+
+        active = sum(1 for step in self.SPEED_STEPS if speed >= step)
+        for i in range(len(self.SPEED_STEPS)):
+            pip = pygame.Rect(x + i * (pip_w + pip_gap), rect.centery - 6, pip_w, 12)
+            color = (92, 170, 70) if (i < active and not paused) else (70, 72, 70)
+            pygame.draw.rect(self.screen, color, pip)
+            theme.draw_bevel(self.screen, pip)
+        x += pips_w + 12
+
+        if state_text:
+            label = font.render(state_text, True, (226, 96, 72))
+            self.screen.blit(label, label.get_rect(midleft=(x, rect.centery)))
+
+    def _draw_ui_overlay(self) -> None:
+        """Draw top UI bar and simulation time text above map layers."""
+        screen_w, screen_h = self.screen.get_size()
+        bar_w = self.panel_width
+        bar_x = max(0, screen_w - bar_w)
+        if self._steel_panel is None or self._steel_panel.get_size() != (bar_w, screen_h):
+            self._steel_panel = theme.make_steel_panel((bar_w, screen_h))
+        self.screen.blit(self._steel_panel, (bar_x, 0))
+
+        panel_padding = 10
+        content_x = bar_x + panel_padding
+        content_w = max(80, bar_w - (panel_padding * 2))
+
+        def blit_fitted_text(text: str, y: int) -> None:
+            fitted = self._fit_text(text, content_w)
+            if fitted:
+                self.screen.blit(self.ui_font.render(fitted, True, text_color), (content_x, y))
+
+        sim = getattr(self.game, "simulation", None)
+        if sim is None:
+            return
+
+        state = sim.get_state_snapshot()
+        year = state.get("current_year", 0)
+        month = state.get("current_month", 0)
+        day = state.get("current_day", 0)
+        hour = state.get("current_hour", 0)
+        speed = state.get("speed_multiplier", 1.0)
+        paused = state.get("paused", False)
+        status = "PAUSED" if paused else "RUNNING"
+
+        text_color = theme.PANEL_TEXT
+        line_h = self.ui_font.get_linesize()
+        top_y = max(4, line_h // 4)
+
+        self._draw_top_bar(year, month, day, hour, speed, paused, bar_x)
+
+        # Panel title: the player's nation.
+        header_rect = pygame.Rect(bar_x + 6, top_y, bar_w - 12, line_h * 3 - 4)
+        nation_name = self.player_nation_tag or ""
+        manager = getattr(self.game, "nation_manager", None)
+        nation = manager.get_nation(self.player_nation_tag) if (manager and self.player_nation_tag) else None
+        if nation is not None:
+            nation_name = getattr(nation, "name", None) or nation_name
+        theme.draw_header_bar(self.screen, header_rect, f"{nation_name} - Army Command", self.ui_font)
+
+        selected_id = getattr(self.game, "unit_selected", 0)
+        selected_train_id = getattr(self.game, "train_selected", None)
+        selected_province_id = getattr(self.game, "province_selected", 0)
+        panel_x = content_x
+        panel_y = top_y + line_h * 3 + 12
+        preview_size = max(90, min(160, content_w))
+        line_h = self.ui_font.get_linesize()
+
+        if selected_train_id is not None:
+            train = getattr(self.game, "trains", {}).get(str(selected_train_id))
+            if train is not None:
+                preview_rect = pygame.Rect(panel_x, panel_y, preview_size, preview_size)
+                fill = self._shade_color(self._get_train_color(train), 0.8)
+                pygame.draw.rect(self.screen, fill, preview_rect, border_radius=8)
+                pygame.draw.rect(self.screen, (30, 30, 30), preview_rect, 2, border_radius=8)
+
+                title_font = pygame.font.Font(None, max(28, preview_size // 3))
+                self.screen.blit(title_font.render("TRAIN", True, (20, 20, 20)), (panel_x + 8, panel_y + 8))
+
+                train_status = self._get_train_status_label(getattr(train, "status", 0))
+                route = list(getattr(train, "route", []))
+                loaded_units = list(getattr(train, "loaded_units", []))
+
+                data_y = panel_y + preview_size + 6
+                blit_fitted_text(f"Train: {getattr(train, 'id', '?')}", data_y)
+                blit_fitted_text(f"Nation: {getattr(train, 'nation', '-')}", data_y + line_h)
+                blit_fitted_text(f"Prov: {getattr(train, 'location', '-')}", data_y + (line_h * 2))
+                blit_fitted_text(f"Status: {train_status}", data_y + (line_h * 3))
+                blit_fitted_text(f"Health: {getattr(train, 'health', 0)}", data_y + (line_h * 4))
+                blit_fitted_text(f"Speed: {getattr(train, 'speed', 0)}", data_y + (line_h * 5))
+                blit_fitted_text(f"Suply: {getattr(train, 'suply', 0)}", data_y + (line_h * 6))
+                blit_fitted_text(f"Ammo: {getattr(train, 'ammo', 0)}", data_y + (line_h * 7))
+                blit_fitted_text(f"Lvl: {getattr(train, 'lvl', 1)}", data_y + (line_h * 8))
+                blit_fitted_text(f"Loaded Units: {len(loaded_units)}", data_y + (line_h * 9))
+                next_stop = route[0] if route else "-"
+                blit_fitted_text(f"Next Stop: {next_stop}", data_y + (line_h * 10))
+
+                if self.can_edit_train_status(train):
+                    # Automatic on: the logistics AI may use this train. Off: only the player's orders move it.
+                    automatic = getattr(train, "automatic", True)
+                    button_h = max(26, line_h + 8)
+                    self._train_automatic_button_rect = pygame.Rect(panel_x, data_y + (line_h * 11) + 8, content_w, button_h)
+                    theme.draw_button(
+                        self.screen, self._train_automatic_button_rect,
+                        f"Automatic: {'ON' if automatic else 'OFF'}", self.ui_font,
+                        accent=(70, 110, 80) if automatic else (110, 70, 70),
+                    )
+                    self._draw_train_status_panel(train, panel_x, self._train_automatic_button_rect.bottom + 8, content_w)
+                else:
+                    self._train_automatic_button_rect = None
+                    self._unit_status_dropdown_rects = []
+                    self._unit_status_combobox_rect = None
+                    self._unit_status_dropdown_open = False
+                self._unit_target_size_input_rect = None
+                self._unit_target_size_input_active = False
+                self._people_button_rect = None
+                return
+
+        unit = self._find_unit_by_id(selected_id) if selected_id else None
+        if unit is not None:
+            portrait = self._get_unit_portrait(unit, size=preview_size)
+            if portrait is not None:
+                self.screen.blit(portrait, (panel_x, panel_y))
+
+            blit_fitted_text(f"{unit.name}", panel_y - 12)
+
+            data_y = panel_y + preview_size + 6
+            blit_fitted_text(f"Unit: {unit.id}", data_y)
+            blit_fitted_text(f"Leader ID: {getattr(unit, 'leader_id', 0)}", data_y + line_h)
+            blit_fitted_text(f"Nation: {unit.nation}", data_y + (line_h * 2))
+            blit_fitted_text(f"Prov: {unit.location}", data_y + (line_h * 3))
+            blit_fitted_text(f"Home: {getattr(unit, 'home', '-')}", data_y + (line_h * 4))
+            blit_fitted_text(f"Soldiers: {getattr(unit, 'soldiers', 0)}", data_y + (line_h * 5))
+            blit_fitted_text(f"Target Size: {getattr(unit, 'targetsize', getattr(unit, 'soldiers', 0))}", data_y + (line_h * 6))
+            blit_fitted_text(f"Status: {self._get_status_label(getattr(unit, 'status', 1))}", data_y + (line_h * 7))
+            blit_fitted_text(f"Morale: {getattr(unit, 'morale', 100)}", data_y + (line_h * 8))
+            blit_fitted_text(f"Org: {getattr(unit, 'organization', 100)}", data_y + (line_h * 9))
+            supply_text = f"Supply: {getattr(unit, 'suply', 0)}"
+            if getattr(unit, 'out_of_supply', False):
+                supply_text += "  OUT OF SUPPLY"
+            blit_fitted_text(supply_text, data_y + (line_h * 10))
+            blit_fitted_text(f"Ammo: {getattr(unit, 'ammo', 0)}", data_y + (line_h * 11))
+            blit_fitted_text(f"Fuel: {getattr(unit, 'fuel', 0)}", data_y + (line_h * 12))
+            blit_fitted_text(f"Sup Rate: {getattr(unit, 'suply_consumption', 0)}/day", data_y + (line_h * 13))
+            blit_fitted_text(f"Ammo Rate: {getattr(unit, 'ammo_consumption', 0)}", data_y + (line_h * 14))
+            blit_fitted_text(f"Fuel Rate: {getattr(unit, 'suply_fuel_consumption', 0)}", data_y + (line_h * 15))
+            blit_fitted_text(f"Vehicles: {getattr(unit, 'transport_V', 0)}", data_y + (line_h * 16))
+            blit_fitted_text(f"Horse Wagons: {getattr(unit, 'transport_H', 0)}", data_y + (line_h * 17))
+            blit_fitted_text(f"Logistic value: {getattr(unit, 'logistics_value', 0)}", data_y + (line_h * 18))
+            if self.can_edit_unit_status(unit):
+                next_y = self._draw_unit_target_size_panel(unit, panel_x, data_y + (line_h * 19) + 6, content_w)
+                self._draw_unit_status_panel(unit, panel_x, next_y + 8, content_w, self.screen.get_height())
+            else:
+                self._unit_status_dropdown_rects = []
+                self._unit_status_combobox_rect = None
+                self._unit_status_dropdown_open = False
+                self._unit_target_size_input_rect = None
+                self._unit_target_size_input_active = False
+            return
+
+        self._unit_status_dropdown_rects = []
+        self._unit_status_combobox_rect = None
+        self._unit_status_dropdown_open = False
+        self._unit_target_size_input_rect = None
+        self._unit_target_size_input_active = False
+        self._province_create_unit_button_rect = None
+        self._province_logistics_hub_checkbox_rect = None
+        self._province_target_suply_minus_rect = None
+        self._province_target_suply_plus_rect = None
+
+        if not selected_province_id:
+            self._people_button_rect = None
+            self._province_create_unit_button_rect = None
+            self._province_logistics_hub_checkbox_rect = None
+            self._province_target_suply_minus_rect = None
+            self._province_target_suply_plus_rect = None
+            return
+
+        province = self.game.map.get_province_by_id(selected_province_id)
+        if province is None:
+            self._province_create_unit_button_rect = None
+            self._province_logistics_hub_checkbox_rect = None
+            self._province_target_suply_minus_rect = None
+            self._province_target_suply_plus_rect = None
+            return
+
+        preview_rect = pygame.Rect(panel_x, panel_y, preview_size, preview_size)
+        pygame.draw.rect(self.screen, (28, 32, 36), preview_rect)
+        pygame.draw.rect(self.screen, (90, 90, 90), preview_rect, 1)
+        placeholder = self.ui_font.render("No image", True, (190, 190, 190))
+        placeholder_rect = placeholder.get_rect(center=preview_rect.center)
+        self.screen.blit(placeholder, placeholder_rect)
+
+        province_name = str(province.get("name") or f"Province {province.get('id', '?')}")
+        blit_fitted_text(province_name, panel_y - 12)
+
+        data_y = panel_y + preview_size + 6
+        owner = province.get("owner", "-")
+        controler = province.get("controler", "-")
+        terrain = province.get("terrain", "-")
+        province_obj = self.game.map.get_province_object_by_id(selected_province_id)
+
+        blit_fitted_text(f"Owner: {owner}", data_y)
+        blit_fitted_text(f"Ctrl: {controler}", data_y + line_h)
+        blit_fitted_text(f"Terrain: {terrain}", data_y + (line_h * 2))
+        blit_fitted_text(f"Nearby: {len(province.get('nearby_provinces', []))}", data_y + (line_h * 3))
+
+        if province_obj is None:
+            self._province_create_unit_button_rect = None
+            self._province_logistics_hub_checkbox_rect = None
+            self._province_target_suply_minus_rect = None
+            self._province_target_suply_plus_rect = None
+            return
+
+        blit_fitted_text(f"Pop: {province_obj.population}", data_y + (line_h * 4))
+        blit_fitted_text(f"Current Recruits: {province_obj.province_recruits}", data_y + (line_h * 5))
+        blit_fitted_text(f"Max Recruits: {province_obj.province_recrutable}", data_y + (line_h * 6))
+
+        blit_fitted_text(f"Soldiers: {province_obj.province_soldiers}", data_y + (line_h * 10))
+        blit_fitted_text(f"Buildings: {len(province_obj.buildings)}", data_y + (line_h * 11))
+        blit_fitted_text(
+            f"U Here/Home: {len(province_obj.units_in_here)}/{len(province_obj.units_from_here)}",
+            data_y + (line_h * 12),
+        )
+        blit_fitted_text(
+            f"Sup/Food/Fuel: {province_obj.suply}/{province_obj.food}/{province_obj.fuel}",
+            data_y + (line_h * 13),
+        )
+        blit_fitted_text(f"Ammo: {province_obj.ammo}", data_y + (line_h * 14))
+
+        target_suply = int(getattr(province_obj, "target_suply", 0) or 0)
+        target_label_y = data_y + (line_h * 15)
+        blit_fitted_text(f"Target Suply: {target_suply}", target_label_y)
+
+        can_toggle_hub = self.can_toggle_logistic_hub_in_selected_province(province, province_obj)
+        hub_checked = bool(getattr(province_obj, "logistic_hub", False))
+        checkbox_size = max(14, min(20, line_h + 2))
+        target_btn_size = max(18, min(24, line_h + 8))
+        target_btn_y = target_label_y + line_h
+
+        if can_toggle_hub:
+            target_btn_gap = 6
+            target_total_w = (target_btn_size * 2) + target_btn_gap
+            target_btn_x = panel_x + max(0, content_w - target_total_w)
+            self._province_target_suply_minus_rect = pygame.Rect(target_btn_x, target_btn_y, target_btn_size, target_btn_size)
+            self._province_target_suply_plus_rect = pygame.Rect(target_btn_x + target_btn_size + target_btn_gap, target_btn_y, target_btn_size, target_btn_size)
+
+            for rect, label in ((self._province_target_suply_minus_rect, "-"), (self._province_target_suply_plus_rect, "+")):
+                theme.draw_button(self.screen, rect, label, self.ui_font)
+        else:
+            self._province_target_suply_minus_rect = None
+            self._province_target_suply_plus_rect = None
+
+        checkbox_y = target_btn_y + target_btn_size + 8
+
+        if can_toggle_hub:
+            self._province_logistics_hub_checkbox_rect = pygame.Rect(panel_x, checkbox_y, checkbox_size, checkbox_size)
+
+            checkbox_fill = (70, 115, 70) if hub_checked else (58, 58, 58)
+            checkbox_border = (145, 175, 145)
+            pygame.draw.rect(self.screen, checkbox_fill, self._province_logistics_hub_checkbox_rect, border_radius=3)
+            pygame.draw.rect(self.screen, checkbox_border, self._province_logistics_hub_checkbox_rect, 1, border_radius=3)
+
+            if hub_checked:
+                x0 = self._province_logistics_hub_checkbox_rect.left + 3
+                y0 = self._province_logistics_hub_checkbox_rect.centery
+                x1 = self._province_logistics_hub_checkbox_rect.left + 7
+                y1 = self._province_logistics_hub_checkbox_rect.bottom - 4
+                x2 = self._province_logistics_hub_checkbox_rect.right - 3
+                y2 = self._province_logistics_hub_checkbox_rect.top + 4
+                pygame.draw.lines(self.screen, (230, 245, 230), False, [(x0, y0), (x1, y1), (x2, y2)], 2)
+
+            hub_label_surface = self.ui_font.render("Logistics Hub", True, (240, 240, 240))
+            self.screen.blit(
+                hub_label_surface,
+                (self._province_logistics_hub_checkbox_rect.right + 6, checkbox_y + max(0, (checkbox_size - hub_label_surface.get_height()) // 2)),
+            )
+            btn_y = checkbox_y + checkbox_size + 10
+        else:
+            self._province_logistics_hub_checkbox_rect = None
+            btn_y = checkbox_y + checkbox_size + 10
+
+        btn_w = max(80, min(130, content_w))
+        btn_h = max(24, min(36, line_h * 2))
+        btn_x = panel_x
+
+        can_create = self.can_create_unit_in_selected_province(province, province_obj)
+
+        self._province_create_unit_button_rect = pygame.Rect(btn_x, btn_y, btn_w, btn_h)
+        theme.draw_button(self.screen, self._province_create_unit_button_rect, "Create Unit", self.ui_font, enabled=can_create, accent=(74, 98, 70))
+        btn_y += btn_h + 6
+
+        self._people_button_rect = pygame.Rect(btn_x, btn_y, btn_w, btn_h)
+
+        theme.draw_button(self.screen, self._people_button_rect, "People", self.ui_font, accent=(70, 84, 104))
+
+    # --- Map layers -----------------------------------------------------
+
+    def _province_owner_tag(self, province: dict) -> Optional[str]:
+        return province.get("controler") or province.get("owner")
+
+    def _ensure_paper_texture(self) -> pygame.Surface:
+        size = self.screen.get_size()
+        if self._paper_texture is None or self._paper_texture.get_size() != size:
+            self._paper_texture = theme.make_paper_texture(size)
+        return self._paper_texture
+
+    def _rebuild_nation_borders_if_needed(self) -> None:
+        """Merge provinces by controller once, keeping only the outlines between nations and the coast."""
+        provinces = self.game.map.get_all_provinces()
+        key = tuple((p["id"], self._province_owner_tag(p), bool(p.get("is_water"))) for p in provinces)
+        if key == self._nation_border_key:
+            return
+        groups: Dict[str, list] = {}
+        for province in provinces:
+            if province.get("is_water"):
+                continue
+            tag = self._province_owner_tag(province) or "?"
+            for poly in province["polygons"]:
+                if len(poly) >= 3:
+                    groups.setdefault(tag, []).append(ShapelyPolygon(poly).buffer(0))
+        rings = []
+        # Grow then shrink by a hair: closes the thin gaps between neighbouring
+        # province shapes so they don't get outlined as borders.
+        gap = 1.5
+        for polys in groups.values():
+            merged = unary_union([poly.buffer(gap) for poly in polys]).buffer(-gap)
+            parts = getattr(merged, "geoms", [merged])
+            for part in parts:
+                if part.is_empty or not hasattr(part, "exterior"):
+                    continue
+                rings.append(list(part.exterior.coords))
+                for interior in part.interiors:
+                    if ShapelyPolygon(interior).area > 200:  # skip leftover slivers
+                        rings.append(list(interior.coords))
+        self._nation_border_rings = rings
+        self._nation_border_key = key
+
+    def _label_font(self, size: int) -> pygame.font.Font:
+        size = max(10, min(40, size))
+        if size not in self._label_fonts:
+            self._label_fonts[size] = pygame.font.Font(None, size)
+        return self._label_fonts[size]
+
+    def _map_cache_key(self):
+        sim = getattr(self.game, "simulation", None)
+        tick = getattr(sim, "tick_count", 0) if sim is not None else 0
+        return (
+            round(self.camera_origin[0], 4), round(self.camera_origin[1], 4), round(self.camera_scale, 5),
+            self.screen.get_size(), getattr(self.game, "province_selected", 0), tick, self.fog_of_war, self.map_mode,
+            tuple(sorted((str(u.id), getattr(u, "location", None)) for a in getattr(self.game, "armies", {}).values() for u in a.get_all_units())),
+        )
+
+    def _draw_map(self) -> None:
+        """Background, greyed base map and the playable map, cached until something changes."""
+        key = self._map_cache_key()
+        cached = getattr(self, "_map_cache", None)
+        if cached is not None and getattr(self, "_map_cache_key_value", None) == key:
+            self.screen.blit(cached, (0, 0))
+            return
+        surface = pygame.Surface(self.screen.get_size())
+        real_screen = self.screen
+        self.screen = surface  # draw helpers render into self.screen
+        try:
+            surface.fill(theme.OUT_OF_PLAY_BG)
+            self._draw_base_map()
+            self._draw_map_layers()
+        finally:
+            self.screen = real_screen
+        self._map_cache = surface
+        self._map_cache_key_value = key
+        self.screen.blit(surface, (0, 0))
+
+    def _draw_map_layers(self) -> None:
+        """Provinces in muted paper colours, paper grain, nation borders and province names."""
+        screen_w, screen_h = self.screen.get_size()
+        layer = self.screen
+        selected_id = getattr(self.game, "province_selected", 0)
+        selected_polys = []
+        label_jobs = []
+
+        # Fog only changes when the simulation ticks or units move, not when the camera pans.
+        fog_key = self._map_cache_key()[5:]
+        if getattr(self, "_fog_cache_key", None) != fog_key:
+            self._fog_cache = {p.get("id"): self._province_is_visible_under_fog(p) for p in self.game.map.get_all_provinces()}
+            self._fog_cache_key = fog_key
+
+        for province in self.game.map.get_all_provinces():
+            is_water = bool(province.get("is_water"))
+            visible = self._fog_cache.get(province.get("id"), True)
+            if is_water:
+                fill = theme.SEA
+                border = theme.SEA_BORDER
+            else:
+                fill = self._province_mode_color(province, visible)
+                border = theme.shade(fill, 0.72)
+            if self.fog_of_war and not visible and not is_water:
+                fill = theme.fogged(fill)
+                border = theme.shade(fill, 0.72)
+
+            min_sx = min_sy = 10 ** 9
+            max_sx = max_sy = -(10 ** 9)
+            for polygon in province["polygons"]:
+                pts = [self.world_to_screen(x, y) for x, y in polygon]
+                if len(pts) < 3:
+                    continue
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                min_sx, max_sx = min(min_sx, min(xs)), max(max_sx, max(xs))
+                min_sy, max_sy = min(min_sy, min(ys)), max(max_sy, max(ys))
+                if max(xs) < 0 or min(xs) > screen_w or max(ys) < 0 or min(ys) > screen_h:
+                    continue
+                pygame.draw.polygon(layer, fill, pts)
+                pygame.draw.aalines(layer, border, True, pts)
+                if province.get("id") == selected_id:
+                    selected_polys.append(pts)
+
+            if not is_water and max_sx > 0:
+                label_jobs.append((province, max_sx - min_sx, max_sy - min_sy))
+
+        # Old-paper grain over the whole map.
+        self.screen.blit(self._ensure_paper_texture(), (0, 0), special_flags=pygame.BLEND_MULT)
+
+        # Thick borders between nations and along the coast.
+        self._rebuild_nation_borders_if_needed()
+        border_w = 3 if self.camera_scale > 1.2 else 2
+        for ring in self._nation_border_rings:
+            pts = [self.world_to_screen(x, y) for x, y in ring]
+            if len(pts) >= 3:
+                pygame.draw.lines(self.screen, theme.NATION_BORDER, True, pts, border_w)
+
+        for pts in selected_polys:
+            pygame.draw.lines(self.screen, theme.SELECT_GOLD, True, pts, 3)
+
+        if self.map_mode == "supply":
+            self._draw_logistics_hub_markers()
+
+        self._draw_province_labels(label_jobs)
+
+    def _draw_province_labels(self, jobs) -> None:
+        """Province names, only where they fit inside the province on screen."""
+        if self.camera_scale < 0.9:
+            return
+        font = self._label_font(int(11 + self.camera_scale * 2.2))
+        occupied = self._provinces_with_units()
+        unit_offset = int(self._get_unit_draw_size() * 0.75)
+        for province, screen_w, screen_h in jobs:
+            name = str(province.get("name", ""))
+            if not name:
+                continue
+            text_w, text_h = font.size(name)
+            if text_w + 6 > screen_w or text_h + 4 > screen_h:
+                continue
+            cx, cy = self._get_province_center(province)
+            sx, sy = self.world_to_screen(cx, cy)
+            # Sit just below the centre so unit counters on the centre don't hide it.
+            offset = unit_offset if province.get("id") in occupied else 0
+            theme.draw_text_with_halo(self.screen, font, name, (sx, sy + offset))
+
+    def _provinces_with_units(self) -> set:
+        locations = set()
+        for army in getattr(self.game, "armies", {}).values():
+            for unit in army.get_all_units():
+                if self._is_unit_visible_to_player(unit):
+                    locations.add(getattr(unit, "location", None))
+        return locations
+
+    # --- Map modes -----------------------------------------------------
+    # (key, button label, legend title). Add a mode here and in _province_mode_color.
+    MAP_MODES = (
+        ("political", "POL", "Political"),
+        ("terrain", "TER", "Terrain"),
+        ("supply", "SUP", "Supply stock"),
+        ("population", "POP", "Population"),
+    )
+
+    def set_map_mode(self, mode: str) -> None:
+        if any(key == mode for key, _, _ in self.MAP_MODES):
+            self.map_mode = mode
+
+    def cycle_map_mode(self) -> None:
+        keys = [key for key, _, _ in self.MAP_MODES]
+        self.map_mode = keys[(keys.index(self.map_mode) + 1) % len(keys)] if self.map_mode in keys else keys[0]
+
+    def _province_mode_color(self, province: dict, visible: bool) -> Tuple[int, int, int]:
+        """Land colour for the current map mode."""
+        if self.map_mode == "terrain":
+            return theme.TERRAIN_COLORS.get(province.get("terrain"), theme.NO_DATA)
+
+        province_obj = self.game.map.get_province_object_by_id(province.get("id"))
+        if self.map_mode == "supply":
+            # Only your own side's stockpiles are known.
+            if province_obj is None or not self._province_is_player_controlled(province):
+                return theme.NO_DATA
+            return theme.supply_color(int(province_obj.suply or 0), int(getattr(province_obj, "maxsuply", 0) or 0))
+        if self.map_mode == "population":
+            if province_obj is None:
+                return theme.NO_DATA
+            most = getattr(self, "_max_population", None)
+            if most is None:
+                most = self._max_population = max(1, max(int(getattr(p, "population", 0) or 0) for p in self.game.map.provinceObjects))
+            # Square root: otherwise Buenos Aires dwarfs everything and the rest look the same.
+            return theme.ramp_color((int(province_obj.population or 0) / most) ** 0.5)
+
+        return theme.map_land_color(self._get_province_color(province))
+
+    def _draw_logistics_hub_markers(self) -> None:
+        """Supply mode: a small depot diamond beside the centre of every logistics hub."""
+        counter_w, counter_h = self._counter_size(self._get_unit_draw_size())
+        half = max(4, int(counter_w * 0.18))
+        # Off to the lower-left of the province centre, so it sits beside a unit stack, not under it.
+        dx = -int(counter_w * 0.6)
+        dy = int(counter_h * 0.55)
+        for province in self.game.map.get_all_provinces():
+            province_obj = self.game.map.get_province_object_by_id(province.get("id"))
+            if province_obj is None or not getattr(province_obj, "logistic_hub", False):
+                continue
+            cx, cy = self.world_to_screen(*self._get_province_center(province))
+            x, y = cx + dx, cy + dy
+            diamond = [(x, y - half), (x + half, y), (x, y + half), (x - half, y)]
+            pygame.draw.polygon(self.screen, (196, 150, 64), diamond)  # muted ochre, unlike the cream rail stops
+            pygame.draw.polygon(self.screen, (40, 36, 30), diamond, 1)
+
+    def _map_mode_legend(self) -> list:
+        """(colour, label) rows for the current mode."""
+        if self.map_mode == "terrain":
+            return [(theme.TERRAIN_COLORS[k], name) for k, name in theme.TERRAIN_NAMES.items()]
+        if self.map_mode == "supply":
+            return [
+                (theme.supply_color(0, 1000), "Empty"),
+                (theme.supply_color(300, 1000), "Below storage"),
+                (theme.supply_color(1000, 1000), "At storage"),
+                (theme.supply_color(2000, 1000), "Over storage (spoiling)"),
+                (theme.NO_DATA, "Not yours / unknown"),
+                (None, "Diamond = logistics hub"),
+            ]
+        if self.map_mode == "population":
+            return [(theme.ramp_color(0.0), "Few people"), (theme.ramp_color(1.0), "Most people")]
+        return []
+
+    def _draw_map_mode_bar(self) -> None:
+        """Buttons to switch map mode, bottom-right of the map, with a legend above."""
+        font = self.ui_font
+        screen_w, screen_h = self.screen.get_size()
+        right = screen_w - self.panel_width - 10
+        btn_w, btn_h, gap = 46, 26, 4
+        total_w = len(self.MAP_MODES) * (btn_w + gap) - gap + 12
+        bar = pygame.Rect(right - total_w, screen_h - btn_h - 22, total_w, btn_h + 12)
+        cache = getattr(self, "_top_bar_panels", None)
+        if cache is None:
+            cache = self._top_bar_panels = {}
+        if bar.size not in cache:
+            cache[bar.size] = theme.make_steel_panel(bar.size)
+        self.screen.blit(cache[bar.size], bar)
+
+        self._map_mode_button_rects = []
+        x = bar.left + 6
+        for key, label, _title in self.MAP_MODES:
+            rect = pygame.Rect(x, bar.top + 6, btn_w, btn_h)
+            active = key == self.map_mode
+            theme.draw_button(self.screen, rect, label, font, accent=(126, 104, 52) if active else None)
+            if active:
+                pygame.draw.rect(self.screen, theme.SELECT_GOLD, rect, 1)
+            self._map_mode_button_rects.append((rect, key))
+            x += btn_w + gap
+
+        title = next(t for k, _, t in self.MAP_MODES if k == self.map_mode)
+        rows = self._map_mode_legend()
+        line_h = font.get_linesize() + 2
+        legend_h = 10 + line_h * (len(rows) + 1)
+        legend_w = max(bar.width, 16 + max([font.size(title)[0]] + [font.size(r[1])[0] + 22 for r in rows]))
+        legend = pygame.Rect(bar.right - legend_w, bar.top - legend_h - 4, legend_w, legend_h)
+        theme.draw_section(self.screen, legend)
+        self.screen.blit(font.render(title, True, theme.PANEL_HEADER), (legend.left + 8, legend.top + 5))
+        y = legend.top + 5 + line_h
+        for color, text in rows:
+            if color is not None:
+                swatch = pygame.Rect(legend.left + 8, y + 2, 14, line_h - 6)
+                pygame.draw.rect(self.screen, color, swatch)
+                pygame.draw.rect(self.screen, theme.COUNTER_INK, swatch, 1)
+            self.screen.blit(font.render(text, True, theme.PANEL_TEXT), (legend.left + 28, y))
+            y += line_h
+
+    def handle_map_mode_click(self, sx: int, sy: int) -> bool:
+        """Switch map mode if a mode button was clicked. Returns True if the click was used."""
+        for rect, key in self._map_mode_button_rects:
+            if rect.collidepoint(sx, sy):
+                self.set_map_mode(key)
+                return True
+        return False
+
+    def draw(self, debug_draw_connections: Optional[bool] = None):
+        if debug_draw_connections is None:
+            debug_draw_connections = self.show_debug_connections
+
+        # Greyed-out continent, playable provinces, borders and names (cached).
+        self._draw_map()
+
+        # Debug: lines between neighbouring provinces (F3).
+        if debug_draw_connections:
+            self.draw_nearby_connections()
+
+        # Draw rails above debug nearby lines so they remain visible.
+        self.draw_rails()
+
+        # Draw trains as separate markers.
+        self.draw_trains()
+
+        # Draw units on top of everything
+        self.draw_units()
+
+        # Map mode buttons and legend (hidden under the logistics window).
+        if self.logistics_window.open:
+            self._map_mode_button_rects = []
+        else:
+            self._draw_map_mode_bar()
+
+        # Logistics window (over the map, beside the side panel) and its button.
+        self.logistics_window.draw_open_button()
+        self.logistics_window.draw()
+
+        # Draw UI on top of all world elements
+        self._draw_ui_overlay()
+        self._draw_people_overlay()
+        self.unit_creation_window.draw()
+
+        if getattr(self.game, "_drag_select_active", False):
+            start = getattr(self.game, "_drag_select_start", None)
+            current = getattr(self.game, "_drag_select_current", None)
+            moved = getattr(self.game, "_drag_select_moved", False)
+            if start is not None and current is not None and moved:
+                left = min(start[0], current[0])
+                top = min(start[1], current[1])
+                width = abs(current[0] - start[0])
+                height = abs(current[1] - start[1])
+                rect = pygame.Rect(left, top, width, height)
+                if rect.width > 0 and rect.height > 0:
+                    fill = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
+                    fill.fill((120, 175, 255, 45))
+                    self.screen.blit(fill, rect.topleft)
+                    pygame.draw.rect(self.screen, (120, 175, 255), rect, 1)
+
+        # Update the display
+        pygame.display.flip()
