@@ -65,6 +65,7 @@ class Unit:
         self.visibility = 0
         self.unitCurrentSpoting = 0
         self.suply_consumption = 0
+        self.out_of_supply = False  # True when the last daily meal could not be paid in full
         #to be implemented on units battles
         self.ammo_consumption = 0
         #to be implement on after the first demo.
@@ -373,10 +374,25 @@ class Unit:
         self.logistics_value = (self.transport_V*100) + (self.transport_H*20) + (self.soldiers * Soldier_suply)
         #print(f"Unit {self.id} logistics value calculated: {self.logistics_value}, Soldiers: {self.soldiers}, Transport_V: {self.transport_V}, Transport_H: {self.transport_H}")
     
-    def calculate_logistic_consumption(self):
-        #calculates the logistics consumption of the unit, which is the amount of suply they consume per turn.
-        #print(f"calculating logistics consumption of unit {self.id}")
-        self.suply_consumption = self.soldiers 
+    def calculate_logistic_consumption(self, marching=False):
+        """Set how much supply the unit eats per day (whole numbers only).
+
+        1 supply per soldier per day, adjusted by what the unit is doing:
+        - marching (moving, including the rests during a march): x1.5
+        - quartered: x0.5
+        - everything else: x1 (reserve units are already cheaper because
+          demobilizing sends most soldiers home)
+        """
+        if marching:
+            self.suply_consumption = self.soldiers * 3 // 2
+        elif self.status == 2:  # quartered
+            self.suply_consumption = self.soldiers // 2
+        else:
+            self.suply_consumption = self.soldiers
+
+    def free_suply_capacity(self):
+        """How much more supply the unit can carry."""
+        return max(0, self.logistics_value - self.suply)
 
     def calculate_logistic_request(self):
         #will require to call ammo as well. and if it loses equipment. 
@@ -405,13 +421,15 @@ class Unit:
     #        return False
 
     def use_suply(self):
-        #uses the suply of the unit, reducing it by the amount of suply consumption.
+        """Eat one day of supply. Marks the unit out of supply if it can't pay in full."""
         if self.suply >= self.suply_consumption:
             self.suply = self.suply - self.suply_consumption
-            print(f"Unit {self.id} used supply: {self.suply_consumption}, Remaining Supply: {self.suply}")
+            self.out_of_supply = False
         else:
+            if not self.out_of_supply and self.suply_consumption > 0:
+                print(f"Unit {self.id} ({self.name}) is out of supply: needed {self.suply_consumption}, had {self.suply}")
             self.suply = 0
-            print(f"Unit {self.id} used supply: {self.suply_consumption}, Remaining Supply: {self.suply}")
+            self.out_of_supply = self.suply_consumption > 0
 
     def has_logistics_capacity(self):
         #returns true if the unit has logistics capacity, false otherwise.

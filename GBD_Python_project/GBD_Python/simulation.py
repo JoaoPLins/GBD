@@ -148,7 +148,6 @@ class Simulation(threading.Thread):
 					unit = self._find_unit_by_id(unit_id)
 					if unit is not None:
 						unit.status = 3
-						unit.use_suply()  
 						unit.counter = 0
 
 	def _get_capital_province_ids(self):
@@ -357,9 +356,7 @@ class Simulation(threading.Thread):
 			# Resting phase (status 4): count 6 ticks then resume moving
 			if unit.status == 4:
 				unit.counter += 1
-				# Consume supply while resting
-				if unit.suply >= unit.suply_consumption:
-					unit.use_suply()
+				# Rest costs no extra supply: the daily meal already uses the marching rate.
 				if unit.counter >= 6:
 					unit.counter = 0
 					unit.status = 3
@@ -422,10 +419,6 @@ class Simulation(threading.Thread):
 
 			unit.location = next_province_id
 			del movement[1]
-
-			# Consume supply when completing a movement step
-			if unit.suply >= unit.suply_consumption:
-				unit.use_suply()
 
 			if len(movement) == 1:
 				del self.moviment_list[movement_idx]
@@ -606,30 +599,25 @@ class Simulation(threading.Thread):
 						unit.add_soldiers(100)
 						province.add_soldiers(100)
 		
-		unit.calculate_logistic_consumption()
+		marching = unit.status == 3 or (unit.status == 4 and self._find_movement_index(unit.id) is not None)
+		unit.calculate_logistic_consumption(marching=marching)
 
 		if province.return_suply() > 0:
+			#for now it won't take into account other units in the same province... to change this to let the player set prioririties or home priority.
 			unit.calculate_logistic_request()
-			if unit.suply_request > province.suply:
-				#for now it won't take into account other units in the same province... to change this to let the player set prioririties or home priority.
-				unit.add_suply(province.suply)
-				province.transfer_suply(province.suply)
-				if unit.status == 4 or unit.status == 3 and province.return_suply() > unit.suply_request:
-					unit.add_suply(province.suply)
-					province.transfer_suply(province.suply)
-					
-			else:
-				unit.add_suply(unit.suply_request)
-				province.transfer_suply(unit.suply_request)
+			take = min(unit.suply_request, province.return_suply(), unit.free_suply_capacity())
+			if take > 0:
+				unit.add_suply(take)
+				province.transfer_suply(take)
 		
 		elif unit.has_logistics_capacity() and nearby_has_supply:
-			
+			# Part of the unit goes to a neighbouring province to fetch supply with its wagons/trucks.
 			max_delivery = unit.calculate_logistic_request_nextProvince()
 			unit.calculate_logistic_request()
 			source_province = self._get_richest_supply_province(nearby_provinces)
 
 			if source_province is not None and unit.suply_request > 0 and max_delivery > 0:
-				delivery_amount = min(max_delivery, source_province.return_suply(), unit.suply_request)
+				delivery_amount = min(max_delivery, source_province.return_suply(), unit.suply_request, unit.free_suply_capacity())
 				if delivery_amount > 0 and self.Suply_tick:
 					print(f"Unit {unit.name} is requesting {delivery_amount} supply from nearby province {source_province.province_id}.")
 					unit.add_suply(delivery_amount)
@@ -640,8 +628,8 @@ class Simulation(threading.Thread):
 			unit.use_suply()
 
 		if unit.status == 11:
-			if  unit.suply > unit.suply_consumption:
-				unit.use_suply()
+			# Mobilizing needs supply on hand, but only costs the normal daily meal.
+			if unit.suply > 0:
 				unit.mobilize(10*province.infrastructure)
 		#think this is it for now correct?
 

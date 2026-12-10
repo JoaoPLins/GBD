@@ -220,6 +220,25 @@ class Province:
         # Province totals are derived from building storage.
         self.ammo = sum(b.ammo_storage for b in self.buildings)
         self.suply += produced_suply
+        self.spoil_excess_suply()
+
+    # Share of the supply above storage capacity that spoils each day (whole numbers: 1 in 20 = 5%).
+    SUPLY_SPOIL_DIVISOR = 20
+
+    def spoil_excess_suply(self):
+        """Supply above what the province's buildings can store slowly spoils.
+
+        Provinces may hold more than their capacity, but the extra degrades,
+        which makes it worth keeping big stockpiles in well-built rear provinces.
+        Returns the amount lost.
+        """
+        self.calculate_max_suply()
+        excess = self.suply - self.maxsuply
+        if excess <= 0:
+            return 0
+        lost = max(1, excess // self.SUPLY_SPOIL_DIVISOR)
+        self.suply -= lost
+        return lost
             
 
     def define_population(self,population):

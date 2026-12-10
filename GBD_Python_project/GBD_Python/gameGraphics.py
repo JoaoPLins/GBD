@@ -1685,10 +1685,13 @@ class Graphics:
             blit_fitted_text(f"Status: {self._get_status_label(getattr(unit, 'status', 1))}", data_y + (line_h * 7))
             blit_fitted_text(f"Morale: {getattr(unit, 'morale', 100)}", data_y + (line_h * 8))
             blit_fitted_text(f"Org: {getattr(unit, 'organization', 100)}", data_y + (line_h * 9))
-            blit_fitted_text(f"Supply: {getattr(unit, 'suply', 0)}", data_y + (line_h * 10))
+            supply_text = f"Supply: {getattr(unit, 'suply', 0)}"
+            if getattr(unit, 'out_of_supply', False):
+                supply_text += "  OUT OF SUPPLY"
+            blit_fitted_text(supply_text, data_y + (line_h * 10))
             blit_fitted_text(f"Ammo: {getattr(unit, 'ammo', 0)}", data_y + (line_h * 11))
             blit_fitted_text(f"Fuel: {getattr(unit, 'fuel', 0)}", data_y + (line_h * 12))
-            blit_fitted_text(f"Sup Rate: {getattr(unit, 'suply_consumption', 0)}", data_y + (line_h * 13))
+            blit_fitted_text(f"Sup Rate: {getattr(unit, 'suply_consumption', 0)}/day", data_y + (line_h * 13))
             blit_fitted_text(f"Ammo Rate: {getattr(unit, 'ammo_consumption', 0)}", data_y + (line_h * 14))
             blit_fitted_text(f"Fuel Rate: {getattr(unit, 'suply_fuel_consumption', 0)}", data_y + (line_h * 15))
             blit_fitted_text(f"Vehicles: {getattr(unit, 'transport_V', 0)}", data_y + (line_h * 16))
