@@ -941,6 +941,15 @@ class Equipment:
         self.equipment_image[0]
         self.equipment_year[0]
 
+        #id (might be redundant)
+        #name = name
+        #type -> type of equipment.
+        #DD -> DIRECT DAMANGE
+        #DA -> Arty DAMAGE
+        #image -> image
+        #year-> start year is availiable (not implemented yet.)
+        
+
     def add_new_equipment(name,equipment_type,DD,DA,image,year):
         self.counter=+1
         self.equipment_id.append(self.counter)
@@ -955,5 +964,15 @@ class Equipment:
         #the types are: 
         # 1 -> rifles 2-> machine gun 3-> arty 4->pistol 5-> shotgus.
         return self.equipment_type[theid]  
-    
+
+    def return_power(self,theid,howammount,Atype):
+        a = self.equipment_DD[id]
+        b = self.equipment_DA[id]
+
+        #Atype is for the arty when firing from afar and not directly. 
+
+        if Atype == 1:
+            return a*howammount
+        else:
+            return b*howammount
 
