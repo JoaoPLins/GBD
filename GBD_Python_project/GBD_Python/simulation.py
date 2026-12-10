@@ -1174,6 +1174,10 @@ class logisticsManager:
 		self._train_assignment_counter = 0
 		self.manual_logistics_assignments = []
 		self._logistics_assignment_counter = 0
+		# Player priority lists: the earlier an id is, the sooner the planner serves it.
+		# Ids not in a list come after the listed ones, in the planner's own order.
+		self.unit_priority = []
+		self.province_priority = []
 
 	def _debug(self, message):
 		if self.debug_enabled:
@@ -1313,6 +1317,83 @@ class logisticsManager:
 				still_to_load = max(0, int(assignment.get("target_amount", 0)) + int(assignment.get("ration_amount", 0)) - int(assignment.get("loaded_amount", 0)))
 				stock[hub_id] = max(0, stock[hub_id] - still_to_load)
 		return stock
+
+	# --- Player priorities -------------------------------------------------
+
+	def _priority_list(self, kind):
+		if kind == "unit":
+			return self.unit_priority
+		if kind == "province":
+			return self.province_priority
+		raise ValueError(f"unknown priority kind {kind!r}")
+
+	@staticmethod
+	def _priority_key(kind, item_id):
+		return str(item_id) if kind == "unit" else int(item_id)
+
+	def priority_rank(self, kind, item_id):
+		"""Position in the player's list (0 = most urgent); unlisted ids rank after all listed ones."""
+		order = self._priority_list(kind)
+		key = self._priority_key(kind, item_id)
+		try:
+			return order.index(key)
+		except ValueError:
+			return len(order)
+
+	def priority_order(self, kind, item_ids):
+		"""Return item_ids sorted by the player's priority; unlisted ids keep their given order at the end."""
+		keyed = [self._priority_key(kind, item_id) for item_id in item_ids]
+		return sorted(keyed, key=lambda item: self.priority_rank(kind, item))
+
+	def move_priority(self, kind, item_id, delta, current_ids):
+		"""Move an item up (delta < 0) or down (delta > 0) in the list shown to the player.
+
+		current_ids is everything the player sees, so the stored list is rebuilt
+		in that order first: ids that no longer exist drop out and new ones join at the end.
+		"""
+		order = self.priority_order(kind, current_ids)
+		key = self._priority_key(kind, item_id)
+		if key not in order:
+			return False
+		index = order.index(key)
+		new_index = max(0, min(len(order) - 1, index + int(delta)))
+		order.pop(index)
+		order.insert(new_index, key)
+		self._priority_list(kind)[:] = order
+		return new_index != index
+
+	def cancel_assignment(self, assignment_id):
+		"""Cancel one open order. A player order hands its vehicle back to the AI."""
+		for assignments, id_key, get_vehicle in (
+			(self.manual_train_assignments, "train_id", self._get_train),
+			(self.manual_logistics_assignments, "logistics_unit_id", self._get_unit),
+		):
+			for assignment in assignments:
+				if assignment.get("assignment_id") != assignment_id or not self._assignment_is_open(assignment):
+					continue
+				assignment["status"] = "cancelled"
+				assignment["reason"] = "cancelled-by-player"
+				if assignment.get("created_by") == "player":
+					still_ordered = any(
+						other is not assignment
+						and other.get(id_key) == assignment.get(id_key)
+						and other.get("created_by") == "player"
+						and self._assignment_is_open(other)
+						for other in assignments
+					)
+					vehicle = get_vehicle(assignment.get(id_key))
+					if vehicle is not None and not still_ordered:
+						vehicle.manual_order = False
+					assignment["vehicle_released"] = True
+				self._debug(f"Assignment {assignment_id} cancelled by player")
+				return True
+		return False
+
+	def open_assignments(self):
+		"""All open train and logistics orders, trains first."""
+		return [a for a in self.manual_train_assignments if self._assignment_is_open(a)] + [
+			a for a in self.manual_logistics_assignments if self._assignment_is_open(a)
+		]
 
 	def _assignment_is_open(self, assignment):
 		return assignment.get("status") not in ("completed", "failed", "cancelled")
@@ -1701,12 +1782,19 @@ class logisticsManager:
 		train_created = 0
 		logistics_created = 0
 
-		# Units closest to running out are served first.
+		# Units first: the player's priority list, then whoever runs out soonest.
 		def days_left(req):
 			daily = max(1, int(req.get("daily_consumption", 0) or 0))
 			return int(req.get("projected_after_daily", 0) or 0) / daily
 
-		requests = sorted(self.pending_supply_requests, key=lambda req: (days_left(req), -int(req.get("requested_suply", 0))))
+		requests = sorted(
+			self.pending_supply_requests,
+			key=lambda req: (
+				self.priority_rank("unit", req.get("unit_id")),
+				days_left(req),
+				-int(req.get("requested_suply", 0)),
+			),
+		)
 
 		for request in requests:
 			unit_id = request.get("unit_id")
@@ -1735,7 +1823,11 @@ class logisticsManager:
 			):
 				logistics_created += 1
 
-		province_requests = sorted(self.pending_province_supply_requests, key=lambda req: -int(req.get("requested_suply", 0)))
+		# Then provinces below their target, in the player's priority order.
+		province_requests = sorted(
+			self.pending_province_supply_requests,
+			key=lambda req: (self.priority_rank("province", req.get("province_id")), -int(req.get("requested_suply", 0))),
+		)
 		for request in province_requests:
 			province_id = int(request.get("province_id"))
 			requested_suply = max(0, int(request.get("requested_suply", 0) or 0))
