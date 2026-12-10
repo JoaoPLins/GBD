@@ -2227,17 +2227,21 @@ class Graphics:
         return theme.map_land_color(self._get_province_color(province))
 
     def _draw_logistics_hub_markers(self) -> None:
-        """Supply mode: a ring on every logistics hub."""
-        # Big enough to circle a unit stack sitting on the province centre.
-        counter_w, _ = self._counter_size(self._get_unit_draw_size())
-        radius = max(8, int(counter_w * 0.8))
+        """Supply mode: a small depot diamond beside the centre of every logistics hub."""
+        counter_w, counter_h = self._counter_size(self._get_unit_draw_size())
+        half = max(4, int(counter_w * 0.18))
+        # Off to the lower-left of the province centre, so it sits beside a unit stack, not under it.
+        dx = -int(counter_w * 0.6)
+        dy = int(counter_h * 0.55)
         for province in self.game.map.get_all_provinces():
             province_obj = self.game.map.get_province_object_by_id(province.get("id"))
             if province_obj is None or not getattr(province_obj, "logistic_hub", False):
                 continue
             cx, cy = self.world_to_screen(*self._get_province_center(province))
-            pygame.draw.circle(self.screen, (30, 28, 24), (cx, cy), radius + 2)
-            pygame.draw.circle(self.screen, (236, 226, 196), (cx, cy), radius, 3)
+            x, y = cx + dx, cy + dy
+            diamond = [(x, y - half), (x + half, y), (x, y + half), (x - half, y)]
+            pygame.draw.polygon(self.screen, (196, 150, 64), diamond)  # muted ochre, unlike the cream rail stops
+            pygame.draw.polygon(self.screen, (40, 36, 30), diamond, 1)
 
     def _map_mode_legend(self) -> list:
         """(colour, label) rows for the current mode."""
@@ -2250,7 +2254,7 @@ class Graphics:
                 (theme.supply_color(1000, 1000), "At storage"),
                 (theme.supply_color(2000, 1000), "Over storage (spoiling)"),
                 (theme.NO_DATA, "Not yours / unknown"),
-                (None, "Ring = logistics hub"),
+                (None, "Diamond = logistics hub"),
             ]
         if self.map_mode == "population":
             return [(theme.ramp_color(0.0), "Few people"), (theme.ramp_color(1.0), "Most people")]
