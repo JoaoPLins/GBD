@@ -18,7 +18,7 @@
 			"health": 100,
 			"speed": 40,
 			"lvl": 1,
-			"location": 16,
+			"location": 27,
 			"nation": "BRA"
 		},
 		"4": {
@@ -32,14 +32,14 @@
 			"health": 85,
 			"speed": 36,
 			"lvl": 1,
-			"location": 39,
+			"location": 92,
 			"nation": "ARG"
 		},
 		"6": {
 			"health": 90,
 			"speed": 41,
 			"lvl": 1,
-			"location": 29,
+			"location": 85,
 			"nation": "ARG"
 		},
 		"7": {
