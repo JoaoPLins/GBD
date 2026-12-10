@@ -951,3 +951,9 @@ class Equipment:
         self.equipment_image.append(image)
         self.equipment_year.append(year)
 
+    def return_type(theid):
+        #the types are: 
+        # 1 -> rifles 2-> machine gun 3-> arty 4->pistol 5-> shotgus.
+        return self.equipment_type[theid]  
+    
+
