@@ -6,6 +6,7 @@ from shapely.geometry import Polygon as ShapelyPolygon
 from shapely.ops import unary_union
 
 import uiTheme as theme
+from logisticsWindow import LogisticsWindow
 
 
 class Graphics:
@@ -73,6 +74,8 @@ class Graphics:
         self.map_mode: str = "political"
         self._map_mode_button_rects: list = []  # (rect, mode key)
         
+        self.logistics_window = LogisticsWindow(self)
+
         # Load base map if available
         self._load_base_map()
         self._load_ui_assets()
@@ -2312,8 +2315,15 @@ class Graphics:
         # Draw units on top of everything
         self.draw_units()
 
-        # Map mode buttons and legend.
-        self._draw_map_mode_bar()
+        # Map mode buttons and legend (hidden under the logistics window).
+        if self.logistics_window.open:
+            self._map_mode_button_rects = []
+        else:
+            self._draw_map_mode_bar()
+
+        # Logistics window (over the map, beside the side panel) and its button.
+        self.logistics_window.draw_open_button()
+        self.logistics_window.draw()
 
         # Draw UI on top of all world elements
         self._draw_ui_overlay()
