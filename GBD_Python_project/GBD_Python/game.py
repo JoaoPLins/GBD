@@ -71,8 +71,8 @@ class Game:
         art_path = Path(__file__).resolve().parent.parent / "Art"
         self.graphics = Graphics(self, self.screen, str(art_path))
 
-        # Center on Montevideo at startup
-        self.graphics.center_on_province_id(1)
+        # Start zoomed out over the whole playable area.
+        self.graphics.fit_playable_area()
         self.unit_selected = 0
         self.unit_multi_selected = []
         self.train_selected = None
@@ -344,6 +344,8 @@ class Game:
                 if event.y != 0:
                     self.graphics.scroll_people_overlay(event.y * -3)
             elif event.type == pygame.MOUSEBUTTONDOWN:
+                if event.button == 1 and self.graphics.handle_map_mode_click(*event.pos):
+                    continue
                 if event.button == 1:  # Left click
                     mx, my = event.pos
                     self._drag_select_active = True
@@ -636,6 +638,10 @@ class Game:
                 elif event.key == pygame.K_4:
                     self.simulation.set_speed(5.0)
                     print("Simulation speed set to 5.0x")
+                elif event.key == pygame.K_TAB:
+                    self.graphics.cycle_map_mode()
+                elif event.key == pygame.K_F3:
+                    self.graphics.show_debug_connections = not self.graphics.show_debug_connections
                 elif event.key == pygame.K_SPACE:
                     paused = self.simulation.toggle_pause()
                     print(f"Simulation {'paused' if paused else 'resumed'}")
@@ -648,12 +654,16 @@ class Game:
 
         try:
             while self.running:
-                self.event_handler()
+                # Input and drawing read and change the same state the simulation
+                # thread updates, so do them while holding the simulation lock.
+                with self.simulation.state_lock:
+                    self.event_handler()
 
-                self.key_handler()
+                    self.key_handler()
 
-                self.graphics.draw()
+                    self.graphics.draw()
 
+                # Wait for the next frame outside the lock so the simulation can tick.
                 clock.tick(60)
         finally:
             self.simulation.stop()
