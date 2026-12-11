@@ -6,6 +6,18 @@ import random
 from people import PeopleManager
 from ai import create_nation_ais
 from equipment import load_equipment
+from nations import Nation
+from politics import PoliticsManager, War
+from units import UnitGroup, create_unit
+
+# A civil war rising: the smallest volunteer unit a rebel province raises.
+RISING_MIN_SOLDIERS = 100
+RISING_SUPPLY_DAYS = 3
+# Rebels live off the land: each day a province they hold feeds this much supply per inhabitant,
+# shared by every rebel unit in it. A big army in one province goes hungry; spread out, it eats.
+FORAGE_PER_PERSON = 0.05
+# A rebel province flips at the rising if the party controls it or has this much support.
+REBEL_SUPPORT_TO_FLIP = 60
 
 class Simulation(threading.Thread):
 	"""Background simulation loop running independently from render framerate."""
@@ -49,6 +61,11 @@ class Simulation(threading.Thread):
 		self.people_manager.create_player("PlayerName", "PlayerFamilyName", 1886, 12, self.player_nation, self.player_home, 1, 100, 100, 1, 0)
 		self._people_generated = False
 		self.generate_people()
+		self.wars = []
+		self.on_player_nation_changed = None   # set by Game: called with the new tag
+		self.politics = PoliticsManager(self).load()
+		self.politics.load_province_support(self.game_map)
+		self.politics.setup_people(self.people_manager, self.game_map)
 		self.set_player_job()
 		self.starter_jobs()
 		self.starting_oob()
@@ -110,6 +127,7 @@ class Simulation(threading.Thread):
 				run_daily_province_tick = True
 				if self.current_day > 30:
 					self.people_manager.update_month()
+					self.politics.monthly_tick()
 					self.current_day = 1
 					self.current_month += 1
 					if self.current_month > 12:
@@ -639,6 +657,8 @@ class Simulation(threading.Thread):
 		if self.Suply_tick:
 			if unit.eats_local_food():
 				self._feed_from_local_food(unit, province)
+			elif self.forages(unit, province):
+				self._forage(unit, province)
 			else:
 				unit.use_suply()
 
@@ -656,6 +676,24 @@ class Simulation(threading.Thread):
 		from_food = min(needed, max(0, int(getattr(province, "food", 0) or 0)))
 		province.food -= from_food
 		unit.use_suply(needed - from_food)
+
+	def forages(self, unit, province):
+		"""Rebel units live off the land in provinces their side holds."""
+		if province is None or province.controller != getattr(unit, "nation", None):
+			return False
+		nation = self.nation_manager.get_nation(unit.nation) if self.nation_manager is not None else None
+		return nation is not None and nation.type == "rebel"
+
+	def _forage(self, unit, province):
+		"""Daily meal from the countryside; whatever it can't give comes from the unit's own supply."""
+		day = (self.current_year, self.current_month, self.current_day)
+		if getattr(province, "_forage_day", None) != day:
+			province._forage_day = day
+			province.forage_left = int(int(getattr(province, "population", 0) or 0) * FORAGE_PER_PERSON)
+		needed = max(0, int(unit.suply_consumption))
+		from_land = min(needed, province.forage_left)
+		province.forage_left -= from_land
+		unit.use_suply(needed - from_land)
 
 	def producible_equipment(self, nation_tag):
 		"""Equipment a nation's factories can make: made by it or its parent nation, and invented by now."""
@@ -759,6 +797,194 @@ class Simulation(threading.Thread):
 				
 		
 		
+
+	# --- Wars ---------------------------------------------------------------
+
+	def at_war(self, tag_a, tag_b):
+		"""True when the two nations (or their parent nations) are on opposite sides of an active war."""
+		a, b = self._get_root_nation_tag(tag_a), self._get_root_nation_tag(tag_b)
+		if not a or not b or a == b:
+			return False
+		for war in self.wars:
+			if not war.active:
+				continue
+			sides = war.sides_of(a)
+			if sides is not None and b in sides[1]:
+				return True
+		return False
+
+	def _all_units(self):
+		units = []
+		for army in self.armies.values():
+			units.extend(army.units.values())
+		return units
+
+	def _army_group_for(self, nation_tag):
+		for group_id, group in self.armies.items():
+			if getattr(group, "nation", None) == nation_tag:
+				return group
+		numeric = [k for k in self.armies if isinstance(k, int)]
+		group_id = (max(numeric) + 1) if numeric else f"{nation_tag}_army"
+		self.armies[group_id] = UnitGroup(group_id, nation_tag)
+		return self.armies[group_id]
+
+	def transfer_unit(self, unit, nation_tag):
+		"""Hand a unit to another nation (a defection or a rising)."""
+		for group in self.armies.values():
+			if unit.id in group.units:
+				group.remove_unit(unit.id)
+		for other in self._all_units():
+			subordinates = getattr(other, "subordinate_units_ids", None)
+			if subordinates and unit.id in subordinates:
+				subordinates.remove(unit.id)
+		group = self._army_group_for(nation_tag)
+		unit.nation = nation_tag
+		unit.army = group.id
+		group.add_unit(unit)
+
+	def _unit_joins_rising(self, unit, party_id, rebel_leader, head_of_state):
+		commander = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+		if commander is None:
+			return False
+		if commander.Personality == 0:     # the player's own unit follows the player's party
+			return commander.party == party_id
+		if rebel_leader is None or head_of_state is None:
+			return commander.party == party_id
+		return self.politics.joins_rising(commander, rebel_leader, head_of_state)
+
+	def start_civil_war(self, nation_tag, party_id):
+		"""party_id rises against nation_tag's government. Returns the War, or None.
+
+		A rebel nation is made from the party. Commanders of the party who prefer the
+		rebel leader take their units over; provinces the party controls (or where it
+		has REBEL_SUPPORT_TO_FLIP support) go over unless a loyal unit holds them, and
+		their militia go with them. Each rebel province raises volunteers."""
+		politics = self.politics.nation_politics(nation_tag)
+		party = self.politics.party(party_id)
+		if politics is None or party is None or politics.civil_war is not None:
+			return None
+		if party_id not in politics.parties or party_id == politics.ruling_party:
+			return None
+
+		with self._state_lock:
+			people = self.people_manager
+			rebel_leader = people.get_person(party.leader_id)
+			head_of_state = people.get_person(politics.head_of_state)
+			rebel_tag = party.rebel_tag or f"{nation_tag}{party_id}R"
+			capital = rebel_leader.home if rebel_leader is not None else None
+			if self.nation_manager.get_nation(rebel_tag) is None:
+				self.nation_manager.nations[rebel_tag] = Nation(
+					tag=rebel_tag, name=party.rebel_name or f"{party.short} rebels", nation_type="rebel",
+					capital_id=str(capital) if capital else None, government="revolutionary junta",
+					parties=[party.name], color="(%d, %d, %d)" % tuple(party.color[:3]), rebel_of=nation_tag, party_id=party_id,
+				)
+
+			war = War(id=len(self.wars) + 1, name=f"{party.short} rising", side_a=[nation_tag], side_b=[rebel_tag],
+					  kind="civil", started=(self.current_year, self.current_month, self.current_day),
+					  nation=nation_tag, party_id=party_id)
+			self.wars.append(war)
+			politics.civil_war = war
+
+			# 1. Commanders choose a side.
+			government_units = [u for u in self._all_units() if getattr(u, "nation", None) == nation_tag]
+			defecting = [u for u in government_units if self._unit_joins_rising(u, party_id, rebel_leader, head_of_state)]
+			defecting_ids = {u.id for u in defecting}
+
+			# 2. Provinces the party holds go over unless a loyal unit stands in them.
+			loyal_locations = {u.location for u in government_units if u.id not in defecting_ids}
+			rebel_provinces = []
+			for province in self.game_map.provinceObjects:
+				if province.iswater or province.controller != nation_tag:
+					continue
+				claim = (getattr(province, "political_control", 0) == party_id
+						 or (getattr(province, "party_support", {}) or {}).get(party_id, 0) >= REBEL_SUPPORT_TO_FLIP)
+				if claim and province.province_id not in loyal_locations:
+					self.game_map.set_province_controller(province.province_id, rebel_tag)
+					province.logistic_hub = False
+					rebel_provinces.append(province)
+			rebel_ids = {p.province_id for p in rebel_provinces}
+
+			# Militia with no commander serve the province they come from.
+			for unit in government_units:
+				if unit.id in defecting_ids or getattr(unit, "type", None) != 6:
+					continue
+				if getattr(unit, "home", None) in rebel_ids and not getattr(unit, "leader_id", 0):
+					defecting.append(unit)
+					defecting_ids.add(unit.id)
+
+			for unit in defecting:
+				self.transfer_unit(unit, rebel_tag)
+
+			# 3. The rising: a headquarters for the leader and volunteers in every rebel province.
+			raised = self._raise_rebels(rebel_tag, party_id, rebel_leader, rebel_provinces, politics.rising_rate)
+
+			# 4. The player follows their own party.
+			player = people.get_person(1)
+			if self.player_nation == nation_tag and player is not None and player.party == party_id:
+				self.set_player_nation(rebel_tag)
+
+			self._register_new_nation(rebel_tag)
+			self.politics.add_log(nation_tag, f"Civil war! The {party.short} rise: {len(rebel_provinces)} provinces, "
+										  f"{len(defecting)} units go over and {raised} volunteers take up arms.")
+			return war
+
+	def _raise_rebels(self, rebel_tag, party_id, rebel_leader, rebel_provinces, rising_rate):
+		"""Create the rebel Main HQ and volunteer units. Returns how many soldiers were raised."""
+		taken = {getattr(u, "leader_id", 0) for u in self._all_units()}
+		group = self._army_group_for(rebel_tag)
+		hq_location = rebel_leader.home if rebel_leader is not None else None
+		if hq_location not in {p.province_id for p in rebel_provinces}:
+			hq_location = rebel_provinces[0].province_id if rebel_provinces else hq_location
+		hq_units = []
+		if hq_location is not None and self._find_main_hq_unit_for_nation(rebel_tag) is None:
+			hq = create_unit(self.armies, name="Main HQ", nation=rebel_tag, location=hq_location, home=hq_location,
+							 army=group.id, soldiers=100, type_of_unit=5,
+							 leader_id=rebel_leader.id if rebel_leader is not None else 0,
+							 reserve=0, logistics=150, suply=300, status=1)
+			if rebel_leader is not None:
+				rebel_leader.Unit = hq.id
+				rebel_leader.give_job(1)
+			hq_units.append(hq)
+
+		raised = 0
+		for province in rebel_provinces:
+			support = (getattr(province, "party_support", {}) or {}).get(party_id, 0)
+			soldiers = int(int(getattr(province, "population", 0) or 0) * support / 100 * rising_rate)
+			soldiers = max(RISING_MIN_SOLDIERS, soldiers // 50 * 50)
+			commander = next((p for p in self.people_manager.get_people_in_province(province.province_id)
+							  if p.party == party_id and p.type == 1 and p.id not in taken and p.age >= 18), None)
+			unit = create_unit(self.armies, name=f"{province.name} Volunteers", nation=rebel_tag,
+							   location=province.province_id, home=province.province_id, army=group.id,
+							   soldiers=soldiers, type_of_unit=2, leader_id=commander.id if commander else 0,
+							   reserve=0, logistics=50, suply=soldiers * RISING_SUPPLY_DAYS, status=1)
+			if commander is not None:
+				taken.add(commander.id)
+				commander.Unit = unit.id
+				commander.give_job(1)
+			raised += soldiers
+
+		hq = self._find_main_hq_unit_for_nation(rebel_tag)
+		if hq is not None:
+			hq.subordinate_units_ids = [u.id for u in group.units.values() if u.id != hq.id]
+		return raised
+
+	def _register_new_nation(self, tag):
+		"""Give a nation made during play its logistics manager and AI, and rebuild logistics."""
+		if self._get_logistics_manager(tag) is None:
+			self.logistic_get[tag] = len(self.logistic_man)
+			self.logistic_man.append(logisticsManager(tag, simulation=self))
+		self.initialize_logistics()
+		self.nation_ais = create_nation_ais(self)
+
+	def set_player_nation(self, tag):
+		"""Switch the nation the player plays (following their party in a civil war)."""
+		if tag == self.player_nation:
+			return
+		self.player_nation = tag
+		self.nation_ais = create_nation_ais(self)
+		self.politics.add_log(tag, "You follow your party.")
+		if callable(self.on_player_nation_changed):
+			self.on_player_nation_changed(tag)
 
 	def combat(self, province_id):
 		pass

@@ -145,6 +145,15 @@ class Map():
         # Return a copy to prevent callers from accidentally modifying internal state.
         return list(self.provinces)
 
+    def set_province_controller(self, province_id, nation_tag):
+        """Change who controls a province, in both the province object and the map data the drawing reads."""
+        province = self.get_province_object_by_id(province_id)
+        if province is not None:
+            province.controller = nation_tag
+        data = self.get_province_by_id(province_id)
+        if data is not None:
+            data["controler"] = nation_tag
+
     def get_province_by_id(self, province_id):
         """Return the province dict with the given id, or None if not found."""
         return self._province_index.get(province_id)

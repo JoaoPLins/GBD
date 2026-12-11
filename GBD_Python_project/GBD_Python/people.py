@@ -72,6 +72,17 @@ class PeopleManager:
         # this will load important people from a file, for now it's just a placeholder, but we can add more complex logic later.
         pass
     
+    def create_person(self, name, familyName, birthday, month, nation, home, party, loyalty, influence, type, Personality):
+        """Add one named person (a party leader, for example) and return them."""
+        person = People(self.counter, name, familyName, birthday, month, True, nation, home, party,
+                        loyalty, influence, type, Personality)
+        self.people_list.append(person)
+        getattr(self, f"people_{month}").append(person)
+        self.counter += 1
+        self.people_alive += 1
+        person.calculate_age_start(self.current_year)
+        return person
+
     def create_player(self, name, familyName, birthday, month, nation, home, party, loyalty, influence, type, Personality):
         person_id = self.counter
         alive = True
@@ -247,6 +258,8 @@ class People:
         self.job = 0 # 0 for none,
         self.Unit = 0 #unit_id 
         self.friends = []
+        # Opinion modifiers about other people: {person_id: [[reason, value, months_left]]}.
+        self.opinion_modifiers = {}
 
         self.calculate_skills()
     

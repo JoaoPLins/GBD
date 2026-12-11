@@ -76,6 +76,7 @@ class Game:
         # Rendering helper
         art_path = Path(__file__).resolve().parent.parent / "Art"
         self.graphics = Graphics(self, self.screen, str(art_path))
+        self.simulation.on_player_nation_changed = self._on_player_nation_changed
 
         # Start zoomed out over the whole playable area.
         self.graphics.fit_playable_area()
@@ -87,6 +88,11 @@ class Game:
         self._drag_select_moved = False
         self._drag_select_start = (0, 0)
         self._drag_select_current = (0, 0)
+
+    def _on_player_nation_changed(self, tag):
+        """The player changed sides (they follow their party in a civil war)."""
+        self.nation = tag
+        self.graphics.player_nation_tag = tag
 
     @staticmethod
     def _make_screen_rect(start: tuple[int, int], end: tuple[int, int]) -> pygame.Rect:
@@ -353,6 +359,8 @@ class Game:
                         continue
                     if self.graphics.industry_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.politics_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     self.graphics.scroll_people_overlay(event.y * -3)
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 creation_window = self.graphics.unit_creation_window
@@ -369,6 +377,11 @@ class Game:
                 if event.button == 1 and industry_window.handle_click(*event.pos):
                     continue
                 if industry_window.rect is not None and industry_window.rect.collidepoint(event.pos):
+                    continue
+                politics_window = self.graphics.politics_window
+                if event.button == 1 and politics_window.handle_click(*event.pos):
+                    continue
+                if politics_window.rect is not None and politics_window.rect.collidepoint(event.pos):
                     continue
                 if event.button == 1 and self.graphics.handle_map_mode_click(*event.pos):
                     continue
@@ -549,6 +562,10 @@ class Game:
                 if industry_rect is not None and industry_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
+                politics_rect = self.graphics.politics_window.rect
+                if politics_rect is not None and politics_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
                 if event.button == 1 and self._drag_select_active:
                     self._drag_select_current = event.pos
                     if self._drag_select_moved:
@@ -683,6 +700,10 @@ class Game:
                     self.graphics.industry_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.industry_window.open:
                     self.graphics.industry_window.close()
+                elif event.key == pygame.K_p:
+                    self.graphics.politics_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.politics_window.open:
+                    self.graphics.politics_window.close()
                 elif event.key == pygame.K_TAB:
                     self.graphics.cycle_map_mode()
                 elif event.key == pygame.K_F3:

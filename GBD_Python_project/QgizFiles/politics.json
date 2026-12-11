@@ -1,0 +1,37 @@
+{
+  "_comment": "Politics data. Parties sit on the two ends of a nation's balance of power bar: 'left' is -100, 'right' is +100. Ranges are checked in order; the first one that holds the balance is active. Numbers are per month.",
+  "parties": [
+    {"id": 1, "nation": "URU", "name": "Partido Colorado", "short": "Colorados", "color": [176, 52, 46], "side": "left",
+     "base_support": 50, "rebel_tag": "COL", "rebel_name": "Colorado Revolution"},
+    {"id": 2, "nation": "URU", "name": "Partido Nacional", "short": "Blancos", "color": [236, 236, 228], "side": "right",
+     "base_support": 50, "rebel_tag": "BLA", "rebel_name": "Blanco Revolution"}
+  ],
+  "nations": [
+    {
+      "tag": "URU",
+      "ruling_party": 1,
+      "balance": -10,
+      "tension": 65,
+      "revolt_tension": 75,
+      "rising_rate": 0.04,
+      "leaders": [
+        {"party": 1, "name": "José", "family": "Batlle y Ordóñez", "born": 1856, "month": 5, "home": 1,
+         "type": 3, "personality": 3, "loyalty": 100, "influence": 100, "role": "head_of_state"},
+        {"party": 2, "name": "Aparicio", "family": "Saravia", "born": 1856, "month": 8, "home": 18,
+         "type": 4, "personality": 1, "loyalty": 15, "influence": 95, "role": "party_leader"}
+      ],
+      "ranges": [
+        {"name": "Colorado hegemony", "min": -100, "max": -60, "tension": 6,
+         "text": "The Blancos are shut out of power and look to the countryside for answers."},
+        {"name": "Colorado ascendancy", "min": -60, "max": -20, "tension": 2,
+         "text": "Montevideo pushes to centralise; Blanco departments resist."},
+        {"name": "Co-participation", "min": -20, "max": 20, "tension": -3,
+         "text": "Both parties share the country. Peace holds while the bargain does."},
+        {"name": "Blanco ascendancy", "min": 20, "max": 60, "tension": 2,
+         "text": "The Blancos demand more departments and a say in the government."},
+        {"name": "Blanco hegemony", "min": 60, "max": 100, "tension": 6,
+         "text": "The government can no longer govern without the Blancos' consent."}
+      ]
+    }
+  ]
+}

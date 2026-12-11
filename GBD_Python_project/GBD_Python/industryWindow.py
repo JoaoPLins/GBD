@@ -56,11 +56,6 @@ class IndustryWindow(LogisticsWindow):
         else:
             province.set_equipment_production(equipment_id, current + delta)
 
-    def toggle(self) -> None:
-        self.open = not self.open
-        if self.open:
-            self.graphics.logistics_window.close()
-
     # --- Sections -----------------------------------------------------------
 
     def _equipment_text(self, stock):

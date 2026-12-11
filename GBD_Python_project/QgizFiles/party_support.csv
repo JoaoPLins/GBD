@@ -1,0 +1,24 @@
+province_id,name,party_id,support,control
+1,Montevideu,1,70,1
+2,Colenia,1,55,1
+3,Mercedes,1,50,1
+4,Paysandu,1,55,1
+5,Salto,1,55,1
+6,Bella Union,1,50,1
+7,Artigas,1,45,1
+8,Cuchilla del Mataojo,1,40,1
+9,Rivera,1,30,2
+10,Tacuarembo,1,40,1
+11,Cerro Grande,1,40,1
+12,Duranzo,1,45,1
+13,Trinidad,1,35,2
+14,Canelones,1,60,1
+15,Punta Del Este,1,40,2
+16,Minas,1,35,2
+17,Rocha,1,45,1
+18,Meio,1,25,2
+19,Treinta y tres,1,30,2
+20,Punta Del Diablo,1,45,1
+21,Castillos,1,45,1
+22,Cerro Catedral,1,40,1
+23,Cerro San Fracisco,1,40,1

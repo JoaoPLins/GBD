@@ -52,10 +52,13 @@ class LogisticsWindow:
         return sim._get_logistics_manager(tag)
 
     def toggle(self) -> None:
+        """Open or close; only one of the big windows is open at a time."""
         self.open = not self.open
-        other = getattr(self.graphics, "industry_window", None)
-        if self.open and other is not None and other is not self:
-            other.close()
+        if self.open:
+            for name in ("logistics_window", "industry_window", "politics_window"):
+                other = getattr(self.graphics, name, None)
+                if other is not None and other is not self:
+                    other.close()
 
     def close(self) -> None:
         self.open = False
