@@ -84,7 +84,16 @@ Built in `diplomacy.py`, shown in the Diplomacy window (D). Data in `QgizFiles/n
 - In a war, a major's pressure is its influence plus the crisis (the war, its side losing, the other major going in). At its threshold it joins on its factions' side.
 - Sue for peace, then negotiate: release prisoners, surrender (either side), amnesty, power sharing. The enemy accepts a deal worth no more to you than your war score plus their weariness and low morale, minus the rebels' resolve.
 - The government handles diplomacy. The player (army) takes it over only while their faction is the biggest in their party.
-- Weekly, the AI behind each side sues when its morale is below 35 or it has under 0.35 men per enemy, offering the best terms the enemy would take (surrender only when desperate). An offer to the player who holds diplomacy comes as an event.
+- Weekly, the AI behind each side sues when its morale is below 35 or it has under 0.35 men per enemy, offering the best terms the enemy would take (surrender only when desperate). An offer to the player who holds diplomacy comes as an event: accept, fight on, or counter-offer (talks open with their terms; they take anything worth no more to you than their own offer).
+- A small nation at war asks the major backing its side for rifles and ammo (monthly; the player only while holding diplomacy). They land in a province on the shared border, or will come by ship once shipping exists.
+- Every attempt is kept in `diplomacy.history`; the debug console's DIPLOLOG shows it.
+
+### Prisoners
+
+Built in `prisoners.py`, shown in the War window's Prisoners tab.
+
+- Officers taken in battle or arrested are held by the captor. A guard may ask the player to arrest a suspect (low loyalty, against the player, or an opposition officer): an event.
+- Court-martial: release, pardon and enlist, demote and enlist, discharge, execute. Each costs 1 AP and moves the opinion of the prisoner and their faction.
 
 ### Morale
 

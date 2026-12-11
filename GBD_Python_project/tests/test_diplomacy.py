@@ -198,3 +198,101 @@ def test_a_white_peace_hands_back_occupied_provinces(sim):
     quiet(sim.diplomacy.make_peace, war, "URU", [])
     assert all(p.controller == p.owner for p in sim.game_map.provinceObjects
                if not p.iswater and p.owner == "URU")
+
+
+# --- Counter-offers, arms, history ----------------------------------------------------------
+
+def peace_offer(sim, war, monkeypatch):
+    d = sim.diplomacy
+    d.player_override = True
+    monkeypatch.setattr(d, "position", lambda w, tag: (5, 1.0) if tag == "BLA" else (90, 1.0))
+    assert quiet(d.ai_consider, war, "BLA") == "offered"
+    return sim.events.current()
+
+
+def test_a_counter_offer_opens_talks_with_their_terms(sim, monkeypatch):
+    war = rising(sim)
+    d = sim.diplomacy
+    fired = peace_offer(sim, war, monkeypatch)
+    offered = fired.event.options[0].effects["peace"]["terms"]
+    labels = [o.label for o in fired.event.options]
+    assert "Counter-offer" in labels
+    quiet(sim.events.choose, labels.index("Counter-offer"))
+    assert war.active and d.talks.get(war.id) == "URU"
+    mine = d.counters[war.id]["terms"]
+    assert mine == [diplomacy.FLIP.get(t, t) for t in offered]
+    # they take their own offer back, seen from our side
+    assert d.deal(war, "URU", mine)[0]
+    ok, _ = quiet(d.propose, war, "URU", mine)
+    assert ok and not war.active
+    assert any(h["kind"] == "counter" for h in d.history)
+
+
+def test_a_greedy_counter_offer_is_rejected(sim, monkeypatch):
+    war = rising(sim)
+    d = sim.diplomacy
+    fired = peace_offer(sim, war, monkeypatch)
+    quiet(sim.events.choose, [o.label for o in fired.event.options].index("Counter-offer"))
+    monkeypatch.setattr(d, "war_score", lambda w, side: (-50, []) if "URU" in side else (50, []))
+    monkeypatch.setattr(d, "side_morale", lambda tags: 100)
+    d.counters[war.id]["value"] = 0
+    ok, _ = quiet(d.propose, war, "URU", ["enemy_surrenders"])
+    assert not ok and war.active and war.id not in d.counters
+
+
+def test_refusing_an_offer_is_recorded(sim, monkeypatch):
+    war = rising(sim)
+    fired = peace_offer(sim, war, monkeypatch)
+    quiet(sim.events.choose, [o.label for o in fired.event.options].index("Fight on"))
+    assert war.active and "fights on" in sim.diplomacy.history[-1]["text"]
+
+
+def test_arms_land_on_the_border_with_the_backer(sim):
+    war = rising(sim)
+    d = sim.diplomacy
+    d.player_override = True
+    entry = d.aid_backer(war, "URU")
+    assert entry["major"] == "BRA"
+    landing, store = d.aid_landing("URU", "BRA")
+    assert landing is not None
+    ammo_before = landing.ammo_depot
+    rifles_before = sum(store.equipment.values()) if store is not None else 0
+    ok, text = quiet(d.request_aid, war, "URU")
+    assert ok and "Brazil" in text
+    assert landing.ammo_depot > ammo_before
+    if store is not None:
+        assert sum(store.equipment.values()) > rifles_before
+    assert not d.can_request_aid(war, "URU")[0]          # once a month
+    assert d.history[-1]["kind"] == "aid"
+
+
+def test_arms_without_a_border_wait_for_ships(sim, monkeypatch):
+    war = rising(sim)
+    d = sim.diplomacy
+    monkeypatch.setattr(d, "aid_landing", lambda tag, major: (None, None))
+    ok, text = quiet(d.request_aid, war, "BLA")
+    assert ok and "ship" in text and d.shipments
+
+
+def test_a_backer_with_little_pressure_sends_nothing(sim, monkeypatch):
+    war = rising(sim)
+    d = sim.diplomacy
+    monkeypatch.setattr(d, "pressure", lambda entry: (10, []))
+    ok, text = quiet(d.request_aid, war, "BLA")
+    assert not ok and "won't" in text
+
+
+def test_majors_do_not_ask_for_arms(sim):
+    war = rising(sim)
+    assert sim.diplomacy.can_request_aid(war, "BRA")[0] is False
+
+
+def test_the_government_asks_for_arms_when_it_holds_diplomacy(sim):
+    war = rising(sim)
+    d = sim.diplomacy
+    d.player_override = False
+    assert not d.can_request_aid(war, "URU")[0]                  # not the player
+    assert d.can_request_aid(war, "URU", by_player=False)[0]     # the government may
+    sim.current_day = 7
+    quiet(d.weekly_tick)
+    assert any(h["kind"] == "aid" and h["from"] == "URU" for h in d.history)

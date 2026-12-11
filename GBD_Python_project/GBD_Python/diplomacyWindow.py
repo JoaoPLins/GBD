@@ -7,7 +7,8 @@ which major backs which faction, and for each major a bar of its pressure to int
 Right, bottom: your wars, with each side's morale and strength and who holds diplomacy
 (the government, unless your faction leads your party). Sue for peace; if they agree to
 talk, pick the terms and see what the deal is worth against what they'd give before you
-propose it.
+propose it. A counter-offer to an AI's peace offer opens the talks with their terms ticked.
+"Ask ... for arms" requests rifles and ammo from the major backing your side.
 """
 import pygame
 
@@ -37,6 +38,8 @@ class DiplomacyWindow(LogisticsWindow):
         self.war_id = None
         self.terms = []              # terms ticked in the talks
         self.message = ""
+        self._counter_loaded = None  # the counter-offer whose terms are already ticked
+        self.aid_message = ""
 
     def simulation(self):
         return getattr(self.game, "simulation", None)
@@ -96,9 +99,21 @@ class DiplomacyWindow(LogisticsWindow):
         self.terms = []
 
     def leave_talks(self, war):
-        self.manager().talks.pop(war.id, None)
+        self.manager().leave_talks(war)
         self.message = "You leave the talks."
         self.terms = []
+
+    def ask_aid(self, war):
+        sim = self.simulation()
+        with sim.state_lock:
+            _, self.aid_message = self.manager().request_aid(war, self.player_root())
+
+    def open_for_war(self, war_id):
+        """Open on a war (the counter-offer path from the event popup)."""
+        if not self.open:
+            self.toggle()
+        self.war_id = war_id
+        self.message = ""
 
     # --- Drawing -------------------------------------------------------------
 
@@ -312,7 +327,29 @@ class DiplomacyWindow(LogisticsWindow):
                          accent=TAB_ON, enabled=ok)
             if why:
                 self._text(why, (area.left + 172, y + 4), theme.PANEL_TEXT_DIM)
+            y += line_h + 14
+            aid_ok, aid_why, entry = manager.can_request_aid(war, root)
+            if entry is not None:
+                major = getattr(manager._nation(entry["major"]), "name", entry["major"])
+                label = f"Ask {major} for arms"
+                self._button(pygame.Rect(area.left, y, font.size(label)[0] + 28, line_h + 8), label,
+                             lambda: self.ask_aid(war), accent=TAB_ON, enabled=aid_ok)
+                note = self.aid_message or aid_why
+                self._text(note, (area.left + font.size(label)[0] + 40, y + 4), theme.PANEL_TEXT_DIM,
+                           width=area.width - font.size(label)[0] - 40)
+            elif aid_why and aid_why != "A major power arms itself.":
+                self._text(aid_why, (area.left, y + 4), theme.PANEL_TEXT_DIM)
             return
+
+        counter = manager.counters.get(war.id)
+        if counter is not None and self._counter_loaded != (war.id, id(counter)):
+            self._counter_loaded = (war.id, id(counter))
+            self.terms = list(counter["terms"])
+        if counter is not None:
+            sender = getattr(manager._nation(counter["from"]), "name", counter["from"])
+            self._text(f"Counter-offer to {sender}: they offered {manager.terms_label(counter['terms'])} "
+                       f"(worth {counter['value']:+d} to us).", (area.left, y), theme.PANEL_HEADER, width=area.width)
+            y += line_h + 4
 
         self._text("Terms", (area.left, y), theme.PANEL_HEADER)
         y += line_h + 4

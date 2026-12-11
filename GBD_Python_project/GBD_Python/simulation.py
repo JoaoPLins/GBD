@@ -14,6 +14,7 @@ from events import EventManager
 from combat import CombatManager
 from diplomacy import DiplomacyManager
 from morale import MoraleManager
+from prisoners import PrisonManager
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -133,6 +134,7 @@ class Simulation(threading.Thread):
 		self.combat = CombatManager(self)
 		self.combat.issue_basic_load(self._all_units())
 		self.morale = MoraleManager(self)
+		self.prisons = PrisonManager(self)
 		self.diplomacy = DiplomacyManager(self).load()
 		self.nation_ais = create_nation_ais(self)
 
@@ -200,6 +202,7 @@ class Simulation(threading.Thread):
 					self._monthly_officers()
 					self._monthly_hq_commanders()
 					self.events.monthly_tick()
+					self.prisons.monthly_tick()
 					self.current_day = 1
 					self.current_month += 1
 					if self.current_month > 12:

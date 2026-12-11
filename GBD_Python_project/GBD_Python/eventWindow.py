@@ -22,8 +22,17 @@ class EventWindow(LogisticsWindow):
 
     def choose(self, index) -> None:
         manager = self.manager()
-        if manager is not None:
-            manager.choose(index)
+        if manager is None:
+            return
+        fired = manager.current()
+        manager.choose(index)
+        if fired is None:
+            return
+        option = fired.event.options[max(0, min(index, len(fired.event.options) - 1))]
+        counter = option.effects.get("counter")
+        window = getattr(self.graphics, "diplomacy_window", None)
+        if counter and window is not None:
+            window.open_for_war(counter.get("war"))   # pick the terms of the counter-offer
 
     def handle_click(self, sx, sy) -> bool:
         """While an event waits, every click belongs to it."""

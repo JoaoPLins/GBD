@@ -19,6 +19,10 @@ Type DEBUG on first; the other commands only work in debug mode.
                    must lead your party)
     MORALE [nation] [value]   a nation's morale; with a value, set all its units to it
     AIPEACE        every AI at war weighs peace now (it does so weekly)
+    DIPLOLOG [n] [nation]   the last n diplomacy attempts (default 20): talks, offers,
+                   counter-offers, deals, interventions, arms requests
+    AID [nation]   that side (default: yours) asks its backer for arms now
+    ARREST [id]    a guard asks you to arrest that person (default: the likeliest suspect)
     CLEAR          clear the console
 """
 from pathlib import Path
@@ -69,6 +73,9 @@ class DebugConsole:
             "DIP": self.cmd_dip,
             "MORALE": self.cmd_morale,
             "AIPEACE": self.cmd_aipeace,
+            "DIPLOLOG": self.cmd_diplolog,
+            "AID": self.cmd_aid,
+            "ARREST": self.cmd_arrest,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -368,6 +375,44 @@ class DebugConsole:
                 self.write(f"{side[0]} in the {war.name}: morale {morale:.0f}, {ratio:.2f} men per enemy -> "
                            f"{result or ('player decides' if not sim.diplomacy.ai_runs(war, side[0]) else 'fights on')}.",
                            INFO)
+
+    def cmd_diplolog(self, args):
+        count, tag = 20, None
+        for arg in args:
+            if arg.isdigit():
+                count = int(arg)
+            else:
+                tag = arg.upper()
+        history = self.sim.diplomacy.history
+        if tag:
+            history = [h for h in history if tag in (h["from"], h["to"])]
+        if not history:
+            self.write("No diplomacy yet.", DIM)
+            return
+        for h in history[-count:]:
+            self.write(f"{h['date']} [{h['kind']}] {h['text']}", LOG_COLOR)
+
+    def cmd_aid(self, args):
+        sim = self.sim
+        tag = args[0].upper() if args else sim._get_root_nation_tag(sim.player_nation)
+        war = next((w for w in sim.wars if w.active and w.sides_of(tag) is not None), None)
+        if war is None:
+            self.write(f"{tag} is not at war.", BAD)
+            return
+        diplomacy = sim.diplomacy
+        diplomacy.aid_cooldown.pop(tag, None)
+        ok, text = diplomacy.request_aid(war, tag, by_player=False)
+        self.write(text, GOOD if ok else BAD)
+
+    def cmd_arrest(self, args):
+        sim = self.sim
+        person = sim.people_manager.get_person(int(args[0])) if args and args[0].isdigit() else None
+        if args and person is None:
+            self.write(f"No person {args[0]}.", BAD)
+            return
+        fired = sim.prisons.request_arrest(sim.player_nation, person)
+        self.write("A guard asks for your order (see the event)." if fired else "Nobody is suspect.",
+                   GOOD if fired else BAD)
 
     # --- Drawing -------------------------------------------------------------------------
 

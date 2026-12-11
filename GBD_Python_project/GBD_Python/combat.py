@@ -1025,6 +1025,7 @@ class CombatManager:
             person.Unit = PRISONER
             person.give_job(0)
             person.prisoner_of = captor
+            person.captured_from = unit.nation
             if captor is not None:
                 self.captured_people[captor].append(person.id)
             taken.append(sim._person_name(person))

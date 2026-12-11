@@ -16,7 +16,14 @@
   once their faction is the biggest in their party; until then the window only shows it.
 * Every week the AI behind each side weighs its position: when its morale is low or it is
   badly outnumbered it sues, offering the best terms the enemy would take (a surrender only
-  when desperate). If the enemy is the player and holds diplomacy, the offer comes as an event.
+  when desperate). If the enemy is the player and holds diplomacy, the offer comes as an event:
+  accept, fight on, or counter-offer (talks open with their terms as a start, and they take
+  anything worth no more to you than their own offer was).
+* A small nation at war can ask the major backing its side for arms. If the major's pressure
+  is high enough it sends rifles and ammo, landed in a province on their shared border (or,
+  with no border, by ship once shipping exists).
+* Every attempt (talks, offers, deals, interventions, arms requests) goes into history;
+  the debug console's DIPLOLOG shows it.
 """
 import json
 from pathlib import Path
@@ -55,6 +62,18 @@ SCORE_MORALE = 15             # war score points for a 100-point morale lead
 MORALE_EVEN = 70              # an enemy below this morale gives more ground, above it less
 MORALE_GIVE = 0.4             # deal points per morale point below MORALE_EVEN
 
+# Arms from a backer.
+AID_PRESSURE = 40             # the backer sends arms once its pressure reaches this
+AID_COOLDOWN_DAYS = 30
+AID_RIFLES_BASE = 100
+AID_RIFLES_PER_INFLUENCE = 4
+AID_AMMO_PER_RIFLE = 30       # three basic loads for each rifle
+AID_INFLUENCE_GAIN = 3        # arms buy the backer a little more say
+AID_STORAGE_SEARCH = 4        # provinces inland a landing may look for a store for the rifles
+RIFLE_TYPE = 1
+
+FLIP = {"we_surrender": "enemy_surrenders", "enemy_surrenders": "we_surrender"}
+
 # The AI weighing peace, weekly.
 AI_SUE_MORALE = 35            # sue below this morale...
 AI_SUE_STRENGTH = 0.35        # ...or with fewer than this many men for each of the enemy's
@@ -84,6 +103,10 @@ class DiplomacyManager:
         self.cooldown = {}           # war id -> day talks open again
         self.treaties = []           # (date, war name, terms, text)
         self.player_override = None  # debug DIP on/off: force who holds diplomacy
+        self.history = []            # dicts: date, kind, from, to, war, text (DIPLOLOG)
+        self.counters = {}           # war id -> {"from", "terms", "value"}: the AI offer a counter answers
+        self.aid_cooldown = {}       # root tag -> day it may ask for arms again
+        self.shipments = []          # arms waiting for ships: (date, major, to, rifles, ammo)
 
     def load(self, json_path=DEFAULT_POLITICS_JSON):
         path = Path(json_path)
@@ -139,6 +162,11 @@ class DiplomacyManager:
     def _date(self):
         sim = self.sim
         return f"{sim.current_day} {sim.current_month}/{sim.current_year}"
+
+    def record(self, kind, frm, to, text, war=None):
+        self.history.append({"date": self._date(), "kind": kind, "from": frm, "to": to,
+                             "war": getattr(war, "name", ""), "text": text})
+        self.sim.debug_note("act", frm, f"[diplomacy] {text}")
 
     def _log(self, tag, text):
         politics = getattr(self.sim, "politics", None)
@@ -214,6 +242,7 @@ class DiplomacyManager:
         text = f"{major_name} intervenes in the {war.name} on the side of {side[0]}!"
         for tag in {entry["nation"], major, war.side_a[0], war.side_b[0]}:
             self._log(tag, text)
+        self.record("intervention", major, side[0], text, war)
         return True
 
     # --- War score -----------------------------------------------------------------------
@@ -341,10 +370,12 @@ class DiplomacyManager:
             self.cooldown[war.id] = self._today() + TALKS_COOLDOWN_DAYS
             text = f"{theirs[0]} refuses to talk: they think they are winning (war score {score})."
             self._log(tag, text)
+            self.record("sue", self._root(tag), theirs[0], f"{self._root(tag)} sues for peace; {text}", war)
             return False, text
         self.talks[war.id] = self._root(tag)
         text = f"{theirs[0]} agrees to talk peace."
         self._log(tag, text)
+        self.record("sue", self._root(tag), theirs[0], f"{self._root(tag)} sues for peace; {text}", war)
         return True, text
 
     def available_terms(self, war):
@@ -402,6 +433,9 @@ class DiplomacyManager:
         limit = score + self.weariness(war) - self.enemy_resolve(war, tag)
         if getattr(self.sim, "morale", None) is not None:
             limit += round((MORALE_EVEN - self.side_morale(theirs)) * MORALE_GIVE)
+        counter = self.counters.get(war.id)
+        if counter is not None and self.talks.get(war.id) == self._root(tag):
+            limit = max(limit, counter["value"])     # they'll take what they themselves offered
         return value <= limit, value, limit
 
     def propose(self, war, tag, terms):
@@ -410,14 +444,55 @@ class DiplomacyManager:
             return False, "Sue for peace first."
         accepted, value, limit = self.deal(war, tag, terms)
         _, theirs = self._sides(war, tag)
+        kind = "counter" if war.id in self.counters else "propose"
+        labels = self.terms_label(terms)
+        self.counters.pop(war.id, None)
         if not accepted:
             self.talks.pop(war.id, None)
             self.cooldown[war.id] = self._today() + TALKS_COOLDOWN_DAYS
             text = f"{theirs[0]} rejects the terms (worth {value} to us, they'd give {limit})."
             self._log(tag, text)
+            self.record(kind, self._root(tag), theirs[0], f"{self._root(tag)} offers {labels}; {text}", war)
             return False, text
+        self.record(kind, self._root(tag), theirs[0], f"{self._root(tag)} offers {labels}; {theirs[0]} accepts.", war)
         text = self.make_peace(war, tag, terms)
         return True, text
+
+    def leave_talks(self, war):
+        if war.id in self.talks:
+            self.record("leave", self.talks[war.id], "", f"{self.talks[war.id]} leaves the talks.", war)
+        self.talks.pop(war.id, None)
+        self.counters.pop(war.id, None)
+
+    @staticmethod
+    def terms_label(terms):
+        return ", ".join(TERMS[t]["label"].lower() for t in terms if t in TERMS) or "white peace"
+
+    # --- Answering an AI's offer -------------------------------------------------------------
+
+    def accept_offer(self, war, tag, terms):
+        _, theirs = self._sides(war, tag)
+        self.record("offer", tag, theirs[0], f"{theirs[0]} accepts {tag}'s offer ({self.terms_label(terms)}).", war)
+        return self.make_peace(war, tag, terms)
+
+    def refuse_offer(self, war, tag, terms):
+        _, theirs = self._sides(war, tag)
+        text = f"{theirs[0]} refuses {tag}'s offer ({self.terms_label(terms)}) and fights on."
+        self._log(theirs[0], text)
+        self.record("offer", tag, theirs[0], text, war)
+
+    def open_counter(self, war, tag, terms):
+        """The player answers an AI's offer with their own terms: talks open, starting from
+        the AI's terms seen from the player's side."""
+        _, theirs = self._sides(war, tag)
+        player_root = self._root(theirs[0])
+        mine = [FLIP.get(t, t) for t in terms]
+        value = sum(self.term_value(war, player_root, t, mine) for t in mine)
+        self.counters[war.id] = {"from": tag, "terms": mine, "value": value}
+        self.talks[war.id] = player_root
+        self.record("offer", tag, player_root, f"{player_root} answers {tag}'s offer ({self.terms_label(terms)}) "
+                                               f"with a counter-offer.", war)
+        return mine
 
     # --- Who holds diplomacy ------------------------------------------------------------------
 
@@ -478,6 +553,119 @@ class DiplomacyManager:
             for side in (war.side_a, war.side_b):
                 if war.active:
                     self.ai_consider(war, side[0])
+            for side in (war.side_a, war.side_b):
+                if war.active and self.ai_runs(war, side[0]) and self.can_request_aid(war, side[0], False)[0]:
+                    self.request_aid(war, side[0], by_player=False)
+
+    # --- Arms from a backer ----------------------------------------------------------------------
+
+    def aid_backer(self, war, tag):
+        """The influence entry of the major backing tag's side in this war, if any."""
+        root = self._root(tag)
+        enemies = {self._root(t) for t in self._sides(war, tag)[1]}
+        for entry in self.entries(self.home_of(tag)):
+            side = self.backed_side(entry, war)
+            if side is not None and root in {self._root(t) for t in side} and self._root(entry["major"]) not in enemies:
+                return entry
+        return None
+
+    def can_request_aid(self, war, tag, by_player=True):
+        """(may ask, why not, the backer's entry). The AI asks with by_player=False."""
+        if not war.active or war.sides_of(self._root(tag)) is None:
+            return False, "Not at war.", None
+        if self.is_major(self.home_of(tag)):
+            return False, "A major power arms itself.", None
+        entry = self.aid_backer(war, tag)
+        if entry is None:
+            return False, "No power backs your side.", None
+        if by_player and self.is_player_side(war, tag) and not self.player_controls()[0]:
+            return False, "The government handles diplomacy.", entry
+        wait = self.aid_cooldown.get(self._root(tag), 0) - self._today()
+        if wait > 0:
+            return False, f"Asked recently: again in {wait} days.", entry
+        return True, "", entry
+
+    def aid_landing(self, tag, major):
+        """A province of tag's on the border with the major (its states included), with a store
+        for rifles if one is close; None when they share no border."""
+        root, game_map = self._root(tag), self.sim.game_map
+        major = self._root(major)
+        border = []
+        for province in game_map.provinceObjects:
+            if province.iswater or self._root(getattr(province, "controller", None)) != root:
+                continue
+            for near in game_map.get_nearby_provinces(province.province_id):
+                other = game_map.get_province_object_by_id(near["id"])
+                if other is not None and not other.iswater and self._root(getattr(other, "controller", None)) == major:
+                    border.append(province)
+                    break
+        if not border:
+            return None, None
+        with_store = [p for p in border if p.equipment_storage_building() is not None]
+        landing = max(with_store or border, key=lambda p: (int(getattr(p, "population", 0) or 0), -p.province_id))
+        return landing, self._store_near(landing, root)
+
+    def _store_near(self, start, root):
+        """The province nearest start (start first, then inland through tag's provinces) with a store."""
+        game_map = self.sim.game_map
+        frontier, seen = [start], {start.province_id}
+        for _ in range(AID_STORAGE_SEARCH + 1):
+            for province in frontier:
+                if province.equipment_storage_building() is not None:
+                    return province
+            following = []
+            for province in frontier:
+                for near in game_map.get_nearby_provinces(province.province_id):
+                    other = game_map.get_province_object_by_id(near["id"])
+                    if (other is not None and other.province_id not in seen and not other.iswater
+                            and self._root(getattr(other, "controller", None)) == root):
+                        seen.add(other.province_id)
+                        following.append(other)
+            frontier = following
+        return None
+
+    def aid_rifle(self, major):
+        """The rifle a major sends: its own make if it has one, else the newest rifle there is."""
+        rifles = [e for e in self.sim.equipment_types.values() if e.type == RIFLE_TYPE]
+        own = [e for e in rifles if e.country_prod == self._root(major)]
+        return max(own or rifles, key=lambda e: (e.year, e.id)) if rifles else None
+
+    def request_aid(self, war, tag, by_player=True):
+        """Ask the backer for arms. Returns (sent, message)."""
+        ok, why, entry = self.can_request_aid(war, tag, by_player)
+        if not ok:
+            return False, why
+        root, major = self._root(tag), entry["major"]
+        major_name = getattr(self._nation(major), "name", major)
+        self.aid_cooldown[root] = self._today() + AID_COOLDOWN_DAYS
+        value, _ = self.pressure(entry)
+        if value < AID_PRESSURE:
+            text = f"{major_name} won't send arms to {root} yet (pressure {value:.0f}, needs {AID_PRESSURE})."
+            self._log(root, text)
+            self.record("aid", root, major, text, war)
+            return False, text
+        rifles = int(AID_RIFLES_BASE + entry["influence"] * AID_RIFLES_PER_INFLUENCE)
+        ammo = rifles * AID_AMMO_PER_RIFLE
+        entry["influence"] = _clip(entry["influence"] + AID_INFLUENCE_GAIN, 0, 100)
+        landing, store = self.aid_landing(tag, major)
+        if landing is None:
+            self.shipments.append((self._date(), major, root, rifles, ammo))
+            text = (f"{major_name} agrees to send {root} {rifles} rifles and {ammo:,} rounds; with no shared "
+                    f"border they will come by ship once shipping exists.")
+        else:
+            landing.add_ammo(ammo)
+            rifle = self.aid_rifle(major)
+            stored = store.add_equipment(rifle.id, rifles) if (store is not None and rifle is not None) else 0
+            text = f"{major_name} sends {root} {ammo:,} rounds across the border at {landing.name}"
+            if stored:
+                text += f", and {stored} {rifle.name} rifles" + (f" to {store.name}" if store is not landing else "")
+            else:
+                text += "; the rifles wait for a store to keep them"
+                self.shipments.append((self._date(), major, root, rifles, 0))
+            text += "."
+        self._log(root, text)
+        self.record("aid", root, major, text, war)
+        return True, text
 
     def ai_consider(self, war, tag):
         """Should the AI behind this side sue? Returns "peace", "offered", "refused" or None."""
@@ -496,7 +684,9 @@ class DiplomacyManager:
                                         f"{'offers ' + (', '.join(terms) or 'white peace') if terms is not None else 'nothing they would take'}.")
         if terms is None:
             self.cooldown[war.id] = self._today() + TALKS_COOLDOWN_DAYS
-            self._log(tag, f"{tag} looks for a way out of the {war.name} ({why}), but {theirs[0]} won't settle.")
+            text = f"{tag} looks for a way out of the {war.name} ({why}), but {theirs[0]} won't settle."
+            self._log(tag, text)
+            self.record("ai_sue", tag, theirs[0], text, war)
             return "refused"
         if self.is_player_side(war, theirs[0]) and self.player_controls()[0]:
             events = getattr(self.sim, "events", None)
@@ -505,7 +695,11 @@ class DiplomacyManager:
                     return None
                 self.cooldown[war.id] = self._today() + TALKS_COOLDOWN_DAYS
                 events.offer(self.peace_offer_event(war, tag, terms, why), self.sim.player_nation)
+                self.record("ai_sue", tag, theirs[0], f"{tag} sues ({why}) and offers {theirs[0]} "
+                                                      f"{self.terms_label(terms)}; the player decides.", war)
                 return "offered"
+        self.record("ai_sue", tag, theirs[0], f"{tag} sues ({why}) and offers {self.terms_label(terms)}; "
+                                              f"{theirs[0]} accepts.", war)
         self.make_peace(war, tag, terms)
         return "peace"
 
@@ -519,7 +713,8 @@ class DiplomacyManager:
         return Event(id=f"peace_offer_{war.id}", title=f"{name} sues for peace", text=text, nation=self.sim.player_nation,
                      options=[EventOption("Accept the peace", {"peace": {"war": war.id, "from": tag, "terms": list(terms),
                                                                           "label": label}}),
-                              EventOption("Fight on", {})])
+                              EventOption("Counter-offer", {"counter": {"war": war.id, "from": tag, "terms": list(terms)}}),
+                              EventOption("Fight on", {"peace_refused": {"war": war.id, "from": tag, "terms": list(terms)}})])
 
     # --- Peace ----------------------------------------------------------------------------
 
@@ -553,6 +748,7 @@ class DiplomacyManager:
                     gain = WINNER_INFLUENCE if side[0] is winners else -WINNER_INFLUENCE
                     entry["influence"] = _clip(entry["influence"] + gain, 0, 100)
             self.talks.pop(war.id, None)
+            self.counters.pop(war.id, None)
             labels = ", ".join(TERMS[t]["label"] for t in terms) or "white peace"
             text = f"Peace in the {war.name} ({labels}). {text}"
             self.treaties.append((self._date(), war.name, terms, text))

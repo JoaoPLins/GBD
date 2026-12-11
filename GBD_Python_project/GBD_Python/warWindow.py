@@ -4,11 +4,16 @@ For the war picked at the top: both sides side by side (nations, units and soldi
 arms, provinces held, men killed and taken prisoner, prisoners held, units wiped out or
 surrendered, battles won), a bar of the soldiers each side has, and every battle of the war
 with its date, length, losses and result. Ongoing battles come last, marked as such.
-"Give a speech" raises your nation's morale for a while (action points and influence).
+"Give a speech" raises your nation's morale (action points and influence).
+
+The Prisoners tab lists the officers we hold (taken in battle or arrested) and ours that the
+enemy holds. Pick one of ours to court-martial: release, pardon and enlist, demote, discharge
+or execute. Each verdict costs an action point and colours how the prisoner's faction sees you.
 """
 import pygame
 
 import morale
+import prisoners
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, BAD
 
@@ -22,6 +27,9 @@ class WarWindow(LogisticsWindow):
         super().__init__(graphics)
         self.war_id = None
         self.message = ""
+        self.view = "war"            # "war" or "prisoners"
+        self.prisoner_id = None
+        self.court_message = ""
 
     def simulation(self):
         return getattr(self.game, "simulation", None)
@@ -44,7 +52,26 @@ class WarWindow(LogisticsWindow):
         with sim.state_lock:
             _, self.message = sim.morale.speech(player)
 
+    def show_prisoners(self):
+        self.view = "prisoners"
+        self.court_message = ""
+
+    def pick_prisoner(self, person_id):
+        self.prisoner_id = person_id
+        self.court_message = ""
+
+    def judge(self, verdict):
+        sim = self.simulation()
+        person = sim.people_manager.get_person(self.prisoner_id or 0)
+        if person is None:
+            return
+        with sim.state_lock:
+            done, self.court_message = sim.prisons.judge(person, verdict)
+        if done:
+            self.prisoner_id = None
+
     def select(self, war_id):
+        self.view = "war"
         self.war_id = war_id
         self._scroll["battles"] = 0
 
@@ -133,24 +160,32 @@ class WarWindow(LogisticsWindow):
         wars = self.wars()
         font = self.graphics.ui_font
         x = rect.left + 30 + title.get_width()
-        if not wars:
+        pad = 12
+        inner = pygame.Rect(rect.left + pad, quit_rect.bottom + 10, rect.width - 2 * pad,
+                            rect.bottom - quit_rect.bottom - 10 - pad)
+        held = len(sim.prisons.held_by(self.graphics.player_nation_tag)) if getattr(sim, "prisons", None) else 0
+        label = f"Prisoners ({held})"
+        w = font.size(label)[0] + 24
+        self._button(pygame.Rect(x, rect.top + 10, w, title.get_height()), label, self.show_prisoners,
+                     accent=TAB_ON if self.view == "prisoners" else TAB_ACCENT)
+        x += w + 6
+        if not wars and self.view != "prisoners":
             self._text("Your nation is at peace.", (x, rect.top + 14), theme.PANEL_TEXT_DIM)
             return
-        if self.war_id not in {w.id for w in wars}:
+        if wars and self.war_id not in {w.id for w in wars}:
             self.war_id = wars[0].id
         for war in wars:
             label = war.name + ("" if war.active else " (over)")
             w = min(260, font.size(label)[0] + 24)
             if x + w > speech_rect.left - 260:
                 break
-            self._button(pygame.Rect(x, rect.top + 10, w, title.get_height()), label,
-                         lambda i=war.id: self.select(i), accent=TAB_ON if war.id == self.war_id else TAB_ACCENT)
+            self._button(pygame.Rect(x, rect.top + 10, w, title.get_height()), label, lambda i=war.id: self.select(i),
+                         accent=TAB_ON if war.id == self.war_id and self.view == "war" else TAB_ACCENT)
             x += w + 6
+        if self.view == "prisoners":
+            self._draw_prisoners(inner)
+            return
         war = next(w for w in wars if w.id == self.war_id)
-
-        pad = 12
-        inner = pygame.Rect(rect.left + pad, quit_rect.bottom + 10, rect.width - 2 * pad,
-                            rect.bottom - quit_rect.bottom - 10 - pad)
         root = sim._get_root_nation_tag(self.graphics.player_nation_tag)
         ours, theirs = war.sides_of(root)
         a = self.side_stats(war, ours, theirs)
@@ -214,6 +249,87 @@ class WarWindow(LogisticsWindow):
             rows.append((cells, colors, None))
         self._list(area, "battles", ["Battle", "Began", "Length", "Ours: killed / lost", "Theirs: killed / lost",
                                      "Result"], widths, rows, ["left", "left", "right", "right", "right", "left"])
+
+    # --- Prisoners and the court-martial ------------------------------------------
+
+    def _draw_prisoners(self, inner):
+        sim = self.simulation()
+        prisons = sim.prisons
+        tag = self.graphics.player_nation_tag
+        font = self.graphics.ui_font
+        line_h = font.get_linesize()
+        pad = 12
+        left_w = int(inner.width * 0.56)
+        held = prisons.held_by(tag)
+        if self.prisoner_id not in {p.id for p in held}:
+            self.prisoner_id = held[0].id if held else None
+
+        top_h = int(inner.height * 0.62)
+        area = self._box(pygame.Rect(inner.left, inner.top, left_w, top_h), f"Prisoners we hold ({len(held)})")
+        widths = [int(area.width * s) for s in (0.30, 0.17, 0.13, 0.20, 0.20)]
+        rows = []
+        for person in held:
+            served = getattr(person, "captured_from", None) or "?"
+            reason = getattr(person, "arrest_reason", None) or "taken in battle"
+            colors = [theme.PANEL_HEADER if person.id == self.prisoner_id else theme.PANEL_TEXT] + [theme.PANEL_TEXT_DIM] * 4
+
+            def hook(row_rect, cols, pid=person.id):
+                self._buttons.append((row_rect, lambda: self.pick_prisoner(pid)))
+            rows.append(([sim._person_name(person), person.title or "-", served,
+                          sim.politics.faction_name(person.faction), reason], colors, hook))
+        self._list(area, "prisoners", ["Name", "Rank", "Served", "Faction", "Held for"], widths, rows)
+
+        theirs = prisons.ours_held(tag)
+        bottom = pygame.Rect(inner.left, inner.top + top_h + pad, left_w, inner.height - top_h - pad)
+        area = self._box(bottom, f"Our people held by the enemy ({len(theirs)})")
+        men = sum(prisons.soldiers_held(tag).values())
+        rows = [([sim._person_name(p), p.title or "-", p.prisoner_of or "?"], [theme.PANEL_TEXT] * 3, None) for p in theirs]
+        self._text(f"We hold {men:,} enemy soldiers.", (area.left, area.top), theme.PANEL_TEXT_DIM)
+        listing = pygame.Rect(area.left, area.top + line_h + 6, area.width, area.height - line_h - 6)
+        self._list(listing, "ours_held", ["Name", "Rank", "Held by"],
+                   [int(listing.width * s) for s in (0.5, 0.25, 0.25)], rows)
+
+        court = self._box(pygame.Rect(inner.left + left_w + pad, inner.top, inner.width - left_w - pad, inner.height),
+                          "Court-martial")
+        person = sim.people_manager.get_person(self.prisoner_id or 0)
+        y = court.top
+        if person is None:
+            self._text("No prisoner to judge.", (court.left, y), theme.PANEL_TEXT_DIM)
+            if self.court_message:
+                self._text(self.court_message, (court.left, y + line_h + 8), theme.PANEL_TEXT, width=court.width)
+            return
+        player = sim.people_manager.get_player()
+        politics = sim.politics
+        party = politics.party(person.party)
+        faction = politics.faction_name(person.faction)
+        lines = [
+            (f"{person.title + ' ' if person.title else ''}{sim._person_name(person)}, {person.age}", theme.PANEL_HEADER),
+            (f"{getattr(party, 'name', '?')}, {faction}", theme.PANEL_TEXT),
+            (f"Served {getattr(person, 'captured_from', None) or '?'}; "
+             f"{getattr(person, 'arrest_reason', None) or 'taken in battle'}", theme.PANEL_TEXT_DIM),
+        ]
+        if politics.knows(player, person):
+            lines.append((f"Loyalty {person.loyalty:.0f}   Opinion of you {politics.opinion(person, player):+.0f}   "
+                          f"Army skill {person.skill_army}", theme.PANEL_TEXT_DIM))
+        for text, color in lines:
+            self._text(text, (court.left, y), color, width=court.width)
+            y += line_h + 4
+        y += 8
+        self._text(f"Each verdict costs {prisoners.COURT_AP} action point. You have {player.action_points:.1f}.",
+                   (court.left, y), theme.PANEL_TEXT_DIM, width=court.width)
+        y += line_h + 10
+        for key, (label, text, own, fac) in prisoners.VERDICTS.items():
+            ok, why = prisons.can_judge(person, key)
+            self._button(pygame.Rect(court.left, y, 170, line_h + 8), label, lambda k=key: self.judge(k),
+                         accent=CANCEL_ACCENT if key == "execute" else TAB_ON, enabled=ok)
+            effect = ", ".join(part for part in (f"them {own:+d}" if own and key != "execute" else "",
+                                                 f"{faction} {fac:+d}" if fac else "") if part)
+            self._text(why or text, (court.left + 180, y + 1), theme.PANEL_TEXT if ok else theme.PANEL_TEXT_DIM,
+                       width=court.width - 180)
+            self._text(effect, (court.left + 180, y + line_h + 1), GOOD if fac > 0 else BAD, width=court.width - 180)
+            y += 2 * line_h + 12
+        if self.court_message:
+            self._text(self.court_message, (court.left, y + 4), theme.PANEL_TEXT, width=court.width)
 
     def _draw_bar(self, area, a, b):
         """Soldiers under arms on each side, as one bar split in two."""

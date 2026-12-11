@@ -168,3 +168,19 @@ def test_morale_sets_a_nations_units(sim):
     con.execute("MORALE URU 40")
     assert all(u.morale == 40 for u in sim.morale.units_of("URU"))
     assert "URU morale" in last(con)
+
+
+def test_diplolog_shows_the_attempts(sim):
+    con = console(sim)
+    con.execute("DIPLOLOG")
+    assert "No diplomacy" in last(con)
+    con.execute("REV")
+    con.execute("AID BLA")
+    con.execute("DIPLOLOG")
+    assert "[aid]" in last(con)
+
+
+def test_arrest_asks_for_an_order(sim):
+    con = console(sim)
+    con.execute("ARREST")
+    assert sim.events.current() is not None and sim.events.current().event.id.startswith("arrest_")
