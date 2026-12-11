@@ -55,6 +55,7 @@ class PoliticsWindow(LogisticsWindow):
                 if person is not None and person.party == old_party and person.id != player.id:
                     manager.add_opinion_modifier(person, player.id, "Turncoat", TURNCOAT_OPINION, TURNCOAT_MONTHS)
             player.party = party_id
+            player.faction = manager.pick_faction(player)
             manager.add_log(player.nation, f"You join the {manager.party_name(party_id)}.")
 
     # --- Sections -----------------------------------------------------------
@@ -161,6 +162,10 @@ class PoliticsWindow(LogisticsWindow):
         font_w = self.graphics.ui_font.size("0")[0]
         widths = [font_w * 12, font_w * 8, font_w * 9, font_w * 8]
         widths.append(area.width - sum(widths) - 14)
+        members = {}
+        for person in sim.people_manager.people_list[1:]:
+            if person is not None and person.alive and person.nation == politics.tag and person.faction:
+                members[person.faction] = members.get(person.faction, 0) + 1
         rows = []
         for party_id in politics.parties:
             party = manager.party(party_id)
@@ -168,7 +173,12 @@ class PoliticsWindow(LogisticsWindow):
             rows.append(([party.short, f"{politics.power_share(party_id):.0f}%", f"{popular.get(party_id, 0):.0f}%",
                           f"{elite.get(party_id, 0):.0f}%", self._person_name(leader)],
                          [party.color, theme.PANEL_HEADER, theme.PANEL_TEXT, theme.PANEL_TEXT, theme.PANEL_TEXT], None))
-        self._list(area, "parties", ["Party", "Power", "Popular", "Elites", "Leader"], widths, rows,
+            for faction in manager.party_factions(party_id):
+                faction_leader = sim.people_manager.get_person(faction.leader_id)
+                rows.append((["  " + faction.name, f"{members.get(faction.id, 0)}", None, None,
+                              self._person_name(faction_leader)],
+                             [faction.color, theme.PANEL_TEXT_DIM, None, None, theme.PANEL_TEXT_DIM], None))
+        self._list(area, "parties", ["Party / faction", "Power", "Popular", "Elites", "Leader"], widths, rows,
                    ["left", "right", "right", "right", "left"])
 
     def _draw_provinces(self, area, manager, politics):
@@ -282,8 +292,8 @@ class PoliticsWindow(LogisticsWindow):
         col_w = (inner.width - 2 * pad) // 3
         rest_h = inner.bottom - rest_top
         state_rect = pygame.Rect(inner.left, rest_top, col_w, line_h * 7 + 40)
-        parties_rect = pygame.Rect(inner.left, state_rect.bottom + pad, col_w,
-                                   (line_h + 8) * (len(politics.parties) + 1) + 46)
+        rows = len(politics.parties) + sum(len(manager.party_factions(p)) for p in politics.parties)
+        parties_rect = pygame.Rect(inner.left, state_rect.bottom + pad, col_w, (line_h + 8) * (rows + 1) + 46)
         log_rect = pygame.Rect(inner.left, parties_rect.bottom + pad, col_w, inner.bottom - parties_rect.bottom - pad)
         provinces_rect = pygame.Rect(state_rect.right + pad, rest_top, col_w, rest_h)
         people_rect = pygame.Rect(provinces_rect.right + pad, rest_top, inner.right - provinces_rect.right - pad, rest_h)

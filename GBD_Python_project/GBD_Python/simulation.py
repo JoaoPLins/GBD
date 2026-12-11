@@ -58,7 +58,11 @@ class Simulation(threading.Thread):
 		self.player_home = 1 #this will be relevant after.  
 
 		self.people_manager = PeopleManager()
-		self.people_manager.create_player("PlayerName", "PlayerFamilyName", 1886, 12, self.player_nation, self.player_home, 1, 100, 100, 1, 0)
+		self.people_manager.nation_languages = {
+			nation.tag: nation.extra.get("language", "es") for nation in self.nation_manager.get_all_nations()
+		}
+		first_name, family_name = self.people_manager.random_name(self.player_nation)
+		self.people_manager.create_player(first_name, family_name, 1886, 12, self.player_nation, self.player_home, 1, 100, 100, 1, 0)
 		self._people_generated = False
 		self.generate_people()
 		self.wars = []

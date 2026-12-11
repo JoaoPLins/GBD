@@ -10,7 +10,9 @@ You play a character in either the government or the army. Each can influence th
 
 ## Demo goal (February 2027)
 
-Play as the **army** in a 1909 Uruguayan conflict (alternate history), on the map of Uruguay, Rio Grande do Sul and northern Argentina. The demo should show that supply, distance and loyalty decide a war.
+Play as the **army** in the 1904 Uruguayan civil war between the Colorados (government) and the Blancos (Aparicio Saravia's rising), on the map of Uruguay, Rio Grande do Sul and northern Argentina. The demo should show that supply, distance and loyalty decide a war.
+
+The game is meant to be sandbox-like: scenarios are options, but wars and crises should grow out of the political and loyalty systems rather than be railroaded by events. Events push the same numbers the systems use.
 
 **Core loop:** receive goals and money from the government → appoint commanders → procure the weapons your army uses → build up a stockpile(buildings can hold them) → supply and move forces → resolve fights → report results and handle the next crisis.
 
@@ -24,7 +26,7 @@ Play as the **army** in a 1909 Uruguayan conflict (alternate history), on the ma
 | Logistics      | Auto and manual orders                                    | Standing routes                                                     |
 | Rivers         | Water types, ship draft, river supply with 1–2 ship types | Blockades, more ships                                               |
 | Commanders     | Stalling and refusal                                      | Own initiative, revolt, defection                                   |
-| Politics       | Budget, goals, events, confidence                         | Family ties, parties, Brazil's states and oligarchies               |
+| Politics       | Parties, factions, balance of power, character actions; budget, goals, events, confidence | Family ties, Brazil's states and oligarchies |
 | Foreign powers | A few scripted events                                     | Europe, USA and neighbours as actors                                |
 | AI             | Simple war behaviour                                      | Peacetime decisions                                                 |
 | Map and UI     | Clean borders, zoomed-out start, one visual style         | New detailed map                                                    |
@@ -62,6 +64,16 @@ People already have loyalty, influence, party and personality. Assign them to un
 - Disloyal ones may refuse.
 - Personality colours the response: aggressive, defensive, balanced or opportunistic.
 - Every delay or refusal arrives as a message with a reason.
+
+### Politics
+
+Crusader Kings style characters with a Hearts of Iron IV balance of power between the parties. Data in `QgizFiles/politics.json` and `QgizFiles/party_support.csv`.
+
+- Each nation with parties has a balance of power bar (Uruguay: Colorados at -100, Blancos at +100) that drifts monthly toward popular support, elite influence and government patronage. The range it sits in moves tension.
+- Parties hold factions (for example the Colorados' army faction, where the player starts). Every person belongs to a party and a faction.
+- Opinions between characters are a sum of visible reasons plus modifiers that fade. Loyalty to the state and to the party drift with the politics.
+- Past the revolt threshold the opposition leader may rise: a rebel nation is created, commanders choose sides by opinion and loyalty, provinces the party holds go over, volunteers rise. The player follows their party.
+- People window: the player approaches, talks to, converts and recruits characters.
 
 ### Government _(proposed for the demo)_
 

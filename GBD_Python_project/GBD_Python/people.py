@@ -1,4 +1,25 @@
+import csv
 import random
+from pathlib import Path
+
+DEFAULT_NAMES_CSV = Path(__file__).resolve().parent.parent / "QgizFiles" / "names.csv"
+
+
+def load_names(csv_path=DEFAULT_NAMES_CSV):
+    """{language: {"first": [...], "family": [...]}} from names.csv (columns language, kind, name)."""
+    names = {}
+    path = Path(csv_path)
+    if not path.exists():
+        print(f"People: no {path.name}, people will be named by number.")
+        return names
+    with open(path, newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            language = (row.get("language") or "").strip()
+            kind = (row.get("kind") or "").strip().lower()
+            name = (row.get("name") or "").strip()
+            if language and kind in ("first", "family") and name:
+                names.setdefault(language, {"first": [], "family": []})[kind].append(name)
+    return names
 
 class PeopleManager:
     def __init__(self):
@@ -25,16 +46,25 @@ class PeopleManager:
         #might need to add a insert in this part sadly... 
         self.current_year = 1904
         self.current_month = 1
+        self.names = load_names()
+        self.nation_languages = {}   # nation tag -> language in names.csv (set by the simulation)
+
+    def random_name(self, nation):
+        """(first name, family name) in the nation's language; numbers if there is no names list."""
+        language = self.nation_languages.get(nation, "es")
+        names = self.names.get(language) or next(iter(self.names.values()), None)
+        if not names or not names["first"] or not names["family"]:
+            return self.counter, self.counter
+        return random.choice(names["first"]), random.choice(names["family"])
 
     def generate_people(self, location, ammount, nation=None):
         for i in range(ammount):
             person_id = self.counter
-            name = person_id # for now just use the id as the name, will take a random name from a list later
-            familyName = person_id # for now just use the id as the family name, will take a random name from a list later
+            person_nation = nation if nation is not None else location
+            name, familyName = self.random_name(person_nation)
             birthday = random.randint(1860, 1903)
             month = random.randint(1, 12) # for now just use a random month, it will depend on the starting date
             alive = True
-            person_nation = nation if nation is not None else location
             home = location
             party = random.randint(1, 3) # 1 for party 1, 2 for party 2, etc.
             type = random.randint(0, 5) # 0 spy | 1 Army | 2 Engineer | 3 Politician | 4 Revo | 5 NEPO 
@@ -60,6 +90,7 @@ class PeopleManager:
             Personality = random.randint(1, 4) # 1 for aggressive, 2 for defensive, 3 for balanced, 4 for opportunistic 
             
             person = People(person_id,name,familyName,birthday,month,alive,person_nation,home,party,loyalty,influence,type,Personality)
+            person.party_loyalty = random.randint(30, 90)
             self.people_list.append(person)
             
             
@@ -260,6 +291,9 @@ class People:
         self.friends = []
         # Opinion modifiers about other people: {person_id: [[reason, value, months_left]]}.
         self.opinion_modifiers = {}
+        self.faction = 0          # faction id inside the party (see politics.json)
+        self.party_loyalty = 60   # attachment to their party (0-100): how hard they are to convert
+        self.last_action_day = {} # {action name: game day the player last tried it on this person}
 
         self.calculate_skills()
     

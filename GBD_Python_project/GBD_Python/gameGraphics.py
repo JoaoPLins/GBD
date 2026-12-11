@@ -9,6 +9,7 @@ import uiTheme as theme
 from logisticsWindow import LogisticsWindow
 from industryWindow import IndustryWindow
 from politicsWindow import PoliticsWindow
+from peopleWindow import PeopleWindow
 from unitCreationWindow import UnitCreationWindow
 
 
@@ -53,18 +54,8 @@ class Graphics:
         self._province_logistics_hub_checkbox_rect: Optional[pygame.Rect] = None
         self._province_target_suply_minus_rect: Optional[pygame.Rect] = None
         self._province_target_suply_plus_rect: Optional[pygame.Rect] = None
-        self.people_button_image: Optional[pygame.Surface] = None
-        self.people_overlay_bg_image: Optional[pygame.Surface] = None
-        self.people_quit_button_image: Optional[pygame.Surface] = None
         self._people_button_rect: Optional[pygame.Rect] = None
         self._train_automatic_button_rect: Optional[pygame.Rect] = None
-        self._people_overlay_open: bool = False
-        self._people_overlay_rect: Optional[pygame.Rect] = None
-        self._people_overlay_quit_rect: Optional[pygame.Rect] = None
-        self._people_overlay_scroll_offset: int = 0
-        self._people_overlay_scrollbar_rect: Optional[pygame.Rect] = None
-        self._people_overlay_scrollbar_thumb_rect: Optional[pygame.Rect] = None
-        self._people_overlay_scrollbar_range: tuple = (0, 0)
 
         # Theme / map rendering caches
         self.show_debug_connections: bool = False  # F3 toggles the province-connection debug lines
@@ -80,6 +71,7 @@ class Graphics:
         self.logistics_window = LogisticsWindow(self)
         self.industry_window = IndustryWindow(self)
         self.politics_window = PoliticsWindow(self)
+        self.people_window = PeopleWindow(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
         # Load base map if available
@@ -208,46 +200,6 @@ class Graphics:
 
         if self.rbar_image is None:
             print("UI bar not found (expected Art/UI/RBar.png or Art/ui/RBar.png)")
-
-        people_btn_candidates = [
-            self.art_path / "UI" / "peopleBtn.PNG",
-            self.art_path / "ui" / "peopleBtn.PNG",
-            self.art_path / "UI" / "peopleBtn.png",
-            self.art_path / "ui" / "peopleBtn.png",
-        ]
-        for btn_path in people_btn_candidates:
-            if btn_path.exists():
-                try:
-                    self.people_button_image = pygame.image.load(str(btn_path)).convert_alpha()
-                    break
-                except Exception as e:
-                    print(f"Failed to load People button {btn_path}: {e}")
-
-        people_bg_candidates = [
-            self.art_path / "UI" / "BackgroundUI.png",
-            self.art_path / "ui" / "BackgroundUI.png",
-        ]
-        for bg_path in people_bg_candidates:
-            if bg_path.exists():
-                try:
-                    self.people_overlay_bg_image = pygame.image.load(str(bg_path)).convert_alpha()
-                    break
-                except Exception as e:
-                    print(f"Failed to load people overlay background {bg_path}: {e}")
-
-        quit_btn_candidates = [
-            self.art_path / "UI" / "QuitBtn.PNG",
-            self.art_path / "ui" / "QuitBtn.PNG",
-            self.art_path / "UI" / "quitbtn.png",
-            self.art_path / "ui" / "quitbtn.png",
-        ]
-        for quit_path in quit_btn_candidates:
-            if quit_path.exists():
-                try:
-                    self.people_quit_button_image = pygame.image.load(str(quit_path)).convert_alpha()
-                    break
-                except Exception as e:
-                    print(f"Failed to load people quit button {quit_path}: {e}")
 
     def _load_base_map(self) -> None:
         """Load the base map image from Art/baseMap/provincemapbase.png"""
@@ -1509,172 +1461,19 @@ class Graphics:
         return f"{trimmed}{ellipsis}"
 
     def close_people_overlay(self) -> None:
-        self._people_overlay_open = False
-
-    def _get_people_for_selected_province(self, province_id: int):
-        simulation = getattr(self.game, "simulation", None)
-        if simulation is None:
-            return []
-
-        manager = getattr(simulation, "people_manager", None)
-        if manager is None:
-            return []
-
-        province_people = manager.get_people_in_province(province_id)
-        return [p for p in province_people if self._is_player_side_nation(getattr(p, "nation", None))]
+        """Kept for the map's click handlers; the People window closes itself."""
+        return None
 
     def handle_people_ui_click(self, sx: int, sy: int) -> bool:
-        """Handle people button/overlay clicks. Returns True when click is consumed."""
-        if self._people_overlay_open:
-            if self._people_overlay_quit_rect and self._people_overlay_quit_rect.collidepoint(sx, sy):
-                self._people_overlay_open = False
-            elif self._people_overlay_scrollbar_rect and self._people_overlay_scrollbar_rect.collidepoint(sx, sy):
-                # Click on scrollbar: calculate new scroll position
-                total_items, max_rows = self._people_overlay_scrollbar_range
-                if total_items > max_rows:
-                    scrollbar_rect = self._people_overlay_scrollbar_rect
-                    relative_y = sy - scrollbar_rect.top
-                    scrollbar_fraction = max(0.0, min(1.0, relative_y / scrollbar_rect.height))
-                    max_scroll = total_items - max_rows
-                    self._people_overlay_scroll_offset = int(scrollbar_fraction * max_scroll)
-            return True
-
+        """The province panel's People button opens the People window on that province."""
         if self._people_button_rect and self._people_button_rect.collidepoint(sx, sy):
-            self._people_overlay_open = True
-            self._people_overlay_scroll_offset = 0
+            self.people_window.open_for_province(getattr(self.game, "province_selected", 0))
             return True
-
         return False
 
     def scroll_people_overlay(self, delta: int) -> None:
-        """Scroll people list by delta rows (negative = up, positive = down)."""
-        if not self._people_overlay_open:
-            return
-        self._people_overlay_scroll_offset = max(0, self._people_overlay_scroll_offset + delta)
-
-    def _draw_people_overlay(self) -> None:
-        if not self._people_overlay_open:
-            self._people_overlay_rect = None
-            self._people_overlay_quit_rect = None
-            return
-
-        selected_province_id = getattr(self.game, "province_selected", 0)
-        if not selected_province_id:
-            self._people_overlay_open = False
-            self._people_overlay_rect = None
-            self._people_overlay_quit_rect = None
-            return
-
-        screen_w, screen_h = self.screen.get_size()
-        overlay_w = int(screen_w * 0.78)
-        overlay_h = int(screen_h * 0.72)
-        overlay_w = max(540, min(1200, overlay_w))
-        overlay_h = max(360, min(900, overlay_h))
-
-        overlay_x = (screen_w - overlay_w) // 2
-        overlay_y = (screen_h - overlay_h) // 2
-        overlay_rect = pygame.Rect(overlay_x, overlay_y, overlay_w, overlay_h)
-        self._people_overlay_rect = overlay_rect
-
-        dim = pygame.Surface((screen_w, screen_h), pygame.SRCALPHA)
-        dim.fill((0, 0, 0, 130))
-        self.screen.blit(dim, (0, 0))
-
-        if self.people_overlay_bg_image is not None:
-            bg = pygame.transform.smoothscale(self.people_overlay_bg_image, (overlay_w, overlay_h))
-            self.screen.blit(bg, overlay_rect.topleft)
-        else:
-            pygame.draw.rect(self.screen, (35, 40, 48), overlay_rect, border_radius=8)
-            pygame.draw.rect(self.screen, (110, 120, 135), overlay_rect, 2, border_radius=8)
-
-        title_font = pygame.font.Font(None, max(26, self.ui_font.get_linesize() + 10))
-        row_font = pygame.font.Font(None, max(18, self.ui_font.get_linesize() + 2))
-
-        province = self.game.map.get_province_by_id(selected_province_id)
-        province_name = str(province.get("name")) if province else f"Province {selected_province_id}"
-        title = title_font.render(f"People in {province_name}", True, (245, 245, 245))
-        self.screen.blit(title, (overlay_x + 24, overlay_y + 16))
-
-        quit_size = max(30, min(50, overlay_h // 10))
-        quit_x = overlay_x + overlay_w - quit_size - 14
-        quit_y = overlay_y + 14
-        quit_rect = pygame.Rect(quit_x, quit_y, quit_size, quit_size)
-        self._people_overlay_quit_rect = quit_rect
-
-        if self.people_quit_button_image is not None:
-            quit_img = pygame.transform.smoothscale(self.people_quit_button_image, (quit_size, quit_size))
-            self.screen.blit(quit_img, quit_rect.topleft)
-        else:
-            pygame.draw.rect(self.screen, (130, 40, 40), quit_rect, border_radius=4)
-            x_font = pygame.font.Font(None, max(24, quit_size - 6))
-            x_text = x_font.render("X", True, (245, 245, 245))
-            self.screen.blit(x_text, x_text.get_rect(center=quit_rect.center))
-
-        list_x = overlay_x + 24
-        list_y = overlay_y + 66
-        list_w = overlay_w - 48
-        list_h = overlay_h - 90
-        list_rect = pygame.Rect(list_x, list_y, list_w, list_h)
-        pygame.draw.rect(self.screen, (38, 38, 38), list_rect, border_radius=6)
-        pygame.draw.rect(self.screen, (72, 72, 72), list_rect, 1, border_radius=6)
-
-        headers = ["Name", "Age", "Job", "Home"]
-        col_offsets = [16, int(list_w * 0.50), int(list_w * 0.64), int(list_w * 0.80)]
-        header_y = list_y + 10
-        for header, offset in zip(headers, col_offsets):
-            header_surface = row_font.render(header, True, (250, 250, 250))
-            self.screen.blit(header_surface, (list_x + offset, header_y))
-
-        pygame.draw.line(self.screen, (115, 115, 115), (list_x + 10, header_y + 24), (list_x + list_w - 10, header_y + 24), 1)
-
-        people_list = self._get_people_for_selected_province(selected_province_id)
-
-        row_height = max(20, row_font.get_linesize() + 3)
-        max_rows = max(1, (list_h - 42) // row_height)
-        
-        start_idx = min(self._people_overlay_scroll_offset, max(0, len(people_list) - max_rows))
-        visible_people = people_list[start_idx : start_idx + max_rows]
-
-        for idx, person in enumerate(visible_people):
-            row_y = header_y + 30 + (idx * row_height)
-            row_rect = pygame.Rect(list_x + 8, row_y - 1, list_w - 16, row_height)
-            row_color = (58, 58, 58) if (start_idx + idx) % 2 == 0 else (46, 46, 46)
-            pygame.draw.rect(self.screen, row_color, row_rect)
-
-            age = person.get_age() if hasattr(person, "get_age") else max(0, int(getattr(person, "age", 0)))
-            full_name = f"{person.name} {person.familyName}".strip()
-            job_label = person.get_job_label() if hasattr(person, "get_job_label") else str(getattr(person, "job", "None"))
-
-            values = [full_name, str(age), job_label, str(getattr(person, "home", "-"))]
-            widths = [col_offsets[1] - col_offsets[0] - 8, col_offsets[2] - col_offsets[1] - 8, col_offsets[3] - col_offsets[2] - 8, list_w - col_offsets[3] - 20]
-
-            for value, offset, max_w in zip(values, col_offsets, widths):
-                text = self._fit_text(value, max(20, max_w))
-                text_surface = row_font.render(text, True, (245, 245, 245))
-                self.screen.blit(text_surface, (list_x + offset, row_y))
-
-        if not people_list:
-            empty_text = row_font.render("No visible people in this province.", True, (235, 235, 235))
-            self.screen.blit(empty_text, (list_x + 16, header_y + 36))
-
-        if len(people_list) > max_rows:
-            scrollbar_x = list_x + list_w - 12
-            scrollbar_top = header_y + 30
-            scrollbar_h = max_rows * row_height
-            scrollbar_w = 8
-
-            self._people_overlay_scrollbar_rect = pygame.Rect(scrollbar_x, scrollbar_top, scrollbar_w, scrollbar_h)
-            pygame.draw.rect(self.screen, (50, 50, 50), self._people_overlay_scrollbar_rect)
-
-            thumb_h = max(10, int((max_rows / len(people_list)) * scrollbar_h))
-            thumb_pos = int((start_idx / max(1, len(people_list) - max_rows)) * (scrollbar_h - thumb_h))
-            self._people_overlay_scrollbar_thumb_rect = pygame.Rect(scrollbar_x, scrollbar_top + thumb_pos, scrollbar_w, thumb_h)
-            pygame.draw.rect(self.screen, (110, 110, 110), self._people_overlay_scrollbar_thumb_rect)
-            self._people_overlay_scrollbar_range = (len(people_list), max_rows)
-        else:
-            self._people_overlay_scrollbar_rect = None
-            self._people_overlay_scrollbar_thumb_rect = None
-            self._people_overlay_scrollbar_range = (0, 0)
+        """Kept for the wheel handler; the People window scrolls its own lists."""
+        return None
 
     def _get_unit_portrait(self, unit, size: int = 85) -> Optional[pygame.Surface]:
         unit_type = str(getattr(unit, "name", "")).strip().lower()
@@ -2332,7 +2131,7 @@ class Graphics:
         self.draw_units()
 
         # Map mode buttons and legend (hidden under the logistics window).
-        if self.logistics_window.open or self.industry_window.open or self.politics_window.open:
+        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open:
             self._map_mode_button_rects = []
         else:
             self._draw_map_mode_bar()
@@ -2341,13 +2140,14 @@ class Graphics:
         self.logistics_window.draw_open_button()
         self.industry_window.draw_open_button()
         self.politics_window.draw_open_button()
+        self.people_window.draw_open_button()
         self.logistics_window.draw()
         self.industry_window.draw()
         self.politics_window.draw()
+        self.people_window.draw()
 
         # Draw UI on top of all world elements
         self._draw_ui_overlay()
-        self._draw_people_overlay()
         self.unit_creation_window.draw()
 
         if getattr(self.game, "_drag_select_active", False):

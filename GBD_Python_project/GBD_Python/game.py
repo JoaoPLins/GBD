@@ -361,6 +361,8 @@ class Game:
                         continue
                     if self.graphics.politics_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.people_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     self.graphics.scroll_people_overlay(event.y * -3)
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 creation_window = self.graphics.unit_creation_window
@@ -382,6 +384,11 @@ class Game:
                 if event.button == 1 and politics_window.handle_click(*event.pos):
                     continue
                 if politics_window.rect is not None and politics_window.rect.collidepoint(event.pos):
+                    continue
+                people_window = self.graphics.people_window
+                if event.button == 1 and people_window.handle_click(*event.pos):
+                    continue
+                if people_window.rect is not None and people_window.rect.collidepoint(event.pos):
                     continue
                 if event.button == 1 and self.graphics.handle_map_mode_click(*event.pos):
                     continue
@@ -566,6 +573,10 @@ class Game:
                 if politics_rect is not None and politics_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
+                people_rect = self.graphics.people_window.rect
+                if people_rect is not None and people_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
                 if event.button == 1 and self._drag_select_active:
                     self._drag_select_current = event.pos
                     if self._drag_select_moved:
@@ -704,6 +715,10 @@ class Game:
                     self.graphics.politics_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.politics_window.open:
                     self.graphics.politics_window.close()
+                elif event.key == pygame.K_c:
+                    self.graphics.people_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.people_window.open:
+                    self.graphics.people_window.close()
                 elif event.key == pygame.K_TAB:
                     self.graphics.cycle_map_mode()
                 elif event.key == pygame.K_F3:

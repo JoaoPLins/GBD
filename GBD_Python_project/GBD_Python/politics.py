@@ -12,6 +12,11 @@ can push the same numbers, but a civil war can also grow out of the simulation:
   * Characters' loyalty to the government drifts with their party and the tension.
   * Opinions between characters work as in Crusader Kings: a sum of reasons
     (same party, rival party, personalities, stored modifiers that fade).
+  * Parties hold factions (Uruguay: Batllistas, the army faction, ...). Faction mates
+    like each other, and a faction's militancy pushes its members toward or away
+    from a rising.
+  * The player acts on people (approach, talk, convert, recruit to their faction):
+    see CHARACTER_ACTIONS.
   * When tension passes a nation's revolt_tension, the opposition leader may rise.
     Whether they do depends on their personality. The rising itself is
     Simulation.start_civil_war.
@@ -48,6 +53,22 @@ ADULT_AGE = 18
 REVOLT_CHANCE_BY_PERSONALITY = {1: 40, 2: 5, 3: 15, 4: 25}
 PERSONALITY_NAMES = {0: "Player", 1: "Aggressive", 2: "Defensive", 3: "Balanced", 4: "Opportunistic"}
 
+# What the player can do with a person. cooldown is in days; chances are percent.
+# How each personality takes being approached or courted: opportunists are easy, hotheads aren't.
+PERSONALITY_RECEPTIVENESS = {1: -10, 2: -5, 3: 5, 4: 15}
+CHARACTER_ACTIONS = {
+    "talk": {"label": "Talk", "cooldown": 7,
+             "text": "Learn what they think. Raises what you know about them."},
+    "approach": {"label": "Approach", "cooldown": 30,
+                 "text": "Try to win their friendship: a lasting boost to their opinion of you."},
+    "convert": {"label": "Convert party", "cooldown": 90,
+                "text": "Ask them to join your party. Depends on their opinion of you, party loyalty and personality."},
+    "recruit": {"label": "Invite to faction", "cooldown": 60,
+                "text": "Ask a member of your party to join your faction."},
+}
+# Below this much knowledge, a person's loyalties are hidden (faction mates and public figures are known).
+KNOWN_INFO = 25
+
 
 @dataclass
 class Party:
@@ -61,6 +82,24 @@ class Party:
     rebel_tag: str = ""
     rebel_name: str = ""
     leader_id: int = 0
+
+
+@dataclass
+class Faction:
+    id: int
+    party: int
+    name: str
+    color: tuple
+    militancy: int = 0            # added to a member's wish to join a rising of their party
+    weights: dict = field(default_factory=dict)   # person type -> how likely that type joins
+    text: str = ""
+    leader_id: int = 0
+
+
+@dataclass
+class ActionResult:
+    success: bool
+    message: str
 
 
 @dataclass
@@ -152,6 +191,8 @@ class PoliticsManager:
     def __init__(self, simulation=None):
         self.simulation = simulation
         self.parties = {}            # id -> Party
+        self.factions = {}           # id -> Faction
+        self._player_factions = {}   # tag -> the faction the player starts in
         self.nations = {}            # tag -> NationPolitics
         self.log = []                # (date text, nation tag, message), newest last
         self._leader_specs = {}      # tag -> leader rows from politics.json
@@ -183,6 +224,21 @@ class PoliticsManager:
                 continue
             self.parties[party.id] = party
 
+        for row in data.get("factions", []):
+            faction = Faction(
+                id=_to_int(row.get("id")),
+                party=_to_int(row.get("party")),
+                name=str(row.get("name", "")).strip(),
+                color=tuple(row.get("color", (200, 200, 200))),
+                militancy=_to_int(row.get("militancy")),
+                weights={_to_int(k): float(v) for k, v in (row.get("weights") or {}).items()},
+                text=str(row.get("text", "")).strip(),
+            )
+            if faction.id <= 0 or faction.id in self.factions or faction.party not in self.parties:
+                print(f"Politics: skipping faction row {row} (bad id or party).")
+                continue
+            self.factions[faction.id] = faction
+
         for row in data.get("nations", []):
             tag = str(row.get("tag", "")).strip()
             party_ids = sorted((p.id for p in self.parties.values() if p.nation == tag),
@@ -207,6 +263,7 @@ class PoliticsManager:
                 ranges=ranges,
             )
             self._leader_specs[tag] = list(row.get("leaders", []))
+            self._player_factions[tag] = _to_int(row.get("player_faction"))
         return self
 
     def load_province_support(self, game_map, csv_path=DEFAULT_PARTY_SUPPORT_CSV):
@@ -268,6 +325,12 @@ class PoliticsManager:
                     _to_int(spec.get("personality"), 3),
                 )
                 people_manager.important_people.append(person.id)
+                person.party_loyalty = 100
+                faction_id = _to_int(spec.get("faction"))
+                if self.factions.get(faction_id) is not None and self.factions[faction_id].party == party_id:
+                    person.faction = faction_id
+                    if not self.factions[faction_id].leader_id:
+                        self.factions[faction_id].leader_id = person.id
                 party = self.parties[party_id]
                 if not party.leader_id:
                     party.leader_id = person.id
@@ -285,10 +348,41 @@ class PoliticsManager:
             if person.Personality == 0:      # the player picks their own party
                 if person.party not in politics.parties:
                     person.party = politics.ruling_party
+                start = self.factions.get(self._player_factions.get(tag, 0))
+                person.faction = start.id if start and start.party == person.party else self.pick_faction(person)
                 continue
             support = getattr(provinces.get(person.home), "party_support", {}) or {}
             weights = [max(0.1, support.get(pid, 100 / len(politics.parties))) for pid in politics.parties]
             person.party = random.choices(politics.parties, weights=weights)[0]
+            person.faction = self.pick_faction(person)
+
+        # Factions without a named leader follow their most influential member.
+        for faction in self.factions.values():
+            if faction.leader_id:
+                continue
+            members = [p for p in people_manager.people_list[1:]
+                       if p is not None and p.faction == faction.id and p.Personality != 0 and p.age >= ADULT_AGE]
+            if members:
+                faction.leader_id = max(members, key=lambda p: p.influence).id
+
+    def pick_faction(self, person, party_id=None):
+        """A faction of the person's party (or party_id), weighted by their type. 0 if the party has none."""
+        party_id = person.party if party_id is None else party_id
+        options = [f for f in self.factions.values() if f.party == party_id]
+        if not options:
+            return 0
+        weights = [max(0.01, f.weights.get(person.type, 1.0)) for f in options]
+        return random.choices(options, weights=weights)[0].id
+
+    def faction(self, faction_id):
+        return self.factions.get(faction_id)
+
+    def faction_name(self, faction_id):
+        faction = self.factions.get(faction_id)
+        return faction.name if faction else "-"
+
+    def party_factions(self, party_id):
+        return [f for f in self.factions.values() if f.party == party_id]
 
     # --- Queries --------------------------------------------------------------
 
@@ -365,6 +459,11 @@ class PoliticsManager:
         politics = self.nations.get(person.nation)
         if person.party and person.party == target.party:
             reasons.append(("Same party", 20))
+            if person.faction and person.faction == target.faction:
+                reasons.append(("Same faction", 15))
+                faction = self.factions.get(person.faction)
+                if faction is not None and faction.leader_id == target.id:
+                    reasons.append(("Our faction's leader", 10))
         elif person.party and target.party and politics is not None:
             reasons.append(("Rival party", -int(10 + politics.tension / 5)))
         if politics is not None and target.id == politics.head_of_state:
@@ -389,6 +488,9 @@ class PoliticsManager:
         every point of loyalty above 50 counts 1.5 against rising (below 50, for it)."""
         score = self.opinion(person, rebel_leader) - self.opinion(person, head_of_state)
         score -= (person.loyalty - 50) * 1.5
+        faction = self.factions.get(person.faction)
+        if faction is not None and faction.party == rebel_leader.party:
+            score += faction.militancy
         return score > 0
 
     def opinion(self, person, target):
@@ -465,3 +567,160 @@ class PoliticsManager:
                 if self.simulation is not None:
                     self.simulation.start_civil_war(tag, party_id)
                 return
+
+    # --- Character actions (the People window) --------------------------------
+
+    def _today(self):
+        sim = self.simulation
+        return sim.tick_count // 24 if sim is not None else 0
+
+    def knows(self, actor, target):
+        """Whether actor knows target's private loyalties."""
+        if target.id == actor.id or target.playerInfo >= KNOWN_INFO:
+            return True
+        if actor.faction and actor.faction == target.faction:
+            return True
+        sim = self.simulation
+        return sim is not None and target.id in sim.people_manager.important_people
+
+    def leaders_of(self, person):
+        """Faction and party leaders refuse to be talked out of what they lead."""
+        if any(p.leader_id == person.id for p in self.parties.values()):
+            return True
+        return any(f.leader_id == person.id for f in self.factions.values())
+
+    def action_cooldown(self, action, target):
+        """Days until the action can be tried on target again (0: now)."""
+        last = target.last_action_day.get(action)
+        if last is None:
+            return 0
+        return max(0, CHARACTER_ACTIONS[action]["cooldown"] - (self._today() - last))
+
+    def action_available(self, action, actor, target):
+        """(can do it, why not)."""
+        if action not in CHARACTER_ACTIONS:
+            return False, "Unknown action."
+        if target is None or actor is None or target.id == actor.id:
+            return False, "Pick someone else."
+        if not target.alive:
+            return False, "They are dead."
+        if target.age < ADULT_AGE:
+            return False, "Too young for politics."
+        if action == "convert":
+            if not actor.party or target.party == actor.party:
+                return False, "Already in your party."
+            if self.nations.get(target.nation) is None or actor.party not in self.nations[target.nation].parties:
+                return False, "Your party isn't theirs to join."
+            if self.leaders_of(target):
+                return False, "Leaders don't change party."
+        if action == "recruit":
+            if not actor.faction:
+                return False, "You have no faction."
+            if target.party != actor.party:
+                return False, "Not in your party."
+            if target.faction == actor.faction:
+                return False, "Already in your faction."
+            if self.leaders_of(target):
+                return False, "They lead their own faction."
+        wait = self.action_cooldown(action, target)
+        if wait:
+            return False, f"Tried recently: {wait} more days."
+        return True, ""
+
+    def action_chance(self, action, actor, target):
+        """Percent chance the action works (talk always does)."""
+        if action == "talk":
+            return 100
+        opinion = self.opinion(target, actor)
+        receptive = PERSONALITY_RECEPTIVENESS.get(target.Personality, 0)
+        charm = actor.skill_politics / 4
+        if action == "approach":
+            chance = 50 + opinion / 2 + receptive + charm
+        elif action == "convert":
+            # Opportunists switch for advantage; the party-loyal and hotheads don't.
+            chance = 15 + opinion / 2 + receptive * 1.5 + charm - (target.party_loyalty - 50) * 0.6
+        elif action == "recruit":
+            faction = self.factions.get(target.faction)
+            leader = self._person(faction.leader_id) if faction is not None else None
+            tie = self.opinion(target, leader) / 4 if leader is not None else 0
+            chance = 35 + opinion / 2 + receptive + charm - tie
+        else:
+            return 0
+        return int(max(2, min(95, round(chance))))
+
+    def do_action(self, action, actor, target, roll=None):
+        """Try an action; returns ActionResult. roll (1-100) is for tests."""
+        ok, why = self.action_available(action, actor, target)
+        if not ok:
+            return ActionResult(False, why)
+        target.last_action_day[action] = self._today()
+        chance = self.action_chance(action, actor, target)
+        roll = random.randint(1, 100) if roll is None else roll
+        success = roll <= chance
+        name = f"{target.name} {target.familyName}"
+        handler = getattr(self, f"_action_{action}")
+        result = handler(actor, target, success, name)
+        if action != "talk":
+            self.add_log(target.nation, result.message)
+        return result
+
+    def _action_talk(self, actor, target, success, name):
+        target.playerInfo = min(100, target.playerInfo + random.randint(20, 35))
+        if self.opinion(target, actor) >= 0:
+            self.add_opinion_modifier(target, actor.id, "Good conversation", 5, months=6)
+        return ActionResult(True, f"You talk with {name}. {self.read_person(target)}")
+
+    def _action_approach(self, actor, target, success, name):
+        target.playerInfo = min(100, target.playerInfo + 10)
+        if success:
+            self.add_opinion_modifier(target, actor.id, "Befriended", 20, months=24)
+            return ActionResult(True, f"{name} warms to you.")
+        self.add_opinion_modifier(target, actor.id, "Rebuffed advances", -5, months=6)
+        return ActionResult(False, f"{name} keeps you at a distance.")
+
+    def _action_convert(self, actor, target, success, name):
+        if not success:
+            self.add_opinion_modifier(target, actor.id, "Pressured to switch sides", -15, months=12)
+            return ActionResult(False, f"{name} refuses to leave the {self.party_name(target.party)}.")
+        old_faction = target.faction
+        sim = self.simulation
+        if sim is not None:
+            for person in sim.people_manager.people_list[1:]:
+                if person is not None and person.faction == old_faction and person.id != target.id:
+                    self.add_opinion_modifier(person, target.id, "Turncoat", -30, months=24)
+        target.party = actor.party
+        target.faction = actor.faction if actor.faction else self.pick_faction(target)
+        target.party_loyalty = 40
+        self.add_opinion_modifier(target, actor.id, "Brought me over", 10, months=24)
+        return ActionResult(True, f"{name} joins the {self.party_name(actor.party)}!")
+
+    def _action_recruit(self, actor, target, success, name):
+        if not success:
+            self.add_opinion_modifier(target, actor.id, "Poached", -5, months=6)
+            return ActionResult(False, f"{name} stays with the {self.faction_name(target.faction)}.")
+        target.faction = actor.faction
+        self.add_opinion_modifier(target, actor.id, "Brought into the faction", 10, months=24)
+        return ActionResult(True, f"{name} joins the {self.faction_name(actor.faction)}.")
+
+    def read_person(self, person):
+        """What a conversation reveals about where someone stands."""
+        politics = self.nations.get(person.nation)
+        if politics is None or not person.party:
+            return "They have little interest in politics."
+        parts = []
+        if person.party != politics.ruling_party:
+            head = self._person(politics.head_of_state)
+            rival = self._person(self.parties[person.party].leader_id)
+            if head is not None and rival is not None and self.joins_rising(person, rival, head):
+                parts.append(f"They would follow {rival.name} {rival.familyName} if it came to arms.")
+            else:
+                parts.append("They grumble about the government but would not take up arms.")
+        elif person.loyalty < 40:
+            parts.append("Their loyalty to the government is wearing thin.")
+        else:
+            parts.append("They stand with the government.")
+        if person.party_loyalty < 40:
+            parts.append(f"Their heart isn't in the {self.party_name(person.party)}.")
+        elif person.party_loyalty > 80:
+            parts.append(f"They are {self.party_name(person.party)} to the bone.")
+        return " ".join(parts)
