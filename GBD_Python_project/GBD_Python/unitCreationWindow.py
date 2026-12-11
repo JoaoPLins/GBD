@@ -268,7 +268,7 @@ class UnitCreationWindow:
             target = 0
         starting = min(100, recruits, target)
         sim = self.game.simulation
-        player = sim.people_manager.get_person(1)
+        player = sim.people_manager.get_player()
         cost = sim.unit_creation_cost(target, self.type_code())
         have = int(player.influence_points) if player is not None else 0
         affordable = have >= cost

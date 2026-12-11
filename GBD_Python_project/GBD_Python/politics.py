@@ -266,6 +266,7 @@ class War:
 class PoliticsManager:
     def __init__(self, simulation=None):
         self.simulation = simulation
+        self.debug_eye = False       # debug EYE: the player knows everything about everyone
         self.parties = {}            # id -> Party
         self.factions = {}           # id -> Faction
         self._player_factions = {}   # tag -> the faction the player starts in
@@ -441,7 +442,7 @@ class PoliticsManager:
             person.faction = self.pick_faction(person)
 
         # The player may lead their faction (player_characters.json "leads_faction").
-        player = people_manager.get_person(1)
+        player = people_manager.get_player()
         if player is not None and getattr(player, "leads_faction", False):
             faction = self.factions.get(player.faction)
             if faction is not None:
@@ -618,6 +619,8 @@ class PoliticsManager:
         self.log.append((date, tag, message))
         del self.log[:-60]
         print(f"[POLITICS][{tag}] {message}")
+        if sim is not None:
+            sim.debug_note("log", tag, message)
 
     def loyalty_target(self, person, politics):
         if person.party == politics.ruling_party:
@@ -758,7 +761,7 @@ class PoliticsManager:
     def daily_tick(self):
         """The player's points refill, ongoing activities run."""
         sim = self.simulation
-        player = sim.people_manager.get_person(1) if sim is not None else None
+        player = sim.people_manager.get_player() if sim is not None else None
         if player is None or not player.alive:
             return
         player.action_points = min(AP_MAX, player.action_points + self.ap_per_day(player))
@@ -802,6 +805,10 @@ class PoliticsManager:
                 continue
             if random.random() < LEADER_CAMPAIGN_CHANCE:
                 results.append(self.campaign(leader))
+                if self.simulation is not None:
+                    result = results[-1]
+                    self.simulation.debug_note("act", tag, f"{leader.name} {leader.familyName} ({leader.id}) campaigns: "
+                                                           f"{getattr(result, 'message', '')}")
         return results
 
     # --- Ongoing ("keep at it") actions ----------------------------------------------
@@ -870,6 +877,12 @@ class PoliticsManager:
             done.append((action, actor, target, self._npc_act(action, actor, target)))
         if done:
             self._factions_changed()
+        if self.simulation is not None:
+            for action, actor, target, result in done:
+                who = f"{actor.name} {actor.familyName} ({actor.id})"
+                whom = f" -> {target.name} {target.familyName} ({target.id})" if target is not None else ""
+                outcome = "ok" if getattr(result, "success", False) else "failed"
+                self.simulation.debug_note("act", tag, f"{who} {action}{whom}: {outcome}. {getattr(result, 'message', '')}")
         return done
 
     def _npc_choose(self, actor, people, is_leader, politics):
@@ -999,6 +1012,8 @@ class PoliticsManager:
 
     def knows(self, actor, target):
         """Whether actor knows target's private loyalties."""
+        if self.debug_eye:
+            return True
         if target.id == actor.id or target.playerInfo >= KNOWN_INFO:
             return True
         if actor.faction and actor.faction == target.faction:
@@ -1013,7 +1028,7 @@ class PoliticsManager:
 
     def knowledge(self, actor, target):
         """0-100: how well actor (the player) knows target."""
-        if actor is None or target is None or actor.id == target.id:
+        if actor is None or target is None or actor.id == target.id or self.debug_eye:
             return 100
         known = int(getattr(target, "playerInfo", 0) or 0)
         floor = 0

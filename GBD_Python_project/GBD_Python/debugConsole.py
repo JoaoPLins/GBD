@@ -1,0 +1,331 @@
+"""Debug console: a bar opened with the ' key to send commands to the game engine.
+
+Type DEBUG on first; the other commands only work in debug mode.
+
+    DEBUG on|off   turn debug mode on or off
+    HELP           list the commands
+    TAG            show who you play
+    TAG <nation>   play a nation (as its army chief, or its best-known officer)
+    TAG <id>       play that person (and their nation)
+    FOG [on|off]   fog of war
+    REV [nation] [party]   the opposition rises now (default: your nation, first opposition party)
+    LOG [on|off]   every log message of every nation, to this console, the terminal and debug_log.txt
+    EYE [on|off]   see everything about everyone: loyalty, personality, opinions, skills
+    ACT [on|off]   show every action the other characters take (monthly politicking, campaigns)
+    CLEAR          clear the console
+"""
+from pathlib import Path
+
+import pygame
+
+import uiTheme as theme
+
+LOG_FILE = Path(__file__).resolve().parent.parent / "debug_log.txt"
+OUTPUT_LINES = 400          # lines the console keeps
+VISIBLE_LINES = 14
+HISTORY = 50                # commands kept for the up/down keys
+TOGGLE_KEYS = (pygame.K_QUOTE, pygame.K_BACKQUOTE)   # ' on US keyboards; the key left of 1 on ABNT2
+TOGGLE_CHARS = ("'", "`")
+
+INFO = (226, 220, 204)
+GOOD = (130, 200, 120)
+BAD = (226, 110, 96)
+DIM = (168, 162, 148)
+LOG_COLOR = (150, 180, 220)
+ACT_COLOR = (214, 190, 126)
+
+
+class DebugConsole:
+    def __init__(self, game):
+        self.game = game
+        self.open = False
+        self.enabled = False         # DEBUG on
+        self.text = ""
+        self.lines = []              # (text, colour)
+        self.history = []
+        self._history_at = None
+        self.scroll = 0
+        self.rect = None
+        self.show_log = False
+        self.show_act = False
+        self._font = None
+        self.commands = {
+            "HELP": self.cmd_help,
+            "TAG": self.cmd_tag,
+            "FOG": self.cmd_fog,
+            "REV": self.cmd_rev,
+            "LOG": self.cmd_log,
+            "EYE": self.cmd_eye,
+            "ACT": self.cmd_act,
+            "CLEAR": self.cmd_clear,
+        }
+        self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
+
+    # --- Plumbing ------------------------------------------------------------------
+
+    @property
+    def sim(self):
+        return self.game.simulation
+
+    def write(self, text, color=INFO):
+        for line in str(text).split("\n"):
+            self.lines.append((line, color))
+        del self.lines[:-OUTPUT_LINES]
+        self.scroll = 0
+
+    def _listen(self):
+        """Hook into the simulation's messages while LOG or ACT are on."""
+        self.sim.debug_sink = self.on_message if (self.show_log or self.show_act) else None
+
+    def on_message(self, kind, tag, text):
+        if kind == "log" and not self.show_log:
+            return
+        if kind == "act" and not self.show_act:
+            return
+        sim = self.sim
+        line = f"{sim.current_day}/{sim.current_month}/{sim.current_year} {sim.current_hour:02d}h [{tag}] {text}"
+        self.write(line, ACT_COLOR if kind == "act" else LOG_COLOR)
+        if self.show_log:
+            print(f"[DEBUG][{kind.upper()}] {line}")
+            try:
+                with open(LOG_FILE, "a", encoding="utf-8") as handle:
+                    handle.write(f"[{kind.upper()}] {line}\n")
+            except OSError:
+                pass
+
+    @staticmethod
+    def _switch(args, current):
+        """on / off / nothing (flip)."""
+        if args and args[0].upper() in ("ON", "1", "TRUE"):
+            return True
+        if args and args[0].upper() in ("OFF", "0", "FALSE"):
+            return False
+        return not current
+
+    # --- Keys ----------------------------------------------------------------------
+
+    def is_toggle(self, event):
+        return event.key in TOGGLE_KEYS or getattr(event, "unicode", "") in TOGGLE_CHARS
+
+    def handle_key(self, event):
+        """True when the console took the key."""
+        if self.is_toggle(event):
+            self.open = not self.open
+            return True
+        if not self.open:
+            return False
+        if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            line, self.text = self.text.strip(), ""
+            if line:
+                self.history.append(line)
+                del self.history[:-HISTORY]
+                self.execute(line)
+            self._history_at = None
+        elif event.key == pygame.K_ESCAPE:
+            self.open = False
+        elif event.key == pygame.K_BACKSPACE:
+            self.text = self.text[:-1]
+        elif event.key in (pygame.K_UP, pygame.K_DOWN) and self.history:
+            if self._history_at is None:
+                self._history_at = len(self.history)
+            step = -1 if event.key == pygame.K_UP else 1
+            self._history_at = max(0, min(len(self.history), self._history_at + step))
+            self.text = self.history[self._history_at] if self._history_at < len(self.history) else ""
+        elif event.key == pygame.K_PAGEUP:
+            self.scroll = min(max(0, len(self.lines) - VISIBLE_LINES), self.scroll + VISIBLE_LINES // 2)
+        elif event.key == pygame.K_PAGEDOWN:
+            self.scroll = max(0, self.scroll - VISIBLE_LINES // 2)
+        elif event.unicode and event.unicode.isprintable():
+            self.text += event.unicode
+        return True                  # while open, every key is typing
+
+    def handle_wheel(self, dy):
+        if self.open:
+            self.scroll = max(0, min(max(0, len(self.lines) - VISIBLE_LINES), self.scroll - dy))
+
+    def blocks(self, pos):
+        return self.open and self.rect is not None and self.rect.collidepoint(pos)
+
+    # --- Commands --------------------------------------------------------------------
+
+    def execute(self, line):
+        self.write(f"> {line}", DIM)
+        words = line.split()
+        name, args = words[0].upper(), words[1:]
+        if name == "DEBUG":
+            self.enabled = self._switch(args, self.enabled)
+            self.write(f"Debug mode {'on' if self.enabled else 'off'}.", GOOD if self.enabled else INFO)
+            return
+        command = self.commands.get(name)
+        if command is None:
+            self.write(f"Unknown command {name}. HELP lists them.", BAD)
+            return
+        if not self.enabled and name != "HELP":
+            self.write("Debug mode is off: type DEBUG on first.", BAD)
+            return
+        try:
+            with self.sim.state_lock:
+                command(args)
+        except Exception as exc:     # a bad command must not take the game down
+            self.write(f"{name} failed: {exc!r}", BAD)
+
+    def cmd_help(self, args):
+        self.write(__doc__.split("\n\n", 2)[2].rstrip(), INFO)
+
+    def cmd_clear(self, args):
+        self.lines = []
+
+    def cmd_tag(self, args):
+        sim = self.sim
+        people = sim.people_manager
+        if not args:
+            player = people.get_player()
+            who = f"{player.name} {player.familyName} ({player.id})" if player is not None else "nobody"
+            self.write(f"You play {sim.player_nation} as {who}.")
+            return
+        target = args[0]
+        if target.isdigit():
+            person = people.get_person(int(target))
+            if person is None or not person.alive:
+                self.write(f"No living person {target}.", BAD)
+                return
+        else:
+            tag = target.upper()
+            if sim.nation_manager.get_nation(tag) is None:
+                self.write(f"No nation {tag}.", BAD)
+                return
+            person = self._leader_of(tag)
+            if person is None:
+                self.write(f"{tag} has nobody to play.", BAD)
+                return
+        people.set_player(person)
+        sim.set_player_nation(person.nation, message=None)
+        self.game._on_player_nation_changed(person.nation)
+        self.write(f"You now play {person.nation} as {person.name} {person.familyName} ({person.id}).", GOOD)
+
+    def _leader_of(self, tag):
+        """The person to play a nation as: the commander of its Main HQ, else its most
+        influential adult officer, else its most influential adult."""
+        sim = self.sim
+        hq = sim._find_main_hq_unit_for_nation(tag)
+        leader = sim.people_manager.get_person(getattr(hq, "leader_id", 0) or 0) if hq is not None else None
+        if leader is not None and leader.alive:
+            return leader
+        adults = [p for p in sim.people_manager.people_list[1:]
+                  if p is not None and p.alive and p.nation == tag and p.age >= 18]
+        officers = [p for p in adults if p.type == 1]
+        pool = officers or adults
+        return max(pool, key=lambda p: p.influence) if pool else None
+
+    def cmd_fog(self, args):
+        graphics = self.game.graphics
+        on = self._switch(args, bool(graphics.fog_of_war))
+        graphics.fog_of_war = 1 if on else 0
+        self.write(f"Fog of war {'on' if on else 'off'}.", GOOD)
+
+    def cmd_rev(self, args):
+        sim = self.sim
+        tag = args[0].upper() if args else sim._get_root_nation_tag(sim.player_nation)
+        politics = sim.politics.nation_politics(tag)
+        if politics is None:
+            self.write(f"{tag} has no parties to rise.", BAD)
+            return
+        if politics.civil_war is not None:
+            self.write(f"{tag} is already in a civil war.", BAD)
+            return
+        candidates = politics.opposition()
+        if len(args) > 1:
+            wanted = args[1].upper()
+            candidates = [p for p in candidates
+                          if str(p) == wanted or str(getattr(sim.politics.party(p), "short", "")).upper() == wanted]
+        if not candidates:
+            self.write(f"No opposition party in {tag} to rise.", BAD)
+            return
+        party_id = candidates[0]
+        party = sim.politics.party(party_id)
+        war = sim.start_civil_war(tag, party_id)
+        if war is None:
+            self.write(f"The {getattr(party, 'name', party_id)} could not rise in {tag}.", BAD)
+        else:
+            self.write(f"The {getattr(party, 'name', party_id)} rises in {tag}: {war.name}.", GOOD)
+
+    def cmd_log(self, args):
+        self.show_log = self._switch(args, self.show_log)
+        self._listen()
+        if not self.show_log:
+            self.write("Log off.", GOOD)
+            return
+        self.write(f"Log on: every message goes here, to the terminal and to {LOG_FILE}.", GOOD)
+        sim = self.sim
+        backlog = [(date, tag, text) for date, tag, text in getattr(sim.politics, "log", [])]
+        seen = {text for _, _, text in backlog}
+        backlog += [r for r in getattr(sim.combat, "reports", []) if r[2] not in seen]
+        try:
+            with open(LOG_FILE, "a", encoding="utf-8") as handle:
+                handle.write("--- backlog ---\n")
+                for date, tag, text in backlog:
+                    handle.write(f"[LOG] {date} [{tag}] {text}\n")
+        except OSError:
+            pass
+        for date, tag, text in backlog:
+            line = f"{date} [{tag}] {text}"
+            print(f"[DEBUG][LOG] {line}")
+            self.write(line, LOG_COLOR)
+
+    def cmd_eye(self, args):
+        politics = self.sim.politics
+        politics.debug_eye = self._switch(args, politics.debug_eye)
+        self.write(f"Eye {'on: you see everything about everyone' if politics.debug_eye else 'off'}.", GOOD)
+
+    def cmd_act(self, args):
+        self.show_act = self._switch(args, self.show_act)
+        self._listen()
+        self.write("Act on: characters' actions show here as they happen (politics runs monthly)."
+                   if self.show_act else "Act off.", GOOD)
+
+    # --- Drawing -------------------------------------------------------------------------
+
+    def draw(self, screen):
+        if not self.open:
+            self.rect = None
+            return
+        if self._font is None:
+            self._font = pygame.font.SysFont("consolas,dejavusansmono,couriernew,monospace", 15)
+        font = self._font
+        line_h = font.get_linesize()
+        width = screen.get_width()
+        height = line_h * (VISIBLE_LINES + 1) + 14
+        self.rect = pygame.Rect(0, screen.get_height() - height, width, height)
+        panel = pygame.Surface(self.rect.size, pygame.SRCALPHA)
+        panel.fill((16, 17, 18, 225))
+        screen.blit(panel, self.rect.topleft)
+        pygame.draw.line(screen, theme.PANEL_HEADER, self.rect.topleft, self.rect.topright, 1)
+
+        # Wrap long lines to the width of the bar (the font is monospaced).
+        per_line = max(20, (width - 16) // max(1, font.size("M")[0]))
+        end = len(self.lines) - self.scroll
+        shown = []
+        for text, color in reversed(self.lines[max(0, end - VISIBLE_LINES):end]):
+            pieces = [text[i:i + per_line] for i in range(0, len(text), per_line)] or [""]
+            shown[:0] = [(piece if i == 0 else "  " + piece, color) for i, piece in enumerate(pieces)]
+            if len(shown) >= VISIBLE_LINES:
+                break
+        shown = shown[-VISIBLE_LINES:]
+        y = self.rect.top + 4
+        for text, color in shown:
+            screen.blit(font.render(text, True, color), (8, y))
+            y += line_h
+
+        mode = "DEBUG" if self.enabled else "debug off"
+        flags = " ".join(f for f, on in (("LOG", self.show_log), ("ACT", self.show_act),
+                                         ("EYE", self.sim.politics.debug_eye),
+                                         ("NOFOG", not self.game.graphics.fog_of_war)) if on)
+        status = font.render(f"{mode} {flags}".strip(), True, GOOD if self.enabled else DIM)
+        input_y = self.rect.bottom - line_h - 4
+        pygame.draw.line(screen, (60, 62, 64), (0, input_y - 3), (width, input_y - 3), 1)
+        cursor = "_" if (pygame.time.get_ticks() // 500) % 2 == 0 else " "
+        screen.blit(font.render(f"] {self.text}{cursor}", True, INFO), (8, input_y))
+        screen.blit(status, (width - status.get_width() - 10, input_y))
+        if self.scroll:
+            more = font.render(f"-- {self.scroll} lines below (PgDn) --", True, DIM)
+            screen.blit(more, (width - more.get_width() - 10, self.rect.top + 4))

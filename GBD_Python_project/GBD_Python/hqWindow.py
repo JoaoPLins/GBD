@@ -52,7 +52,7 @@ class HQWindow(LogisticsWindow):
 
     def player(self):
         sim = self.simulation()
-        return sim.people_manager.get_person(1) if sim is not None else None
+        return sim.people_manager.get_player() if sim is not None else None
 
     def close(self) -> None:
         super().close()

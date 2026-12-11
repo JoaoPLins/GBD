@@ -46,7 +46,7 @@ class PoliticsWindow(LogisticsWindow):
         """The player changes party. Their old comrades remember it."""
         sim = self.game.simulation
         manager = self.politics()
-        player = sim.people_manager.get_person(1)
+        player = sim.people_manager.get_player()
         if player is None or player.party == party_id:
             return
         with sim.state_lock:
@@ -62,7 +62,7 @@ class PoliticsWindow(LogisticsWindow):
     def lobby(self):
         sim = self.game.simulation
         with sim.state_lock:
-            self.politics().campaign(sim.people_manager.get_person(1))
+            self.politics().campaign(sim.people_manager.get_player())
 
     # --- Sections -----------------------------------------------------------
 
@@ -144,7 +144,7 @@ class PoliticsWindow(LogisticsWindow):
         y += line_h + 4
 
         # The player's party, and a way to change it while there is peace.
-        player = sim.people_manager.get_person(1)
+        player = sim.people_manager.get_player()
         if player is not None:
             self._text("Your party", (area.left, y), theme.PANEL_TEXT_DIM, width=120)
             party = manager.party(player.party)
@@ -218,9 +218,9 @@ class PoliticsWindow(LogisticsWindow):
 
     def _draw_people(self, area, manager, politics):
         sim = self.game.simulation
-        player = sim.people_manager.get_person(1)
+        player = sim.people_manager.get_player()
         people = [p for p in sim.people_manager.people_list[1:]
-                  if p is not None and p.alive and p.nation == politics.tag and p.age >= 18 and p.id != 1
+                  if p is not None and p.alive and p.nation == politics.tag and p.age >= 18 and p.id != sim.people_manager.player_id
                   and p.type in (1, 3, 4, 5)]
         people.sort(key=lambda p: -manager.sort_value(player, p, p.influence, "influence"))
         font_w = self.graphics.ui_font.size("0")[0]

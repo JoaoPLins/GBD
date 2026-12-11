@@ -226,7 +226,9 @@ class CombatManager:
         self.reports.append((f"{sim.current_day} {sim.current_month}/{sim.current_year}", tag, text))
         del self.reports[:-200]
         if public and getattr(sim, "politics", None) is not None:
-            sim.politics.add_log(tag, text)
+            sim.politics.add_log(tag, text)       # the politics log passes it on to the debug console
+        elif hasattr(sim, "debug_note"):
+            sim.debug_note("log", tag, text)
 
     def _date(self):
         sim = self.sim

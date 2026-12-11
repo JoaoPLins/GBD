@@ -111,6 +111,7 @@ class Simulation(threading.Thread):
 		self.generate_people()
 		self.wars = []
 		self.on_player_nation_changed = None   # set by Game: called with the new tag
+		self.debug_sink = None                 # set by the debug console: called with (kind, tag, text)
 		self.politics = PoliticsManager(self).load()
 		self.politics.load_province_support(self.game_map)
 		self.politics.setup_people(self.people_manager, self.game_map)
@@ -1546,7 +1547,7 @@ class Simulation(threading.Thread):
 		return False
 
 	def _hq_replace_command(self, hq, leader, under):
-		player = self.people_manager.get_person(1)
+		player = self.people_manager.get_player()
 		for unit in under:
 			current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 			if current is None or current.Personality == 0 or current.id == leader.id:
@@ -1761,7 +1762,7 @@ class Simulation(threading.Thread):
 
 	def _fit_player_rank(self):
 		"""The player holds at least the rank their command needs."""
-		player = self.people_manager.get_person(1)
+		player = self.people_manager.get_player()
 		unit = self._find_unit_by_id(getattr(player, "Unit", 0)) if player is not None else None
 		if unit is not None and (player.rank or 0) < self.required_rank(unit):
 			ranks.set_rank(player, self.required_rank(unit))
@@ -2051,7 +2052,7 @@ class Simulation(threading.Thread):
 			self._staff_go_over(nation_tag, rebel_tag, party_id, rebel_leader, head_of_state)
 
 			# 4. The player follows their own party.
-			player = people.get_person(1)
+			player = people.get_player()
 			if self.player_nation == nation_tag and player is not None and player.party == party_id:
 				self.set_player_nation(rebel_tag)
 
@@ -2130,13 +2131,23 @@ class Simulation(threading.Thread):
 		self.initialize_logistics()
 		self.nation_ais = create_nation_ais(self)
 
-	def set_player_nation(self, tag):
+	def debug_note(self, kind, tag, text):
+		"""Pass a message to the debug console, if one listens. kind: "log" or "act"."""
+		sink = self.debug_sink
+		if sink is not None:
+			try:
+				sink(kind, tag, text)
+			except Exception as exc:     # the console must never break the game
+				print(f"[DEBUG] console error: {exc}")
+
+	def set_player_nation(self, tag, message="You follow your party."):
 		"""Switch the nation the player plays (following their party in a civil war)."""
 		if tag == self.player_nation:
 			return
 		self.player_nation = tag
 		self.nation_ais = create_nation_ais(self)
-		self.politics.add_log(tag, "You follow your party.")
+		if message:
+			self.politics.add_log(tag, message)
 		if callable(self.on_player_nation_changed):
 			self.on_player_nation_changed(tag)
 
@@ -2308,7 +2319,7 @@ class Simulation(threading.Thread):
 					
 	def set_player_job(self):
 		"""Assign the player person to the nation's Main HQ and set that unit's leader."""
-		player = self.people_manager.get_person(1)  # Player is created first.
+		player = self.people_manager.get_player()  # Player is created first.
 		if player is None:
 			return False
 

@@ -120,6 +120,9 @@ class FakePeople:
     def get_person(self, person_id):
         return self.player
 
+    def get_player(self):
+        return self.player
+
 
 class FakeSimulation:
     def __init__(self, player):

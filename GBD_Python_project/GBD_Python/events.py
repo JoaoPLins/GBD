@@ -93,7 +93,7 @@ class EventManager:
 
     def player_nation(self):
         """The nation whose events reach the player (rebel players keep their old nation's politics)."""
-        player = self.simulation.people_manager.get_person(1)
+        player = self.simulation.people_manager.get_player()
         return player.nation if player is not None else ""
 
     def conditions_hold(self, event, tag):
@@ -108,7 +108,7 @@ class EventManager:
         if politics.balance < c.get("min_balance", -1e9) or politics.balance > c.get("max_balance", 1e9):
             return False
         if "player_party" in c:
-            player = self.simulation.people_manager.get_person(1)
+            player = self.simulation.people_manager.get_player()
             if player is None or player.party != c["player_party"] or player.nation != tag:
                 return False
         return True
@@ -165,7 +165,7 @@ class EventManager:
         option = fired.event.options[max(0, min(index, len(fired.event.options) - 1))]
         manager = self._politics()
         politics = manager.nation_politics(fired.nation)
-        player = self.simulation.people_manager.get_person(1)
+        player = self.simulation.people_manager.get_player()
         effects = option.effects
         if politics is not None:
             if "tension" in effects:

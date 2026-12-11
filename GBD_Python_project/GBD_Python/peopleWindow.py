@@ -45,7 +45,7 @@ class PeopleWindow(LogisticsWindow):
 
     def player(self):
         manager = self.people_manager()
-        return manager.get_person(1) if manager is not None else None
+        return manager.get_player() if manager is not None else None
 
     def nation_tag(self):
         """The player's nation, or the one a rebel player broke away from (people keep their nation)."""
@@ -108,7 +108,7 @@ class PeopleWindow(LogisticsWindow):
         if manager is None or not tag:
             return []
         people = [p for p in manager.people_list[1:]
-                  if p is not None and p.alive and p.nation == tag and p.age >= 16 and p.id != 1]
+                  if p is not None and p.alive and p.nation == tag and p.age >= 16 and p.id != manager.player_id]
         if self.filter == "province":
             people = [p for p in people if p.home == self.province_id or p.location == self.province_id]
         elif self.filter == "faction" and player is not None:

@@ -38,6 +38,7 @@ class PeopleManager:
         #self.people = {} # dictionary to store people objects with their id think it might be useful? not sure yet. crossed out cuz it might just be a waste of space.
         self.people_list = [0] # list to store people objects for easy access and iteration
         self.counter = 1
+        self.player_id = 1     # the person the player plays (the debug TAG command can change it)
         
         self.Active_rolling = 1
 
@@ -147,7 +148,7 @@ class PeopleManager:
     def give_player_job(self,unit_id,job):
         
         #this will give the player the job.
-        person = self.get_person(1) # player is always person 1
+        person = self.get_player()
         if person is not None:
             person.give_job(job)
             person.Unit = unit_id    
@@ -246,6 +247,22 @@ class PeopleManager:
         getattr(self, f"people_{self.current_month}").append(person)
         self.people_alive += 1
         self.counter += 1
+        return person
+
+    def get_player(self):
+        return self.get_person(self.player_id)
+
+    def set_player(self, person):
+        """Play as another person. The player is marked by Personality 0: the old player
+        gets back a personality of their own, the new one keeps theirs for when they're left."""
+        old = self.get_player()
+        if old is person:
+            return person
+        if old is not None:
+            old.Personality = getattr(old, "npc_personality", 0) or 3
+        person.npc_personality = person.Personality
+        person.Personality = 0
+        self.player_id = person.id
         return person
 
     def get_person(self, id):

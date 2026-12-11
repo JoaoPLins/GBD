@@ -1566,7 +1566,7 @@ class Graphics:
         """The player's action and influence points, just left of the date."""
         sim = getattr(self.game, "simulation", None)
         politics = getattr(sim, "politics", None)
-        player = sim.people_manager.get_person(1) if sim is not None else None
+        player = sim.people_manager.get_player() if sim is not None else None
         if politics is None or player is None:
             return
         font = self.ui_font
@@ -2223,6 +2223,9 @@ class Graphics:
         self._draw_ui_overlay()
         self.unit_creation_window.draw()
         self.event_window.draw()
+        console = getattr(self.game, "debug_console", None)
+        if console is not None:
+            console.draw(self.screen)
 
         if getattr(self.game, "_drag_select_active", False):
             start = getattr(self.game, "_drag_select_start", None)
