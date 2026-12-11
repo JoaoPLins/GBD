@@ -11,6 +11,7 @@ from equipment import load_equipment
 from nations import Nation
 from politics import PoliticsManager, War
 from events import EventManager
+from combat import CombatManager
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -126,6 +127,8 @@ class Simulation(threading.Thread):
 			if hasattr(unit, "officers"):         # tests may use stand-in units
 				self.update_leadership(unit)
 		self.start_logistics()
+		self.combat = CombatManager(self)
+		self.combat.issue_basic_load(self._all_units())
 		self.nation_ais = create_nation_ais(self)
 
 		self.debug_logistics()
@@ -212,11 +215,11 @@ class Simulation(threading.Thread):
 		self._process_movements()
 		self._process_train_movements()
 		self.Unit_spotting()
+		with self._state_lock:
+			self.combat.tick()
 		self.Unit_tick()
 		self.train_tick()
 		self.Autonumous_logi()
-
-		#self.combat()
 
 	#this might require a name change
 	def _process_mobilization(self) -> None:
@@ -516,8 +519,7 @@ class Simulation(threading.Thread):
 							unit.spoted_by.remove(spotter_id)
 						continue
 					if unit_looking.location == next_province_id:
-						#maybe fire battle, lets see for now 
-						print("hi, battle may occur to be implemented")
+						pass   # marching into the spotter: combat.CombatManager.find_battles opens the battle
 					elif unit.location == unit_looking.location:
 						print("unit see the other unit running away")
 					else:
@@ -527,8 +529,10 @@ class Simulation(threading.Thread):
 						print(f"{unit_looking.name} no longer spots {unit.name} after it moved to province {next_province_id}.")
 				for aspoted in unit.units_spoted:
 					theUnit = self._find_unit_by_id(aspoted)
+					if theUnit is None:
+						continue
 					if theUnit.location == next_province_id:
-						print("wow a battle might start! cool.")
+						pass   # combat.CombatManager.find_battles opens the battle
 					elif theUnit.location == unit.location:
 						print(f"{unit.name} is still spotting {theUnit.name} after it moved to province {next_province_id} running away.")
 					else:

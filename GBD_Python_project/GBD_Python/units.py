@@ -67,6 +67,7 @@ class Unit:
         self.morale = 100
         self.organization = 100
         self.experience = 0
+        self.losses = 0            # soldiers lost in battle
         self.units_spoted = []
         self.spotting_quality = []
         self.spoted_by = []
@@ -282,8 +283,7 @@ class Unit:
 
             self.soldiers += soldiers_delta
             self.reserve -= soldiers_delta
-            if self.organization < 100:
-                self.organization += 1
+            # Organization comes back with time (combat.CombatManager.regain), not while mobilizing.
             
 
 

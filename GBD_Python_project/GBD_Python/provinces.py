@@ -373,6 +373,20 @@ class Province:
     def kill_soldiers(self, soldiers):
         self.province_soldiers -= soldiers
     
+    def take_ammo(self, amount):
+        """Take up to amount of ammo from the buildings' stores; returns what was taken."""
+        taken = 0
+        for building in self.buildings:
+            if taken >= amount:
+                break
+            stored = int(getattr(building, "ammo_storage", 0) or 0)
+            take = min(stored, amount - taken)
+            if take > 0:
+                building.ammo_storage = stored - take
+                taken += take
+        self.ammo = sum(int(getattr(b, "ammo_storage", 0) or 0) for b in self.buildings)
+        return taken
+
     def transfer_suply(self, suply):
         self.suply -= suply        
 

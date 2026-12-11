@@ -1,0 +1,803 @@
+"""Land battles, fought one hour at a time.
+
+When a battle starts
+    Two units of nations at war stand in the same province, or a unit is marching into a
+    province held by the enemy (it engages from the next province, at long range). A unit
+    in the next province that isn't moving toward the enemy starts nothing.
+
+Decision turn
+    The first hour each commander picks a stance: attacking (10), defending (5) or
+    guerrilla/recon (9), from the odds as they see them, their personality and their
+    military skill. Better commanders guess the enemy's size better. A loyal commander
+    keeps a stance their superiors already gave the unit; the player's own units keep theirs.
+
+Distance
+    Set from both commanders' skill: a better defender keeps the enemy further away. A unit
+    still marching in from the next province is far away whoever commands it. Attackers close
+    the distance each hour; guerrillas open it.
+
+Each hour
+    1. Sight: a unit only fires at what it sees. A guerrilla rolls to stay hidden; the bigger
+       it is, the worse the roll, and the bigger the unit looking for it, the better it looks.
+    2. Time of day: night cuts sight and fire; guns don't fire in the dark.
+    3. Artillery fires first, if the unit has guns, shells and a target in range.
+    4. Under DIRECT_RANGE both sides fire their rifles: soldiers x direct damage, at a rate
+       set by both sides' stances, aimed by how well they see the enemy. The two volleys are
+       compared: the side that fires more suppresses the other.
+    5. Deaths are taken from the soldiers, added to the losses, and cost morale and
+       organization. A unit that breaks falls back to a safe neighbouring province.
+
+Organization comes back by itself, an hour at a time, except for units that are quartered,
+mobilizing, fighting or out of supply.
+"""
+import random
+from collections import defaultdict
+
+ATTACK, DEFEND, GUERRILLA = 10, 5, 9
+STANCES = (ATTACK, DEFEND, GUERRILLA)
+STANCE_NAMES = {ATTACK: "attack", DEFEND: "defend", GUERRILLA: "guerrilla/recon"}
+
+# Units that never pick a fight: logistics columns and HQs only ever defend.
+NON_COMBAT_TYPES = (4, 5)
+ARTILLERY_TYPE = 3        # equipment type of guns (equipment.csv)
+
+# Distances, in rough tens of metres.
+DIRECT_RANGE = 100        # rifles reach under this
+ARTILLERY_RANGE = 700     # guns reach under this
+APPROACH_DISTANCE = 450   # a unit marching in from the next province starts this far, at least
+APPROACH_PER_TICK = 20    # ... plus this for each hour it still has to march
+MIN_DISTANCE = 20
+ADVANCE_PER_HOUR = 35     # how far a fully organized attacker closes in an hour of daylight
+GUERRILLA_WITHDRAW = 10   # how far a guerrilla side opens the gap each hour
+NO_COMMANDER_SKILL = 40
+
+# Fire.
+LETHALITY = 0.003         # deaths per point of effective direct fire
+ARTILLERY_LETHALITY = 0.35
+UNARMED_DD = 1            # direct damage per soldier with no weapon on record
+AMMO_PER_SOLDIER = 10     # a unit's basic load: hours of hard firing it carries
+SHELLS_PER_GUN = 40
+SHELLS_PER_GUN_HOUR = 4
+OUT_OF_AMMO_FIRE = 0.1    # bayonets and the last rounds
+
+# Ammo fired per soldier per hour, by the unit's stance and whether the enemy attacks.
+FIRE_RATE_ATTACKING = 1.0
+FIRE_RATE_DEFENDING = 0.8     # the enemy is coming on
+FIRE_RATE_BOTH_DEFENDING = 0.2
+FIRE_RATE_GUERRILLA = 0.3
+FIRE_RATE_OTHER = 0.5         # caught marching, resting...
+
+# How much of the enemy's fire a unit takes, by stance.
+EXPOSURE = {ATTACK: 1.2, DEFEND: 0.7, GUERRILLA: 0.5, 6: 0.6, 2: 1.3, 11: 1.3}
+TERRAIN_COVER = {1: 1.0, 2: 0.85, 3: 0.7}   # plains, hills, mountains
+
+# Morale and organization.
+MORALE_PER_LOSS = 300     # losing 3% of the unit in an hour costs 9 morale
+ORG_PER_LOSS = 200
+ORG_PER_HOUR_FIGHTING = 1
+BREAK_MORALE = 20
+BREAK_ORGANIZATION = 10
+ORG_REGAIN_PER_HOUR = 1
+MORALE_REGAIN_EVERY = 4   # hours between each point of morale coming back
+NO_REGAIN_STATUSES = (2, 11)   # quartered, mobilizing
+
+# Battle rhythm.
+REDECIDE_HOURS = 6        # commanders look at the fight again this often
+STANDOFF_HOURS = 12       # with nobody attacking this long, the weaker side pulls out
+NO_AMMO_ODDS = 0.3        # how a commander weighs their odds with empty pouches
+
+
+def light(hour):
+    """How much the hour lets soldiers see: 1 by day, less at dawn and dusk, little at night."""
+    if 6 <= hour < 19:
+        return 1.0
+    if hour in (5, 19, 20):
+        return 0.7
+    return 0.3
+
+
+class Battle:
+    def __init__(self, battle_id, province_id, tag_a, tag_b):
+        self.id = battle_id
+        self.province_id = province_id
+        self.tags = {"a": tag_a, "b": tag_b}
+        self.sides = {"a": [], "b": []}       # unit ids
+        self.stance = {}                      # unit id -> stance chosen in the decision turn
+        self.approaching = set()              # unit ids still marching in from the next province
+        self.distance = None
+        self.close = False                    # True once both sides stand in the province
+        self.losses = defaultdict(int)        # unit id -> soldiers lost here
+        self.side_losses = {"a": 0, "b": 0}
+        self.hours = 0
+        self.quiet_hours = 0                  # hours in a row with nobody attacking
+        self.orders = {}                      # unit id -> stance it had before the battle
+        self.decided_at = {}                  # unit id -> battle hour of its last decision
+        self.active = True
+        self.winner = None
+        self.name = f"Battle of {province_id}"
+
+    def side_of(self, unit_id):
+        for key, ids in self.sides.items():
+            if unit_id in ids:
+                return key
+        return None
+
+    def members(self):
+        return self.sides["a"] + self.sides["b"]
+
+    @staticmethod
+    def other(side):
+        return "b" if side == "a" else "a"
+
+
+class CombatManager:
+    def __init__(self, simulation):
+        self.sim = simulation
+        self.battles = {}         # province id -> active Battle
+        self.unit_battle = {}     # unit id -> province id of its battle
+        self.finished = []        # ended battles, newest last
+        self.reports = []         # (date, nation tag, text), newest last
+        self.war_losses = defaultdict(int)   # root nation tag -> soldiers lost in battle
+        self.retreating = {}      # unit id -> province it falls back to; can't be caught meanwhile
+        self._next_id = 1
+
+    # --- Helpers ------------------------------------------------------------
+
+    def _root(self, tag):
+        return self.sim._get_root_nation_tag(tag)
+
+    def _commander(self, unit):
+        return self.sim.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+
+    def _skill(self, unit):
+        person = self._commander(unit)
+        return getattr(person, "skill_army", NO_COMMANDER_SKILL) if person is not None else NO_COMMANDER_SKILL
+
+    def _name(self, unit):
+        return getattr(unit, "name", str(unit.id))
+
+    def report(self, tag, text, public=False):
+        sim = self.sim
+        tag = self._root(tag)
+        self.reports.append((f"{sim.current_day} {sim.current_month}/{sim.current_year}", tag, text))
+        del self.reports[:-200]
+        if public and getattr(sim, "politics", None) is not None:
+            sim.politics.add_log(tag, text)
+
+    def _province_name(self, province_id):
+        province = self.sim.game_map.get_province_object_by_id(province_id)
+        return getattr(province, "name", None) or str(province_id)
+
+    @staticmethod
+    def can_fight(unit):
+        return getattr(unit, "soldiers", 0) > 0 and getattr(unit, "status", 0) != 0
+
+    def in_battle(self, unit_id):
+        return unit_id in self.unit_battle
+
+    def battle_of(self, unit_id):
+        return self.battles.get(self.unit_battle.get(unit_id))
+
+    # --- Ammo ---------------------------------------------------------------
+
+    @staticmethod
+    def guns(unit, equipment_types):
+        total = 0
+        for eq_id, count in getattr(unit, "equipment", {}).items():
+            eq = equipment_types.get(eq_id)
+            if eq is not None and eq.type == ARTILLERY_TYPE:
+                total += count
+        return total
+
+    def ammo_load(self, unit):
+        """Ammo a unit carries when full: rounds for every soldier and shells for every gun."""
+        return (int(getattr(unit, "soldiers", 0) or 0) * AMMO_PER_SOLDIER
+                + self.guns(unit, self.sim.equipment_types) * SHELLS_PER_GUN)
+
+    def issue_basic_load(self, units):
+        for unit in units:
+            unit.ammo = max(int(getattr(unit, "ammo", 0) or 0), self.ammo_load(unit))
+
+    def refill_ammo(self):
+        """Once a day units top up their ammo from the arsenals of the province they stand in."""
+        for unit in self.sim._all_units():
+            if not self.can_fight(unit) or self.in_battle(unit.id):
+                continue
+            short = self.ammo_load(unit) - int(getattr(unit, "ammo", 0) or 0)
+            if short <= 0:
+                continue
+            province = self.sim.game_map.get_province_object_by_id(unit.location)
+            if province is None or not hasattr(province, "take_ammo"):
+                continue
+            if province.controller and self._root(province.controller) != self._root(unit.nation):
+                continue
+            unit.ammo = int(getattr(unit, "ammo", 0) or 0) + province.take_ammo(short)
+
+    # --- Organization -------------------------------------------------------
+
+    def regain(self, hour):
+        """Every unit slowly gets its organization (and morale) back, except while quartered,
+        mobilizing, fighting or hungry. Marching units regain at half speed."""
+        for unit in self.sim._all_units():
+            if not hasattr(unit, "organization") or self.in_battle(unit.id) or getattr(unit, "out_of_supply", False):
+                continue
+            status = getattr(unit, "status", 1)
+            if status in NO_REGAIN_STATUSES:
+                continue
+            if unit.organization < 100 and (status != 3 or hour % 2 == 0):
+                unit.organization = min(100, unit.organization + ORG_REGAIN_PER_HOUR)
+            if unit.morale < 100 and hour % MORALE_REGAIN_EVERY == 0:
+                unit.morale = min(100, unit.morale + 1)
+            if status == 8 and unit.organization > 25 and self.sim._find_movement_index(unit.id) is None:
+                unit.update_status(1)    # pulled itself back together
+
+    # --- Finding battles ----------------------------------------------------
+
+    def _enemy_pair(self, unit_a, unit_b):
+        return self.sim.at_war(unit_a.nation, unit_b.nation)
+
+    def _next_province(self, unit):
+        sim = self.sim
+        if getattr(unit, "status", 0) not in (3, 4):
+            return None
+        idx = sim._find_movement_index(unit.id)
+        if idx is None:
+            return None
+        movement = sim.moviment_list[idx]
+        return movement[1] if len(movement) > 1 else None
+
+    def find_battles(self):
+        for unit_id, refuge in list(self.retreating.items()):
+            unit = self.sim._find_unit_by_id(unit_id)
+            if unit is None or unit.location == refuge or self.sim._find_movement_index(unit_id) is None:
+                del self.retreating[unit_id]
+        by_location = defaultdict(list)
+        for unit in self.sim._all_units():
+            if self.can_fight(unit) and unit.id not in self.retreating:
+                by_location[unit.location].append(unit)
+
+        for province_id, units in by_location.items():
+            for i, unit in enumerate(units):
+                for other in units[i + 1:]:
+                    if self._enemy_pair(unit, other):
+                        self._join(province_id, unit, other)
+
+        for units in list(by_location.values()):
+            for unit in units:
+                target = self._next_province(unit)
+                if target is None:
+                    continue
+                for other in by_location.get(target, []):
+                    if self._enemy_pair(unit, other):
+                        self._join(target, other, unit, approaching=True)
+
+    def _join(self, province_id, defender, newcomer, approaching=False):
+        """Put both units in the battle at province_id, opening it if there is none."""
+        battle = self.battles.get(province_id)
+        if battle is None:
+            battle = Battle(self._next_id, province_id, self._root(defender.nation), self._root(newcomer.nation))
+            battle.name = f"Battle of {self._province_name(province_id)}"
+            self._next_id += 1
+            self.battles[province_id] = battle
+            for tag in battle.tags.values():
+                self.report(tag, f"{battle.name}: {self._name(newcomer)} meets {self._name(defender)}.", public=True)
+        for unit, is_approaching in ((defender, False), (newcomer, approaching)):
+            side = self._side_for(battle, unit)
+            if side is None:
+                continue
+            if self.unit_battle.get(unit.id) not in (None, province_id):
+                continue           # already fighting elsewhere
+            if unit.id not in battle.sides[side]:
+                battle.sides[side].append(unit.id)
+                self.unit_battle[unit.id] = province_id
+            if is_approaching:
+                battle.approaching.add(unit.id)
+
+    def _side_for(self, battle, unit):
+        sim = self.sim
+        root = self._root(unit.nation)
+        for side in ("a", "b"):
+            if root == battle.tags[side]:
+                return side
+        for side in ("a", "b"):
+            if sim.at_war(root, battle.tags[battle.other(side)]) and not sim.at_war(root, battle.tags[side]):
+                return side
+        return None
+
+    # --- Decision turn --------------------------------------------------------
+
+    def _strength(self, units):
+        return sum(int(u.soldiers) * max(10, u.organization) / 100 for u in units)
+
+    def _estimate_enemy(self, unit, enemies):
+        """What the commander thinks they face: the units their side has seen counted right,
+        the rest guessed, the better the commander the closer the guess."""
+        skill = self._skill(unit)
+        seen = set(getattr(unit, "units_spoted", []))
+        total = 0
+        for enemy in enemies:
+            strength = self._strength([enemy])
+            if enemy.id in seen:
+                total += strength
+            else:
+                error = max(0.05, (100 - skill) / 100)
+                total += strength * random.uniform(1 - error, 1 + error)
+        return max(1.0, total)
+
+    def decide(self, battle, unit):
+        """The commander picks a stance. Returns (stance, reason)."""
+        sim = self.sim
+        side = battle.side_of(unit.id)
+        friends = [u for u in (sim._find_unit_by_id(i) for i in battle.sides[side]) if u is not None]
+        enemies = [u for u in (sim._find_unit_by_id(i) for i in battle.sides[battle.other(side)]) if u is not None]
+        person = self._commander(unit)
+        current = battle.orders.get(unit.id, getattr(unit, "status", 1))
+        approaching = unit.id in battle.approaching
+
+        if unit.type in NON_COMBAT_TYPES:
+            return DEFEND, "it is no fighting unit"
+        if person is None or getattr(person, "Personality", 3) == 0:
+            if current in STANCES:
+                return current, "keeping its orders"
+            return (ATTACK, "marching on the enemy") if approaching else (DEFEND, "holding its ground")
+        if current in STANCES and getattr(person, "loyalty", 50) >= 60:
+            return current, "keeping the orders given"
+
+        ratio = self._strength(friends) / self._estimate_enemy(unit, enemies)
+        if int(getattr(unit, "ammo", 0) or 0) <= 0:
+            ratio *= NO_AMMO_ODDS
+        if approaching:
+            ratio *= 1.3      # the initiative is theirs
+        skill = self._skill(unit)
+        enemy_org = sum(e.organization for e in enemies) / max(1, len(enemies))
+        personality = getattr(person, "Personality", 3)
+        odds = f"odds {ratio:.1f} to 1"
+
+        if personality == 1:          # aggressive
+            if ratio >= 0.6:
+                stance, why = ATTACK, f"wants the fight ({odds})"
+            else:
+                stance, why = (GUERRILLA, f"too few to charge ({odds})") if skill >= 80 else (DEFEND, f"too few to charge ({odds})")
+        elif personality == 2:        # defensive
+            if ratio >= 2.5:
+                stance, why = ATTACK, f"overwhelming numbers ({odds})"
+            elif ratio < 0.4:
+                stance, why = GUERRILLA, f"outnumbered ({odds})"
+            else:
+                stance, why = DEFEND, f"holds the position ({odds})"
+        elif personality == 4:        # opportunistic
+            if ratio >= 1.8 or enemy_org < 30:
+                stance, why = ATTACK, "sees the enemy weak" if enemy_org < 30 else f"the odds are good ({odds})"
+            elif ratio >= 0.8:
+                stance, why = DEFEND, f"waits for a chance ({odds})"
+            else:
+                stance, why = GUERRILLA, f"won't risk it ({odds})"
+        else:                         # balanced
+            if ratio >= 1.3:
+                stance, why = ATTACK, f"the odds favour us ({odds})"
+            elif ratio >= 0.6:
+                stance, why = DEFEND, f"even odds ({odds})"
+            else:
+                stance, why = GUERRILLA, f"outnumbered ({odds})"
+
+        if stance == ATTACK and unit.organization <= 25:
+            stance, why = DEFEND, "too disorganized to attack"
+        if stance == GUERRILLA and unit.organization <= 75:
+            stance, why = DEFEND, why + ", but too disorganized to scatter"
+        return stance, why
+
+    def _decision_turn(self, battle):
+        sim = self.sim
+        for unit_id in battle.members():
+            unit = sim._find_unit_by_id(unit_id)
+            if unit is None:
+                continue
+            first = unit_id not in battle.stance
+            if not first:
+                due = battle.hours - battle.decided_at.get(unit_id, 0) >= REDECIDE_HOURS
+                dry = battle.stance[unit_id] == ATTACK and int(getattr(unit, "ammo", 0) or 0) <= 0
+                if unit_id in battle.approaching or not (due or dry):
+                    continue
+            else:
+                battle.orders[unit_id] = unit.status
+            stance, why = self.decide(battle, unit)
+            battle.decided_at[unit_id] = battle.hours
+            if not first and stance == battle.stance[unit_id]:
+                continue
+            battle.stance[unit_id] = stance
+            person = self._commander(unit)
+            who = sim._person_name(person) if person is not None else "Its officers"
+            verb = "will" if first else "now chooses to"
+            self.report(unit.nation, f"{battle.name}: {who} ({self._name(unit)}) {verb} {STANCE_NAMES[stance]}: {why}.")
+            if unit_id in battle.approaching:
+                if stance != ATTACK:
+                    self._halt(unit, stance)   # stops short instead of marching in
+            else:
+                unit.update_status(stance)
+
+    def _halt(self, unit, stance):
+        sim = self.sim
+        idx = sim._find_movement_index(unit.id)
+        if idx is not None:
+            del sim.moviment_list[idx]
+        t_idx = sim._find_timer_index(unit.id)
+        if t_idx is not None:
+            del sim.moviment_time[t_idx]
+        unit.counter = 0
+        unit.update_status(stance)
+
+    # --- Distance -------------------------------------------------------------
+
+    def _close_distance(self, battle):
+        sim = self.sim
+        attackers = {"a": [], "b": []}
+        others = {"a": [], "b": []}
+        for side in ("a", "b"):
+            for unit_id in battle.sides[side]:
+                unit = sim._find_unit_by_id(unit_id)
+                if unit is None or unit_id in battle.approaching:
+                    continue
+                (attackers if battle.stance.get(unit_id) == ATTACK else others)[side].append(unit)
+
+        def best(units):
+            return max((self._skill(u) for u in units), default=NO_COMMANDER_SKILL)
+
+        if attackers["a"] and attackers["b"]:
+            distance = 100                       # both come on: a meeting engagement
+        elif attackers["a"] or attackers["b"]:
+            att = "a" if attackers["a"] else "b"
+            dfd = battle.other(att)
+            distance = 200 + 4 * (best(others[dfd] + attackers[dfd]) - best(attackers[att]))
+        else:
+            distance = 300                       # nobody wants to close in
+        distance += random.randint(-20, 20)
+        return max(60, min(450, distance))
+
+    def _approach_distance(self, battle):
+        sim = self.sim
+        ticks = 0
+        for unit_id in battle.approaching:
+            t_idx = sim._find_timer_index(unit_id)
+            if t_idx is not None:
+                ticks = max(ticks, sim.moviment_time[t_idx][1])
+        return APPROACH_DISTANCE + APPROACH_PER_TICK * ticks
+
+    # --- Membership -------------------------------------------------------------
+
+    def _refresh(self, battle):
+        """Drop units that left, died or broke; units marching in that arrived now fight close."""
+        sim = self.sim
+        arrived = False
+        for side in ("a", "b"):
+            for unit_id in list(battle.sides[side]):
+                unit = sim._find_unit_by_id(unit_id)
+                keep = unit is not None and self.can_fight(unit) and unit_id not in self.retreating
+                if keep and unit_id in battle.approaching:
+                    if unit.location == battle.province_id:
+                        battle.approaching.discard(unit_id)
+                        arrived = True
+                        unit.update_status(battle.stance.get(unit_id, ATTACK))
+                    elif self._next_province(unit) != battle.province_id:
+                        keep = False
+                elif keep and unit.location != battle.province_id:
+                    keep = False
+                if not keep:
+                    battle.sides[side].remove(unit_id)
+                    battle.approaching.discard(unit_id)
+                    self.unit_battle.pop(unit_id, None)
+                    if unit is not None and unit.status == ATTACK:
+                        unit.update_status(1)
+        return arrived
+
+    # --- The hour ----------------------------------------------------------------
+
+    def tick(self):
+        sim = self.sim
+        self.regain(sim.current_hour)
+        if getattr(sim, "Suply_tick", False):
+            self.refill_ammo()
+        self.find_battles()
+        for province_id, battle in list(self.battles.items()):
+            self._fight_hour(battle)
+            if not battle.active:
+                del self.battles[province_id]
+
+    def _fight_hour(self, battle):
+        sim = self.sim
+        arrived = self._refresh(battle)
+        if not battle.sides["a"] or not battle.sides["b"]:
+            self._end(battle)
+            return
+        self._decision_turn(battle)
+        if not battle.sides["a"] or not battle.sides["b"]:
+            self._end(battle)
+            return
+        close = [u for u in battle.members() if u not in battle.approaching]
+        close_sides = {battle.side_of(u) for u in close}
+        if close_sides == {"a", "b"}:
+            if not battle.close or arrived:
+                battle.distance = self._close_distance(battle)
+                battle.close = True
+        else:
+            battle.distance = self._approach_distance(battle)
+
+        battle.hours += 1
+        self._resolve_hour(battle, close_sides == {"a", "b"})
+        self._refresh(battle)
+        if close_sides == {"a", "b"} and battle.sides["a"] and battle.sides["b"]:
+            attacking = any(battle.stance.get(u) == ATTACK for u in battle.members())
+            battle.quiet_hours = 0 if attacking else battle.quiet_hours + 1
+            if battle.quiet_hours >= STANDOFF_HOURS:
+                self._standoff(battle)
+        if not battle.sides["a"] or not battle.sides["b"]:
+            self._end(battle)
+
+    def _units(self, battle, side):
+        return [u for u in (self.sim._find_unit_by_id(i) for i in battle.sides[side]) if u is not None]
+
+    def _sees(self, battle, spotter, target, daylight):
+        """Can spotter see target this hour? Units already spotted stay seen unless a guerrilla
+        slips away; others may be found, more easily close up and by day."""
+        if target.id in getattr(spotter, "units_spoted", []):
+            if battle.stance.get(target.id) == GUERRILLA or target.status == GUERRILLA:
+                hide = (70 + self._skill(target) // 5 - 2 * (target.soldiers // 100)
+                        - spotter.soldiers // 100 + (20 if daylight < 1 else 0))
+                if random.randint(0, 100) < max(5, min(90, hide)):
+                    return False
+            return True
+        same = 1 if spotter.location == target.location else 0
+        chance = spotter.return_spotting(same) + target.visibility + max(0, (400 - battle.distance) // 10)
+        chance = int(chance * daylight)
+        if battle.stance.get(target.id) == GUERRILLA:
+            chance //= 2
+        if random.randint(0, 100) < chance:
+            spotter.units_spoted.append(target.id)
+            spotter.spotting_quality.append(1)
+            if spotter.id not in target.spoted_by:
+                target.spoted_by.append(spotter.id)
+            return True
+        return False
+
+    def _quality(self, spotter, target_id):
+        try:
+            return spotter.return_spotQuality_from_unit_id(target_id)
+        except (ValueError, IndexError):
+            return 1
+
+    def _direct_damage(self, unit):
+        """Soldiers x direct damage of the weapons they carry; soldiers without one count UNARMED_DD."""
+        types = self.sim.equipment_types
+        hands = int(unit.soldiers)
+        damage = 0
+        for eq_id, count in getattr(unit, "equipment", {}).items():
+            eq = types.get(eq_id)
+            if eq is None or eq.type == ARTILLERY_TYPE:
+                continue
+            if eq.type == 2:                     # machine guns are crewed, not carried
+                damage += eq.dd * count
+                continue
+            used = min(hands, count)
+            damage += eq.dd * used
+            hands -= used
+        return damage + max(0, hands) * UNARMED_DD
+
+    def _fire_rate(self, battle, unit, enemy_side):
+        stance = battle.stance.get(unit.id, unit.status)
+        if stance == ATTACK:
+            return FIRE_RATE_ATTACKING
+        if stance == GUERRILLA:
+            return FIRE_RATE_GUERRILLA
+        if stance == DEFEND:
+            enemy_attacks = any(battle.stance.get(i) == ATTACK for i in battle.sides[enemy_side])
+            return FIRE_RATE_DEFENDING if enemy_attacks else FIRE_RATE_BOTH_DEFENDING
+        return FIRE_RATE_OTHER
+
+    def _exposure(self, battle, unit):
+        stance = battle.stance.get(unit.id, unit.status)
+        exposure = EXPOSURE.get(stance, EXPOSURE.get(unit.status, 1.0))
+        if stance in (DEFEND, GUERRILLA) or unit.status == 6:
+            province = self.sim.game_map.get_province_object_by_id(unit.location)
+            exposure *= TERRAIN_COVER.get(getattr(province, "terrain", 1), 1.0)
+        return exposure
+
+    def _use_ammo(self, unit, wanted):
+        """Spend up to wanted ammo; returns the share of the wanted fire actually fired."""
+        wanted = int(round(wanted))
+        if wanted <= 0:
+            return 1.0
+        have = int(getattr(unit, "ammo", 0) or 0)
+        spent = min(have, wanted)
+        unit.ammo = have - spent
+        unit.ammo_consumption = spent
+        return max(OUT_OF_AMMO_FIRE, spent / wanted)
+
+    def _resolve_hour(self, battle, close):
+        sim = self.sim
+        daylight = light(sim.current_hour)
+        units = {side: self._units(battle, side) for side in ("a", "b")}
+        sight = {}
+        for side in ("a", "b"):
+            for unit in units[side]:
+                sight[unit.id] = [e for e in units[battle.other(side)] if self._sees(battle, unit, e, daylight)]
+
+        deaths = defaultdict(float)
+        shelled = set()
+
+        # Advance: attackers who see the enemy close in, guerrillas slip back.
+        if close:
+            step = 0
+            for side in ("a", "b"):
+                movers = [u for u in units[side] if battle.stance.get(u.id) == ATTACK and sight[u.id]]
+                if movers:
+                    org = sum(u.organization for u in movers) / len(movers)
+                    step = max(step, ADVANCE_PER_HOUR * org / 100 * (1 if daylight == 1 else 0.4))
+            if any(battle.stance.get(u.id) == GUERRILLA for u in units["a"] + units["b"]):
+                step -= GUERRILLA_WITHDRAW
+            battle.distance = max(MIN_DISTANCE, int(battle.distance - step))
+
+        # Artillery.
+        if daylight == 1 and battle.distance <= ARTILLERY_RANGE:
+            for side in ("a", "b"):
+                for unit in units[side]:
+                    guns = self.guns(unit, sim.equipment_types)
+                    if not guns or not sight[unit.id]:
+                        continue
+                    if int(getattr(unit, "ammo", 0) or 0) < guns:
+                        continue
+                    self._use_ammo(unit, guns * SHELLS_PER_GUN_HOUR)
+                    target = random.choice(sight[unit.id])
+                    if random.randint(0, 100) >= 30 + min(50, self._quality(unit, target.id)):
+                        continue        # missed
+                    power = sum(sim.equipment_types[i].power(c, artillery_fire=True)
+                                for i, c in unit.equipment.items()
+                                if i in sim.equipment_types and sim.equipment_types[i].type == ARTILLERY_TYPE)
+                    loss = power * random.uniform(0.5, 1.5) * ARTILLERY_LETHALITY * self._exposure(battle, target)
+                    deaths[target.id] += loss
+                    shelled.add(target.id)
+            self._apply(battle, deaths, shelled)
+            deaths = defaultdict(float)
+
+        # Rifles.
+        if close and battle.distance < DIRECT_RANGE:
+            fire = {}
+            for side in ("a", "b"):
+                total = 0.0
+                for unit in units[side]:
+                    if unit.soldiers <= 0 or not sight[unit.id] or unit.id in battle.approaching:
+                        continue
+                    rate = self._fire_rate(battle, unit, battle.other(side))
+                    fired = self._use_ammo(unit, unit.soldiers * rate * daylight)
+                    best = max(self._quality(unit, e.id) for e in sight[unit.id])
+                    aim = 0.5 + 0.5 * min(1.0, best / 50)
+                    total += self._direct_damage(unit) * rate * fired * aim * daylight
+                fire[side] = total
+            for side in ("a", "b"):
+                enemy = battle.other(side)
+                if fire[enemy] <= 0:
+                    continue
+                pressure = 2 * fire[enemy] / (fire[enemy] + fire[side])   # out-firing the enemy pins them down
+                killed = fire[enemy] * LETHALITY * pressure
+                exposed = [u for u in units[side] if u.soldiers > 0 and u.id not in battle.approaching]
+                weights = {u.id: u.soldiers * self._exposure(battle, u) for u in exposed}
+                total_weight = sum(weights.values())
+                for unit in exposed:
+                    if total_weight > 0:
+                        deaths[unit.id] += killed * weights[unit.id] / total_weight
+            self._apply(battle, deaths, set(), fought=True)
+
+    def _apply(self, battle, deaths, shelled, fought=False):
+        sim = self.sim
+        for side in ("a", "b"):
+            for unit in self._units(battle, side):
+                raw = deaths.get(unit.id, 0.0)
+                lost = int(raw) + (1 if random.random() < raw - int(raw) else 0)
+                lost = min(lost, int(unit.soldiers))
+                before = max(1, int(unit.soldiers))
+                if lost:
+                    unit.soldiers -= lost
+                    unit.losses = getattr(unit, "losses", 0) + lost
+                    battle.losses[unit.id] += lost
+                    battle.side_losses[side] += lost
+                    self.war_losses[self._root(unit.nation)] += lost
+                    unit.calculate_visibility()
+                share = lost / before
+                unit.morale = max(0, unit.morale - int(round(share * MORALE_PER_LOSS)) - (1 if unit.id in shelled else 0))
+                hit = int(round(share * ORG_PER_LOSS)) + (ORG_PER_HOUR_FIGHTING if fought else 0)
+                unit.organization = max(0, unit.organization - hit)
+                if unit.soldiers <= 0:
+                    self.report(unit.nation, f"{battle.name}: {self._name(unit)} is wiped out.", public=True)
+                elif unit.morale < BREAK_MORALE or unit.organization < BREAK_ORGANIZATION:
+                    self._break(battle, unit)
+
+    # --- Breaking and retreat ---------------------------------------------------
+
+    def _break(self, battle, unit):
+        self._withdraw(battle, unit, "breaks")
+
+    def _withdraw(self, battle, unit, verb):
+        sim = self.sim
+        battle_side = battle.side_of(unit.id)
+        if battle_side is not None:
+            battle.sides[battle_side].remove(unit.id)
+        battle.approaching.discard(unit.id)
+        self.unit_battle.pop(unit.id, None)
+        idx = sim._find_movement_index(unit.id)
+        if idx is not None:
+            self._halt(unit, 1)
+        unit.update_status(1)
+        refuge = self._refuge(unit)
+        where = ""
+        if refuge is None or refuge == unit.location:
+            # Nowhere to go: the unit is surrounded and lays down its arms.
+            captured = int(unit.soldiers)
+            unit.soldiers = 0
+            unit.losses = getattr(unit, "losses", 0) + captured
+            battle.losses[unit.id] += captured
+            if battle_side is not None:
+                battle.side_losses[battle_side] += captured
+            self.war_losses[self._root(unit.nation)] += captured
+            unit.update_status(8)
+            self.report(unit.nation, f"{battle.name}: {self._name(unit)} {verb}, is surrounded and surrenders "
+                                     f"({captured} taken).", public=True)
+            return
+        sim.pathing(unit.id, refuge)
+        self.retreating[unit.id] = refuge
+        self.report(unit.nation, f"{battle.name}: {self._name(unit)} {verb} and falls back to "
+                                 f"{self._province_name(refuge)}.", public=True)
+
+    def _standoff(self, battle):
+        """Nobody attacks: the side that is weaker on the spot pulls out of the province."""
+        strength = {side: self._strength(self._units(battle, side)) for side in ("a", "b")}
+        weaker = "a" if strength["a"] < strength["b"] else "b"
+        for unit in self._units(battle, weaker):
+            self._withdraw(battle, unit, "withdraws")
+
+    def _refuge(self, unit):
+        """The neighbouring province to fall back to: no enemy there, held by our side if possible."""
+        sim = self.sim
+        province = sim.game_map.get_province_by_id(unit.location)
+        if not province:
+            return None
+        root = self._root(unit.nation)
+        best, best_score = None, None
+        for neighbour in province.get("nearby_provinces", []):
+            data = sim.game_map.get_province_by_id(neighbour)
+            if data is None or sim._is_water_province(data):
+                continue
+            if any(self._enemy_pair(unit, other) for other in sim.get_unit_by_location(neighbour)):
+                continue
+            obj = sim.game_map.get_province_object_by_id(neighbour)
+            score = 2 if obj is not None and self._root(getattr(obj, "controller", None)) == root else 0
+            score += random.random()
+            if best_score is None or score > best_score:
+                best, best_score = neighbour, score
+        return best
+
+    # --- End ----------------------------------------------------------------------
+
+    def _end(self, battle):
+        sim = self.sim
+        battle.active = False
+        alive = [s for s in ("a", "b") if battle.sides[s]]
+        battle.winner = alive[0] if len(alive) == 1 else None
+        for side in ("a", "b"):
+            for unit in self._units(battle, side):
+                self.unit_battle.pop(unit.id, None)
+                if unit.status == ATTACK or (unit.status in STANCES and sim._find_movement_index(unit.id) is not None):
+                    unit.update_status(3 if sim._find_movement_index(unit.id) is not None else 1)
+        lost_a, lost_b = battle.side_losses["a"], battle.side_losses["b"]
+        for side in ("a", "b"):
+            tag = battle.tags[side]
+            enemy = battle.tags[battle.other(side)]
+            ours, theirs = battle.side_losses[side], battle.side_losses[battle.other(side)]
+            if battle.winner == side:
+                result = "won"
+            elif battle.winner is None:
+                result = "ended"
+            else:
+                result = "lost"
+            self.report(tag, f"{battle.name} {result} after {battle.hours} h against {enemy}: "
+                             f"we lost {ours}, they lost {theirs}.", public=True)
+        self.finished.append(battle)
+        del self.finished[:-50]
+        return lost_a, lost_b

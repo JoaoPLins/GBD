@@ -1,0 +1,329 @@
+"""Battles: when they start, the commanders' decision turn, distance, hourly fire, losses,
+morale and organization."""
+import contextlib
+import io
+import random
+from types import SimpleNamespace
+
+import combat
+from combat import ATTACK, DEFEND, GUERRILLA
+from politics import War
+from units import create_unit
+
+from test_simulation_logistics import sim  # noqa: F401  (fixture)
+
+
+def quiet(fn, *args, **kwargs):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return fn(*args, **kwargs)
+
+
+def tick(sim, hours=1):
+    for _ in range(hours):
+        quiet(sim._advance_one_tick)
+
+
+def at_war(sim, a="URU", b="ARG"):
+    sim.wars.append(War(id=900 + len(sim.wars), name="test war", side_a=[a], side_b=[b]))
+
+
+def empty_pair(sim, here=9):
+    """Rivera and a land neighbour, cleared of their units (the guards) so a test's units fight alone."""
+    data = sim.game_map.get_province_by_id(here)
+    there = next(n for n in data.get("nearby_provinces", [])
+                 if not sim._is_water_province(sim.game_map.get_province_by_id(n)))
+    for army in sim.armies.values():
+        for unit_id in [u.id for u in army.units.values() if u.location in (here, there)]:
+            del army.units[unit_id]
+    return here, there
+
+
+def raise_unit(sim, nation, location, soldiers=1000, rifles=True, army=None):
+    unit = create_unit(sim.armies, name=f"{nation} test {location}", nation=nation, location=location,
+                       home=location, army=army or f"{nation}_test", soldiers=soldiers, type_of_unit=1,
+                       leader_id=0, reserve=0, logistics=0, suply=5000)
+    if rifles:
+        unit.equipment = {1: soldiers}       # Mauser 1895
+    sim.combat.issue_basic_load([unit])
+    return unit
+
+
+def commander(personality, skill=70, loyalty=50):
+    return SimpleNamespace(Personality=personality, skill_army=skill, loyalty=loyalty,
+                           name="Test", familyName="Officer", title="")
+
+
+def open_battle(sim, a, b):
+    sim.combat.find_battles()
+    return sim.combat.battles[b.location]
+
+
+# --- When a battle starts --------------------------------------------------------
+
+def test_enemies_in_the_same_province_fight_and_take_losses(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    uru = raise_unit(sim, "URU", here)
+    arg = raise_unit(sim, "ARG", here)
+    uru.status = ATTACK                      # its orders; with no commander it keeps them
+    tick(sim, 24)
+    battle = sim.combat.battles.get(here) or sim.combat.finished[-1]
+    assert uru.losses > 0 and arg.losses > 0
+    assert uru.soldiers == 1000 - uru.losses and arg.soldiers == 1000 - arg.losses
+    assert battle.losses[uru.id] == uru.losses and battle.losses[arg.id] == arg.losses
+    assert sim.combat.war_losses["URU"] >= uru.losses
+    assert uru.status in combat.STANCES or uru.id not in sim.combat.unit_battle
+
+
+def test_no_battle_between_nations_at_peace(sim):
+    here, _ = empty_pair(sim)
+    raise_unit(sim, "URU", here)
+    raise_unit(sim, "ARG", here)
+    tick(sim, 3)
+    assert here not in sim.combat.battles
+
+
+def test_a_neighbour_only_fights_when_it_marches_in(sim):
+    at_war(sim)
+    here, there = empty_pair(sim)
+    defender = raise_unit(sim, "URU", here)
+    marcher = raise_unit(sim, "ARG", there)
+    tick(sim, 3)
+    assert here not in sim.combat.battles and there not in sim.combat.battles
+
+    quiet(sim.pathing, marcher.id, here)
+    tick(sim, 1)
+    battle = sim.combat.battles[here]
+    assert marcher.id in battle.approaching
+    assert battle.distance >= combat.APPROACH_DISTANCE         # far, whoever commands
+    assert defender.status in combat.STANCES
+
+    for _ in range(80):
+        tick(sim, 1)
+        if marcher.location == here:
+            break
+    tick(sim, 1)
+    assert marcher.location == here
+    battle = sim.combat.battles.get(here)
+    if battle is not None:
+        assert marcher.id not in battle.approaching
+        assert battle.distance < combat.APPROACH_DISTANCE
+
+
+def test_a_marcher_that_wont_attack_halts_short(sim, monkeypatch):
+    at_war(sim)
+    here, there = empty_pair(sim)
+    raise_unit(sim, "URU", here, soldiers=5000)
+    marcher = raise_unit(sim, "ARG", there, soldiers=300)
+    marcher.leader_id = 1
+    monkeypatch.setattr(sim.combat, "_commander",
+                        lambda unit: commander(2) if unit.id == marcher.id else None)
+    quiet(sim.pathing, marcher.id, here)
+    tick(sim, 3)
+    assert marcher.location == there
+    assert sim._find_movement_index(marcher.id) is None
+    assert marcher.status in (DEFEND, GUERRILLA)
+
+
+# --- Decision turn ----------------------------------------------------------------
+
+def decision(sim, monkeypatch, person, ours=1000, theirs=1000, status=1):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    unit = raise_unit(sim, "URU", here, soldiers=ours)
+    enemy = raise_unit(sim, "ARG", here, soldiers=theirs)
+    unit.units_spoted.append(enemy.id)       # counted right, no guessing
+    unit.spotting_quality.append(1)
+    unit.status = status
+    battle = open_battle(sim, unit, enemy)
+    battle.orders[unit.id] = status
+    monkeypatch.setattr(sim.combat, "_commander", lambda u: person if u.id == unit.id else None)
+    return sim.combat.decide(battle, unit)[0]
+
+
+def test_aggressive_commanders_attack_at_fair_odds(sim, monkeypatch):
+    assert decision(sim, monkeypatch, commander(1)) == ATTACK
+
+
+def test_defensive_commanders_hold_at_fair_odds(sim, monkeypatch):
+    assert decision(sim, monkeypatch, commander(2)) == DEFEND
+
+
+def test_balanced_commanders_attack_only_with_the_odds(sim, monkeypatch):
+    assert decision(sim, monkeypatch, commander(3), ours=3000, theirs=1000) == ATTACK
+
+
+def test_outnumbered_commanders_go_guerrilla(sim, monkeypatch):
+    assert decision(sim, monkeypatch, commander(3), ours=300, theirs=3000) == GUERRILLA
+
+
+def test_loyal_commanders_keep_the_stance_they_were_given(sim, monkeypatch):
+    assert decision(sim, monkeypatch, commander(2, loyalty=80), status=ATTACK) == ATTACK
+
+
+def test_doubtful_commanders_decide_for_themselves(sim, monkeypatch):
+    assert decision(sim, monkeypatch, commander(2, loyalty=30), status=ATTACK) == DEFEND
+
+
+def test_disorganized_units_cannot_attack(sim, monkeypatch):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    unit = raise_unit(sim, "URU", here, soldiers=5000)
+    enemy = raise_unit(sim, "ARG", here, soldiers=500)
+    unit.organization = 20
+    battle = open_battle(sim, unit, enemy)
+    monkeypatch.setattr(sim.combat, "_commander", lambda u: commander(1))
+    assert sim.combat.decide(battle, unit)[0] == DEFEND
+
+
+# --- Distance ----------------------------------------------------------------------
+
+def test_a_better_defender_keeps_the_attacker_further_away(sim, monkeypatch):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    attacker = raise_unit(sim, "URU", here)
+    defender = raise_unit(sim, "ARG", here)
+    battle = open_battle(sim, attacker, defender)
+    battle.stance = {attacker.id: ATTACK, defender.id: DEFEND}
+    monkeypatch.setattr(combat.random, "randint", lambda a, b: 0)
+    skills = {}
+    monkeypatch.setattr(sim.combat, "_skill", lambda u: skills[u.id])
+    skills.update({attacker.id: 60, defender.id: 90})
+    far = sim.combat._close_distance(battle)
+    skills.update({attacker.id: 90, defender.id: 60})
+    near = sim.combat._close_distance(battle)
+    assert far > near
+
+
+# --- The hour -----------------------------------------------------------------------
+
+def hour_setup(sim, monkeypatch, stances, distance=50, hour=12):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    a = raise_unit(sim, "URU", here)
+    b = raise_unit(sim, "ARG", here)
+    battle = open_battle(sim, a, b)
+    battle.stance = {a.id: stances[0], b.id: stances[1]}
+    battle.distance = distance
+    sim.current_hour = hour
+    monkeypatch.setattr(sim.combat, "_sees", lambda *args: True)
+    monkeypatch.setattr(sim.combat, "_break", lambda *args: None)
+    return battle, a, b
+
+
+def test_attackers_and_defenders_burn_more_ammo_than_a_standoff(sim, monkeypatch):
+    battle, a, b = hour_setup(sim, monkeypatch, (ATTACK, DEFEND))
+    full = a.ammo
+    sim.combat._resolve_hour(battle, close=True)
+    fighting = full - a.ammo, full - b.ammo
+
+    battle, c, d = hour_setup(sim, monkeypatch, (DEFEND, DEFEND))
+    sim.combat._resolve_hour(battle, close=True)
+    standoff = full - c.ammo
+
+    battle, e, f = hour_setup(sim, monkeypatch, (GUERRILLA, DEFEND))
+    sim.combat._resolve_hour(battle, close=True)
+    guerrilla = full - e.ammo
+    assert fighting[0] > fighting[1] > standoff
+    assert fighting[1] > guerrilla > standoff
+
+
+def test_no_rifle_fire_beyond_direct_range(sim, monkeypatch):
+    battle, a, b = hour_setup(sim, monkeypatch, (DEFEND, DEFEND), distance=300)
+    sim.combat._resolve_hour(battle, close=True)
+    assert a.losses == b.losses == 0
+    assert a.ammo == sim.combat.ammo_load(a)
+
+
+def test_the_side_with_better_weapons_kills_more(sim, monkeypatch):
+    random.seed(3)
+    battle, a, b = hour_setup(sim, monkeypatch, (DEFEND, ATTACK))
+    b.equipment = {}                          # no rifles on record: bare hands
+    for _ in range(5):
+        sim.combat._resolve_hour(battle, close=True)
+    assert b.losses > a.losses * 2
+
+
+def test_guns_fire_by_day_and_not_at_night(sim, monkeypatch):
+    battle, a, b = hour_setup(sim, monkeypatch, (DEFEND, DEFEND), distance=500, hour=2)
+    a.equipment = {2: 6}                      # Canet 75mm
+    a.ammo = 1000
+    sim.combat._resolve_hour(battle, close=True)
+    assert a.ammo == 1000
+
+    sim.current_hour = 12
+    random.seed(1)
+    for _ in range(6):
+        sim.combat._resolve_hour(battle, close=True)
+    assert a.ammo < 1000
+    assert b.losses > 0 and a.losses == 0
+
+
+def test_heavy_losses_cost_morale_and_organization(sim, monkeypatch):
+    battle, a, b = hour_setup(sim, monkeypatch, (DEFEND, DEFEND))
+    sim.combat._apply(battle, {a.id: 100.0, b.id: 5.0}, set(), fought=True)
+    assert a.soldiers == 900 and b.soldiers == 995
+    assert a.morale < b.morale < 100
+    assert a.organization < b.organization < 100
+
+
+def test_a_unit_that_breaks_falls_back(sim):
+    at_war(sim)
+    here, there = empty_pair(sim)
+    a = raise_unit(sim, "URU", here)
+    b = raise_unit(sim, "ARG", here)
+    battle = open_battle(sim, a, b)
+    a.morale = 5
+    sim.combat._apply(battle, {}, set())
+    assert a.id not in battle.members()
+    assert a.id in sim.combat.retreating
+    refuge = sim.combat.retreating[a.id]
+    assert refuge != here and sim._find_movement_index(a.id) is not None
+    tick(sim, 60)
+    assert a.location == refuge
+
+
+def test_a_bigger_guerrilla_is_easier_to_find(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    spotter = raise_unit(sim, "URU", here, soldiers=1000)
+    small = raise_unit(sim, "ARG", here, soldiers=200)
+    big = raise_unit(sim, "ARG", here, soldiers=3000)
+    battle = open_battle(sim, spotter, small)
+    battle.distance = 200
+    for unit in (small, big):
+        battle.stance[unit.id] = GUERRILLA
+        spotter.units_spoted.append(unit.id)
+        spotter.spotting_quality.append(1)
+    random.seed(2)
+    seen_small = sum(sim.combat._sees(battle, spotter, small, 1.0) for _ in range(400))
+    seen_big = sum(sim.combat._sees(battle, spotter, big, 1.0) for _ in range(400))
+    assert seen_big > seen_small
+
+
+# --- Organization and ammo ------------------------------------------------------------
+
+def test_organization_comes_back_except_quartered_or_mobilizing(sim):
+    here, _ = empty_pair(sim)
+    deployed = raise_unit(sim, "URU", here)
+    quartered = raise_unit(sim, "URU", here)
+    mobilizing = raise_unit(sim, "URU", here)
+    for unit in (deployed, quartered, mobilizing):
+        unit.organization = 40
+    quartered.status, mobilizing.status = 2, 11
+    for hour in range(10):
+        sim.combat.regain(hour)
+    assert deployed.organization == 50
+    assert quartered.organization == mobilizing.organization == 40
+
+
+def test_units_refill_ammo_from_the_arsenal_they_stand_in(sim):
+    here, _ = empty_pair(sim)
+    unit = raise_unit(sim, "URU", here)
+    province = sim.game_map.get_province_object_by_id(here)
+    province.controller = "URU"
+    store = SimpleNamespace(ammo_storage=4000)
+    province.buildings.append(store)
+    unit.ammo = 0
+    sim.combat.refill_ammo()
+    assert unit.ammo == 4000 and store.ammo_storage == 0
