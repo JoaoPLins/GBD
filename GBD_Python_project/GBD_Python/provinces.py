@@ -213,6 +213,8 @@ class Province:
         self.fuel = 0
         self.food = 0
         self.ammo = 0
+        # Ammo brought in by trains and columns, kept outside the buildings' own stores.
+        self.ammo_depot = 0
 
         #here its just for calculating the recruitment ammount; this is broken, gonna implement differently. 
         self.units_in_here = []
@@ -331,7 +333,7 @@ class Province:
         
 
         # Province totals are derived from building storage.
-        self.ammo = sum(b.ammo_storage for b in self.buildings)
+        self.ammo = sum(b.ammo_storage for b in self.buildings) + int(getattr(self, "ammo_depot", 0) or 0)
         self.suply += produced_suply
         self.spoil_excess_suply()
 
@@ -376,8 +378,11 @@ class Province:
         self.province_soldiers -= soldiers
     
     def take_ammo(self, amount):
-        """Take up to amount of ammo from the buildings' stores; returns what was taken."""
-        taken = 0
+        """Take up to amount of ammo, from the depot first and then the buildings' stores;
+        returns what was taken."""
+        depot = int(getattr(self, "ammo_depot", 0) or 0)
+        taken = min(depot, max(0, int(amount)))
+        self.ammo_depot = depot - taken
         for building in self.buildings:
             if taken >= amount:
                 break
@@ -386,8 +391,15 @@ class Province:
             if take > 0:
                 building.ammo_storage = stored - take
                 taken += take
-        self.ammo = sum(int(getattr(b, "ammo_storage", 0) or 0) for b in self.buildings)
+        self.ammo = sum(int(getattr(b, "ammo_storage", 0) or 0) for b in self.buildings) + self.ammo_depot
         return taken
+
+    def add_ammo(self, amount):
+        """Ammo delivered to the province goes to its depot."""
+        amount = max(0, int(amount))
+        self.ammo_depot = int(getattr(self, "ammo_depot", 0) or 0) + amount
+        self.ammo = int(getattr(self, "ammo", 0) or 0) + amount
+        return amount
 
     def transfer_suply(self, suply):
         self.suply -= suply        

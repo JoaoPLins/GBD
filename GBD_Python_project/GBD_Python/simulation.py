@@ -2588,6 +2588,9 @@ class Simulation(threading.Thread):
 
 class logisticsManager:
 	
+	# Units ask for ammo once they have spent this share of a full load.
+	AMMO_REQUEST_SHARE = 0.25
+
 	def __init__(self, nation, simulation=None):
 		self.nation = nation
 		self.simulation = simulation
@@ -3378,8 +3381,9 @@ class logisticsManager:
 			"logistics_assignments": logistics_created,
 		}
 
-	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player"):
-		"""Create a train supply transfer order.
+	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player", ammo=0):
+		"""Create a train supply transfer order. ammo: ammunition to carry as well (an order
+		may carry only ammo, with amount 0).
 
 		created_by is "player" or "planner". The planner may only use automatic,
 		idle trains. A player order may use any train: it replaces the train's
@@ -3396,15 +3400,19 @@ class logisticsManager:
 		source = int(source_province_id)
 		destination = int(destination_province_id)
 		amount = max(0, int(amount or 0))
-		if amount <= 0:
+		ammo = max(0, int(ammo or 0))
+		if amount <= 0 and ammo <= 0:
 			self._debug("Train assignment rejected: amount <= 0")
 			return None
 
-		current_suply = max(0, int(getattr(train, "suply", 0) or 0))
-		capacity = max(0, int(getattr(train, "suplyCapacity", 0) or 0))
-		available_capacity = max(0, capacity - current_suply)
-		amount = min(amount, available_capacity)
-		if amount <= 0:
+		if amount > 0:
+			current_suply = max(0, int(getattr(train, "suply", 0) or 0))
+			capacity = max(0, int(getattr(train, "suplyCapacity", 0) or 0))
+			amount = min(amount, max(0, capacity - current_suply))
+		if ammo > 0:
+			ammo_room = max(0, int(getattr(train, "ammoCapacity", 0) or 0) - int(getattr(train, "ammo", 0) or 0))
+			ammo = min(ammo, ammo_room)
+		if amount <= 0 and ammo <= 0:
 			self._debug("Train assignment rejected: no available train capacity")
 			return None
 
@@ -3414,8 +3422,11 @@ class logisticsManager:
 		if destination not in self.logistics_hubs:
 			self._debug(f"Train assignment rejected: destination {destination} is not a logistics hub")
 			return None
-		if not self._source_is_train_eligible(source):
+		if amount > 0 and not self._source_is_train_eligible(source):
 			self._debug(f"Train assignment rejected: source {source} is not eligible")
+			return None
+		if amount <= 0 and self._province_ammo_value(self._get_province_object(source)) <= 0:
+			self._debug(f"Train assignment rejected: source {source} has no ammo")
 			return None
 		if not self._rail_path_exists(source, destination):
 			self._debug(f"Train assignment rejected: no rail path {source}->{destination}")
@@ -3431,6 +3442,9 @@ class logisticsManager:
 			"target_amount": amount,
 			"loaded_amount": 0,
 			"delivered_amount": 0,
+			"ammo_target": ammo,
+			"ammo_loaded": 0,
+			"ammo_delivered": 0,
 			"phase": "to_source",
 			"status": "planned",
 		}
@@ -3449,8 +3463,9 @@ class logisticsManager:
 		)
 		return assignment
 
-	def create_manual_logistics_supply_assignment(self, logistics_unit_id, source_hub_province_id, amount, destination_unit_id=None, destination_province_id=None, created_by="player"):
-		"""Create a logistics-company supply order.
+	def create_manual_logistics_supply_assignment(self, logistics_unit_id, source_hub_province_id, amount, destination_unit_id=None, destination_province_id=None, created_by="player", ammo=0):
+		"""Create a logistics-company supply order. ammo: ammunition to carry as well (an
+		order may carry only ammo, with amount 0).
 
 		created_by is "player" or "planner". The planner may only use automatic
 		companies. A player order may use any logistics company: it replaces the
@@ -3495,11 +3510,16 @@ class logisticsManager:
 				return None
 
 		amount = max(0, int(amount or 0))
-		if amount <= 0:
+		ammo = max(0, int(ammo or 0))
+		if amount <= 0 and ammo <= 0:
 			self._debug("Logistics assignment rejected: amount <= 0")
 			return None
-		if not self._source_is_logistics_eligible(source):
+		if amount > 0 and not self._source_is_logistics_eligible(source):
 			self._debug(f"Logistics assignment rejected: source hub {source} not eligible")
+			return None
+		if amount <= 0 and (source not in self.logistics_hubs
+							or self._province_ammo_value(self._get_province_object(source)) <= 0):
+			self._debug(f"Logistics assignment rejected: source hub {source} has no ammo")
 			return None
 
 		assignment = {
@@ -3515,6 +3535,9 @@ class logisticsManager:
 			"ration_amount": self._trip_rations(logistics_unit, source, destination_unit.location if destination_unit is not None else int(destination_province_id)),
 			"loaded_amount": 0,
 			"delivered_amount": 0,
+			"ammo_target": ammo,
+			"ammo_loaded": 0,
+			"ammo_delivered": 0,
 			"phase": "to_source",
 			"status": "planned",
 		}
@@ -3586,6 +3609,7 @@ class logisticsManager:
 				assignment["reason"] = "source-missing"
 				self._debug(f"Train assignment {assignment.get('assignment_id')} failed: source province missing")
 				return
+			self._load_ammo(train, "ammo", int(getattr(train, "ammoCapacity", 0) or 0), province, assignment)
 
 			remaining_to_load = max(0, int(assignment["target_amount"] - assignment["loaded_amount"]))
 			if remaining_to_load <= 0:
@@ -3648,6 +3672,7 @@ class logisticsManager:
 				assignment["reason"] = "destination-missing"
 				self._debug(f"Train assignment {assignment.get('assignment_id')} failed: destination province missing")
 				return
+			self._unload_ammo(train, "ammo", province, assignment)
 
 			remaining_to_deliver = max(0, int(assignment["loaded_amount"] - assignment["delivered_amount"]))
 			train_suply = max(0, int(getattr(train, "suply", 0) or 0))
@@ -3765,13 +3790,14 @@ class logisticsManager:
 			logistics_unit.calculate_logistics_value()
 			current_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			capacity = max(0, int(getattr(logistics_unit, "logistics_value", 0) or 0))
+			self._load_ammo(logistics_unit, "ammo_cargo", capacity, province, assignment)
 			free_capacity = max(0, capacity - current_suply)
 			remaining_to_load = max(0, int(assignment["target_amount"] + assignment.get("ration_amount", 0) - assignment["loaded_amount"]))
 			source_available = self._province_suply_value(province)
 
 			load_amount = min(1000, remaining_to_load, free_capacity, source_available)
 			if load_amount <= 0:
-				if assignment["loaded_amount"] <= 0:
+				if assignment["loaded_amount"] <= 0 and assignment.get("ammo_loaded", 0) <= 0:
 					assignment["status"] = "failed"
 					assignment["reason"] = "nothing-loaded"
 					self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: nothing loaded")
@@ -3817,6 +3843,8 @@ class logisticsManager:
 
 		if assignment["phase"] == "unloading":
 			logistics_unit.status = 15  # Logistics work
+			# Ammo is dropped in the province: the unit there draws it once a day.
+			self._unload_ammo(logistics_unit, "ammo_cargo", self._get_province_object(destination), assignment)
 			remaining_to_deliver = max(0, int(min(assignment["target_amount"], assignment["loaded_amount"]) - assignment["delivered_amount"]))
 			carrier_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			unload_amount = min(1000, remaining_to_deliver, carrier_suply)
@@ -3872,6 +3900,164 @@ class logisticsManager:
 				if logistics_unit is not None and logistics_unit.status == 15:
 					logistics_unit.status = 1  # done: deployed and ready for the next order
 		self._release_vehicles_of_finished_player_orders(self.manual_logistics_assignments, "logistics_unit_id", self._get_unit)
+
+	def _load_ammo(self, carrier, attr, capacity, province, assignment):
+		"""Load the order's ammo at its source, as much as the source has and the carrier
+		can take. What isn't there isn't waited for: the order goes with what it got."""
+		want = int(assignment.get("ammo_target", 0) or 0) - int(assignment.get("ammo_loaded", 0) or 0)
+		if want <= 0 or province is None or not hasattr(province, "take_ammo"):
+			return 0
+		held = int(getattr(carrier, attr, 0) or 0)
+		taken = province.take_ammo(min(want, max(0, capacity - held)))
+		setattr(carrier, attr, held + taken)
+		assignment["ammo_loaded"] = int(assignment.get("ammo_loaded", 0) or 0) + taken
+		assignment["ammo_target"] = assignment["ammo_loaded"]
+		if taken:
+			self._debug(f"Assignment {assignment.get('assignment_id')} loaded {taken} ammo")
+		return taken
+
+	def _unload_ammo(self, carrier, attr, province, assignment):
+		left = int(assignment.get("ammo_loaded", 0) or 0) - int(assignment.get("ammo_delivered", 0) or 0)
+		held = int(getattr(carrier, attr, 0) or 0)
+		amount = min(left, held)
+		if amount <= 0 or province is None or not hasattr(province, "add_ammo"):
+			return 0
+		setattr(carrier, attr, held - amount)
+		province.add_ammo(amount)
+		assignment["ammo_delivered"] = int(assignment.get("ammo_delivered", 0) or 0) + amount
+		self._debug(f"Assignment {assignment.get('assignment_id')} unloaded {amount} ammo")
+		return amount
+
+	def _ammo_on_the_way(self, assignments, key, value):
+		"""Ammo open orders are still bringing to a unit or hub."""
+		return sum(max(0, int(a.get("ammo_target", 0) or 0) - int(a.get("ammo_delivered", 0) or 0))
+				   for a in assignments if self._assignment_is_open(a) and a.get(key) == value)
+
+	def _generate_ammo_requests(self):
+		"""Fighting units that have spent a good part of their ammo and can't refill where they stand."""
+		combat = getattr(self.simulation, "combat", None)
+		if combat is None:
+			return []
+		root = self.simulation._get_root_nation_tag(self.nation)
+		requests = []
+		for unit in self._iter_nation_units() or []:
+			if getattr(unit, "type", None) in (4, 5) or not combat.can_fight(unit):
+				continue
+			load = combat.ammo_load(unit)
+			short = load - int(getattr(unit, "ammo", 0) or 0)
+			if load <= 0 or short < load * self.AMMO_REQUEST_SHARE:
+				continue
+			province = self._get_province_object(unit.location)
+			if province is not None and self.simulation._get_root_nation_tag(getattr(province, "controller", None)) == root:
+				short -= self._province_ammo_value(province)      # it refills from there
+			short -= self._ammo_on_the_way(self.manual_logistics_assignments, "destination_unit_id", str(unit.id))
+			if short > 0:
+				requests.append({"unit_id": unit.id, "location": unit.location, "requested_ammo": short})
+		return sorted(requests, key=lambda r: (self.priority_rank("unit", r["unit_id"]), -r["requested_ammo"]))
+
+	def _plan_ammo(self):
+		"""Daily: columns take ammo from hubs to units short of it, riding along with the
+		supply they already carry when they can; trains bring ammo from arsenals to the
+		hubs that can't cover what their units ask for."""
+		requests = self._generate_ammo_requests()
+		if not requests or not self.logistics_hubs:
+			return 0
+		hubs = list(self.logistics_hubs)
+		hub_stock = {h: self._province_ammo_value(self._get_province_object(h)) for h in hubs}
+		for a in self.manual_logistics_assignments:
+			if self._assignment_is_open(a) and a.get("phase") == "to_source" and a.get("source_province_id") in hub_stock:
+				hub_stock[a["source_province_id"]] -= int(a.get("ammo_target", 0) or 0)
+		columns = self._available_logistics_units_for_planning()
+		hub_short = {}
+		created = 0
+		for request in requests:
+			need = request["requested_ammo"]
+			unit_id = str(request["unit_id"])
+			# A column already heading for the unit takes ammo along.
+			for a in self.manual_logistics_assignments:
+				if (need > 0 and self._assignment_is_open(a) and a.get("phase") == "to_source"
+						and a.get("destination_unit_id") == unit_id and hub_stock.get(a.get("source_province_id"), 0) > 0):
+					take = min(need, hub_stock[a["source_province_id"]])
+					a["ammo_target"] = int(a.get("ammo_target", 0) or 0) + take
+					hub_stock[a["source_province_id"]] -= take
+					need -= take
+			if need > 0 and columns:
+				best = None
+				for idx, column in enumerate(columns):
+					for hub_id in hubs:
+						if hub_stock.get(hub_id, 0) <= 0:
+							continue
+						trip = self._distance_hops(column.location, hub_id) + self._distance_hops(hub_id, request["location"])
+						if trip != float("inf") and (best is None or trip < best[0]):
+							best = (trip, idx, hub_id)
+				if best is not None:
+					_, idx, hub_id = best
+					column = columns[idx]
+					column.calculate_logistics_value()
+					take = min(need, hub_stock[hub_id], max(0, int(column.logistics_value) - int(getattr(column, "ammo_cargo", 0) or 0)))
+					if take > 0 and self.create_manual_logistics_supply_assignment(
+							column.id, hub_id, 0, destination_unit_id=request["unit_id"], created_by="planner", ammo=take):
+						columns.pop(idx)
+						hub_stock[hub_id] -= take
+						need -= take
+						created += 1
+			if need > 0:
+				hub_id, _ = self._nearest_hub(request["location"], hubs)
+				if hub_id is not None:
+					hub_short[hub_id] = hub_short.get(hub_id, 0) + need
+
+		created += self._plan_hub_ammo(hub_short)
+		return created
+
+	def _plan_hub_ammo(self, hub_short):
+		"""Trains bring ammo to hubs: on supply trains already going there, then on their own."""
+		created = 0
+		trains = None
+		for hub_id, need in sorted(hub_short.items(), key=lambda kv: -kv[1]):
+			need -= self._ammo_on_the_way(self.manual_train_assignments, "destination_province_id", hub_id)
+			for a in self.manual_train_assignments:
+				if need <= 0:
+					break
+				if (self._assignment_is_open(a) and a.get("phase") == "to_source"
+						and a.get("destination_province_id") == hub_id):
+					train = self._get_train(a.get("train_id"))
+					source = self._province_ammo_value(self._get_province_object(a.get("source_province_id")))
+					room = max(0, int(getattr(train, "ammoCapacity", 0) or 0) - int(getattr(train, "ammo", 0) or 0)
+							   - int(a.get("ammo_target", 0) or 0)) if train is not None else 0
+					take = min(need, source, room)
+					if take > 0:
+						a["ammo_target"] = int(a.get("ammo_target", 0) or 0) + take
+						need -= take
+			if need <= 0:
+				continue
+			if trains is None:
+				trains = self._available_trains_for_planning()
+			# The richest store of ammo the rails reach.
+			sources = sorted(((self._province_ammo_value(self._get_province_object(p)), p) for p, _, _ in self.provinces
+							  if p != hub_id), reverse=True)
+			for stock, source in sources:
+				if need <= 0 or not trains or stock <= 0:
+					break
+				if not self._rail_path_exists(source, hub_id):
+					continue
+				choice = None
+				for idx, train in enumerate(trains):
+					location = getattr(train, "location", None)
+					if location != source and not self._rail_path_exists(location, source):
+						continue
+					hops = self._distance_hops(location, source)
+					if choice is None or hops < choice[1]:
+						choice = (idx, hops)
+				if choice is None:
+					continue
+				train = trains[choice[0]]
+				take = min(need, stock)
+				assignment = self.create_manual_train_supply_assignment(train.id, source, hub_id, 0, created_by="planner", ammo=take)
+				if assignment is not None:
+					trains.pop(choice[0])
+					need -= assignment["ammo_target"]
+					created += 1
+		return created
 
 	def _province_ammo_value(self, province):
 		if province is None:
@@ -4064,6 +4250,7 @@ class logisticsManager:
 		self._generate_supply_requests()
 		self._generate_province_target_requests()
 		planner_result = self._run_daily_logistics_planner()
+		planner_result["ammo_assignments"] = self._plan_ammo()
 		total_suply = sum(entry[1] for entry in self.provinces)
 		total_ammo = sum(entry[2] for entry in self.provinces)
 		factory_output = self._daily_factory_output()

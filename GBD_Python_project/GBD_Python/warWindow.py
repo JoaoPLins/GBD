@@ -62,6 +62,7 @@ class WarWindow(LogisticsWindow):
             "held": held,
             "destroyed": sum(stats["destroyed"].get(t, 0) for t in side_tags),
             "surrendered": sum(stats["surrendered"].get(t, 0) for t in side_tags),
+            "trains": sum(stats.get("trains", {}).get(t, 0) for t in side_tags),
             "won": won,
         }
 
@@ -154,6 +155,7 @@ class WarWindow(LogisticsWindow):
             ("Prisoners held", "held", False),
             ("Units wiped out", "destroyed", True),
             ("Units surrendered", "surrendered", True),
+            ("Trains captured", "trains", False),
         ):
             va, vb = a[key], b[key]
             colors = [theme.PANEL_TEXT, theme.PANEL_TEXT, theme.PANEL_TEXT]

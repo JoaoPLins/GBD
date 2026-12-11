@@ -107,13 +107,22 @@ NO_REGAIN_STATUSES = (2, 11)   # quartered, mobilizing
 
 # Battle rhythm.
 REDECIDE_HOURS = 6        # commanders look at the fight again this often
-STANDOFF_HOURS = 12       # with nobody attacking this long, the weaker side pulls out
+STANDOFF_HOURS = 12       # with nobody attacking this long, someone has to move
+STANDOFF_CLEAR_EDGE = 1.5 # the side that doesn't hold the province pulls out if the holders are
+                          # this much stronger, and otherwise attacks
 NO_AMMO_ODDS = 0.3        # how a commander weighs their odds with empty pouches
 LOG_LINES = 300           # steps a battle keeps for the battle panel
 
 # Retreat: a commander pulls out when the outlook they see falls under this, by personality.
-RETREAT_OUTLOOK = {1: 0.25, 2: 0.35, 3: 0.45, 4: 0.6}
+RETREAT_OUTLOOK = {1: 0.15, 2: 0.25, 3: 0.3, 4: 0.4}
 LOYAL_RETREAT_SHARE = 0.5 # a loyal commander holding orders only gives up when it's twice as bad
+# Commanders don't run before they're hurt: a grim outlook alone only sends them off when it
+# is hopeless (this share of their limit); otherwise the unit must have bled first.
+HOPELESS_SHARE = 0.5
+RETREAT_MIN_LOSSES = 0.08 # share of the unit lost in this battle
+RETREAT_LOW_MORALE = 50
+RETREAT_LOW_ORGANIZATION = 30
+HOLDING_BONUS = 1.2       # defenders of a province they hold rate their position higher
 
 # Shells that fall in the province damage its buildings.
 BUILDING_DAMAGE = 0.04    # health lost per point of artillery power fired
@@ -191,7 +200,8 @@ class CombatManager:
         self.captured_people = defaultdict(list)                 # captor root tag -> person ids held
         # Per war (war id): {"killed": {root tag: n}, "captured": {root tag: n}, "destroyed": {root tag: units}}
         self.war_stats = defaultdict(lambda: {"killed": defaultdict(int), "captured": defaultdict(int),
-                                              "destroyed": defaultdict(int), "surrendered": defaultdict(int)})
+                                              "destroyed": defaultdict(int), "surrendered": defaultdict(int),
+                                              "trains": defaultdict(int)})   # trains captured, by captor
         self.damaged = set()      # province ids with buildings to repair
         self._next_id = 1
 
@@ -276,9 +286,10 @@ class CombatManager:
             unit.ammo = max(int(getattr(unit, "ammo", 0) or 0), self.ammo_load(unit))
 
     def refill_ammo(self):
-        """Once a day units top up their ammo from the arsenals of the province they stand in."""
+        """Once a day units top up their ammo from what the province they stand in holds:
+        its arsenals and the ammo trains and columns brought. Units in battle too."""
         for unit in self.sim._all_units():
-            if not self.can_fight(unit) or self.in_battle(unit.id):
+            if not self.can_fight(unit) or getattr(unit, "type", None) in NON_COMBAT_TYPES:
                 continue
             short = self.ammo_load(unit) - int(getattr(unit, "ammo", 0) or 0)
             if short <= 0:
@@ -434,9 +445,11 @@ class CombatManager:
         keeps_orders = current in STANCES and getattr(person, "loyalty", 50) >= 60
 
         if not approaching:
+            if self._holds_province(battle, unit):
+                ratio *= HOLDING_BONUS
             outlook = self.outlook(battle, unit, ratio)
-            limit = RETREAT_OUTLOOK.get(personality, 0.45) * (LOYAL_RETREAT_SHARE if keeps_orders else 1)
-            if outlook < limit:
+            limit = RETREAT_OUTLOOK.get(personality, 0.3) * (LOYAL_RETREAT_SHARE if keeps_orders else 1)
+            if outlook < limit and (self._hurt(battle, unit) or outlook < limit * HOPELESS_SHARE):
                 if self._refuge(unit) is not None:
                     return RETREAT, f"expects to lose (outlook {outlook:.2f})"
                 battle.cornered.add(unit.id)
@@ -490,8 +503,19 @@ class CombatManager:
         side = battle.side_of(unit.id)
         ours, theirs = battle.side_losses[side], battle.side_losses[battle.other(side)]
         exchange = max(0.3, min(3.0, ((theirs + 10) / (ours + 10)) ** 0.5))
-        error = max(0.02, (100 - self._skill(unit)) / 100)
+        error = max(0.02, (100 - self._skill(unit)) / 250)
         return ratio * exchange * random.uniform(1 - error, 1 + error)
+
+    def _holds_province(self, battle, unit):
+        province = self.sim.game_map.get_province_object_by_id(battle.province_id)
+        return self._root(getattr(province, "controller", None)) == self._root(unit.nation)
+
+    def _hurt(self, battle, unit):
+        """Has the fight cost the unit enough that its commander would think of leaving?"""
+        lost = battle.losses.get(unit.id, 0)
+        share = lost / max(1, lost + int(getattr(unit, "soldiers", 0) or 0))
+        return (share >= RETREAT_MIN_LOSSES or getattr(unit, "morale", 100) < RETREAT_LOW_MORALE
+                or getattr(unit, "organization", 100) < RETREAT_LOW_ORGANIZATION)
 
     def _decision_turn(self, battle):
         sim = self.sim
@@ -622,6 +646,7 @@ class CombatManager:
                 del self.battles[province_id]
                 self._start_repairs(province_id)
         self.occupy()
+        self.capture_trains()
 
     def _fight_hour(self, battle):
         sim = self.sim
@@ -1135,6 +1160,55 @@ class CombatManager:
             if not defenders:
                 self.capture(unit.location, unit)
 
+    def capture_trains(self):
+        """A train standing in a province the enemy controls, with none of its own side's
+        fighting units there to guard it, falls to the enemy with whatever it carries."""
+        sim = self.sim
+        for train in list(getattr(sim, "trains", {}).values()):
+            province = sim.game_map.get_province_object_by_id(getattr(train, "location", None))
+            captor = getattr(province, "controller", None)
+            if province is None or not captor or not sim.at_war(captor, train.nation):
+                continue
+            if getattr(train, "loaded_units", None):
+                continue         # the troops aboard defend it
+            owner = self._root(train.nation)
+            if any(self.can_fight(u) and u.type not in NON_COMBAT_TYPES and self._root(u.nation) == owner
+                   for u in sim.get_unit_by_location(train.location)):
+                continue
+            self.take_train(train, captor)
+
+    def take_train(self, train, captor):
+        sim = self.sim
+        old = train.nation
+        train_id = str(train.id)
+        for manager in getattr(sim, "logistic_man", []):
+            manager._cancel_open_assignments_for(manager.manual_train_assignments, "train_id", train_id, "captured")
+            if train_id in manager.trains:
+                manager.trains.remove(train_id)
+            manager.train_locations.pop(train_id, None)
+        with sim._state_lock:
+            idx = sim._find_train_movement_index(train_id)
+            if idx is not None:
+                del sim.train_moviment_list[idx]
+            idx = sim._find_train_timer_index(train_id)
+            if idx is not None:
+                del sim.train_moviment_time[idx]
+        train.nation = captor
+        train.route = []
+        train.status = 0
+        train.manual_order = False
+        train.automatic = True
+        for tag in sim._get_nation_family_tags(captor):
+            manager = sim._get_logistics_manager(tag)
+            if manager is not None:
+                manager.add_train(train_id, train.location)
+        war_id = self._war_for(captor, old)
+        self.war_stats[war_id]["trains"][self._root(captor)] += 1
+        name = self._province_name(train.location)
+        cargo = f" with {int(train.suply)} supply and {int(train.ammo)} ammo" if (train.suply or train.ammo) else ""
+        self.report(captor, f"Train {train_id} captured at {name}{cargo}.", public=True)
+        self.report(old, f"Train {train_id} lost to {captor} at {name}{cargo}.", public=True)
+
     def _apply(self, battle, deaths, shelled, fought=False):
         sim = self.sim
         for side in ("a", "b"):
@@ -1213,12 +1287,28 @@ class CombatManager:
                                  f"{self._province_name(refuge)}.", public=True)
 
     def _standoff(self, battle):
-        """Nobody attacks: the side that is weaker on the spot pulls out of the province."""
-        strength = {side: self._strength(self._units(battle, side)) for side in ("a", "b")}
-        weaker = "a" if strength["a"] < strength["b"] else "b"
+        """Nobody attacks. The side that doesn't hold the province has to move: it pulls out if
+        the holders are clearly stronger or it is in no shape to fight, and attacks otherwise.
+        Guerrillas stay put."""
         battle.quiet_hours = 0
-        for unit in self._units(battle, weaker):
-            self._withdraw(battle, unit, "withdraws")
+        province = self.sim.game_map.get_province_object_by_id(battle.province_id)
+        holder = self._root(getattr(province, "controller", None))
+        strength = {side: self._strength(self._units(battle, side)) for side in ("a", "b")}
+        intruder = next((s for s in ("a", "b") if self._root(battle.tags[s]) != holder), None)
+        if intruder is None:     # neither holds it: the weaker side gives way
+            intruder = "a" if strength["a"] < strength["b"] else "b"
+        outmatched = strength[battle.other(intruder)] >= STANDOFF_CLEAR_EDGE * strength[intruder]
+        for unit in self._units(battle, intruder):
+            if unit.type in NON_COMBAT_TYPES or unit.id in battle.cornered \
+                    or battle.stance.get(unit.id) == GUERRILLA:
+                continue         # guerrillas are there to linger
+            if not outmatched and unit.organization > 25 and int(getattr(unit, "ammo", 0) or 0) > 0:
+                battle.stance[unit.id] = ATTACK
+                battle.decided_at[unit.id] = battle.hours
+                unit.update_status(ATTACK)
+                self._note(battle, "Decision", f"{self._name(unit)} forces the issue and attacks", unit)
+            else:
+                self._withdraw(battle, unit, "withdraws")
 
     def _refuge(self, unit):
         """The neighbouring province to fall back to: no enemy there, held by our side if possible."""

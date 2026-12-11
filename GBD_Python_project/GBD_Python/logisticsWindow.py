@@ -415,6 +415,9 @@ class LogisticsWindow:
                 vehicle = self._unit_name(assignment.get("logistics_unit_id"))
             by_player = assignment.get("created_by") == "player"
             amount = f"{assignment.get('delivered_amount', 0):,}/{assignment.get('target_amount', 0):,}"
+            if assignment.get("ammo_target"):
+                ammo = f"{assignment.get('ammo_delivered', 0):,}/{assignment.get('ammo_target', 0):,} ammo"
+                amount = ammo if not assignment.get("target_amount") else f"{amount} + {ammo}"
             phase = PHASE_NAMES.get(assignment.get("phase"), str(assignment.get("phase", "")))
             assignment_id = assignment.get("assignment_id")
 

@@ -154,11 +154,53 @@ def test_balanced_commanders_attack_only_with_the_odds(sim, monkeypatch):
 
 
 def test_outnumbered_commanders_go_guerrilla(sim, monkeypatch):
-    assert decision(sim, monkeypatch, commander(3, skill=100), ours=500, theirs=1000) == GUERRILLA
+    assert decision(sim, monkeypatch, commander(3, skill=100), ours=400, theirs=1000) == GUERRILLA
 
 
 def test_commanders_who_expect_to_lose_retreat(sim, monkeypatch):
     assert decision(sim, monkeypatch, commander(3, skill=100), ours=300, theirs=3000) == combat.RETREAT
+
+
+def test_unhurt_commanders_do_not_run_from_a_bad_but_not_hopeless_fight(sim, monkeypatch):
+    # 1 to 4 is under a balanced commander's limit, but the unit hasn't bled yet
+    assert decision(sim, monkeypatch, commander(3, skill=100), ours=250, theirs=1000) != combat.RETREAT
+
+
+def test_hurt_commanders_retreat_from_a_bad_fight(sim, monkeypatch):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    unit = raise_unit(sim, "URU", here, soldiers=250)
+    enemy = raise_unit(sim, "ARG", here, soldiers=1000)
+    unit.units_spoted.append(enemy.id)
+    unit.spotting_quality.append(1)
+    battle = open_battle(sim, unit, enemy)
+    battle.losses[unit.id] = 40              # lost 40 of 290
+    monkeypatch.setattr(sim.combat, "_commander", lambda u: commander(3, skill=100) if u.id == unit.id else None)
+    assert sim.combat.decide(battle, unit)[0] == combat.RETREAT
+
+
+def test_in_a_standoff_the_intruder_attacks(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)                # Rivera is Uruguayan
+    holder = raise_unit(sim, "URU", here)
+    intruder = raise_unit(sim, "ARG", here)
+    battle = open_battle(sim, holder, intruder)
+    battle.stance = {holder.id: DEFEND, intruder.id: DEFEND}
+    sim.combat._standoff(battle)
+    assert battle.stance[intruder.id] == ATTACK and intruder.id in battle.members()
+    assert holder.id in battle.members() and holder.id not in sim.combat.retreating
+
+
+def test_in_a_standoff_an_outmatched_intruder_leaves(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    holder = raise_unit(sim, "URU", here, soldiers=3000)
+    intruder = raise_unit(sim, "ARG", here)
+    battle = open_battle(sim, holder, intruder)
+    battle.stance = {holder.id: DEFEND, intruder.id: DEFEND}
+    sim.combat._standoff(battle)
+    assert intruder.id in sim.combat.retreating
+    assert holder.id in battle.members()
 
 
 def test_good_commanders_read_the_battle_better_than_poor_ones(sim, monkeypatch):
@@ -751,3 +793,56 @@ def test_a_battle_broken_off_has_no_winner(sim):
     a.location = -5                           # marched off on its own
     sim.combat._fight_hour(battle)
     assert not battle.active and battle.winner is None
+
+
+# --- Trains ------------------------------------------------------------------------
+
+def test_a_train_left_in_enemy_hands_is_captured_with_its_cargo(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    train = sim.trains["1"]
+    train.location, train.suply, train.ammo = here, 900, 400
+    quiet(sim.train_pathing, "1", 1)
+    sim.game_map.set_province_controller(here, "ARG")
+    sim.combat.capture_trains()
+    assert train.nation == "ARG" and train.suply == 900 and train.ammo == 400
+    assert sim._find_train_movement_index("1") is None
+    uru = sim._get_logistics_manager("URU")
+    arg = sim._get_logistics_manager("ARG")
+    assert "1" not in uru.trains and "1" in arg.trains
+    war = sim.combat._war_for("ARG", "URU")
+    assert sim.combat.war_stats[war]["trains"]["ARG"] == 1
+
+
+def test_a_guarded_train_is_not_captured(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    raise_unit(sim, "URU", here)
+    train = sim.trains["1"]
+    train.location = here
+    sim.game_map.set_province_controller(here, "ARG")
+    sim.combat.capture_trains()
+    assert train.nation == "URU"
+
+
+def test_trains_at_peace_are_left_alone(sim):
+    here, _ = empty_pair(sim)
+    train = sim.trains["1"]
+    train.location = here
+    sim.game_map.set_province_controller(here, "ARG")
+    sim.combat.capture_trains()
+    assert train.nation == "URU"
+
+
+def test_capturing_a_train_cancels_its_orders(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    uru = sim._get_logistics_manager("URU")
+    uru.manual_train_assignments.append({"assignment_id": "x", "train_id": "1", "status": "to_source",
+                                         "created_by": "player"})
+    train = sim.trains["1"]
+    train.location = here
+    sim.game_map.set_province_controller(here, "ARG")
+    sim.combat.capture_trains()
+    assert uru.manual_train_assignments[-1]["status"] == "cancelled"
+    assert uru.manual_train_assignments[-1]["reason"] == "captured"
