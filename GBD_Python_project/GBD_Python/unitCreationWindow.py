@@ -283,12 +283,13 @@ class UnitCreationWindow:
                                    True, theme.PANEL_TEXT_DIM)
         screen.blit(rank_surface, (label_x, target_rect.bottom + 8 + 2 * (line_h + 2)))
         if self.type_code() == MILITIA:
-            # Militia at home eat the province's food, a ration per man a day.
-            food_day = province_obj.daily_food_estimate()
+            # Militia at home are fed by home, a ration per man a day.
+            farms, town, industry, feeds = province_obj.militia_upkeep()
             eaten = sum(int(getattr(u, "suply_consumption", 0) or 0) for u in self._local_militia(province_obj))
-            food_text = (f"Food here: {int(province_obj.food):,} stored, +{food_day:,} a day from farms; "
-                         f"feeds about {food_day:,} men, local militia eat {eaten:,} a day.")
-            color = theme.PANEL_TEXT if food_day - eaten >= target else ERROR
+            food_text = (f"Home feeds about {feeds:,} militia a day (farms {farms:,}, town {town:,}, "
+                         f"industry {industry:,}); local militia eat {eaten:,}. "
+                         f"Food stored: {int(province_obj.food):,}.")
+            color = theme.PANEL_TEXT if feeds - eaten >= target else ERROR
             for i, line in enumerate(self._wrap(food_text, font, rect.right - 40 - label_x)):
                 surface = font.render(line, True, color)
                 screen.blit(surface, (label_x, target_rect.bottom + 8 + (3 + i) * (line_h + 2)))

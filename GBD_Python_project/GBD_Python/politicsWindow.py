@@ -55,7 +55,7 @@ class PoliticsWindow(LogisticsWindow):
                 if person is not None and person.party == old_party and person.id != player.id:
                     manager.add_opinion_modifier(person, player.id, "Turncoat", TURNCOAT_OPINION, TURNCOAT_MONTHS)
             player.party = party_id
-            player.faction = manager.pick_faction(player)
+            player.faction = manager.pick_faction(player, aligned=True)
             manager._factions_changed()
             manager.add_log(player.nation, f"You join the {manager.party_name(party_id)}.")
 
@@ -222,18 +222,22 @@ class PoliticsWindow(LogisticsWindow):
         people = [p for p in sim.people_manager.people_list[1:]
                   if p is not None and p.alive and p.nation == politics.tag and p.age >= 18 and p.id != 1
                   and p.type in (1, 3, 4, 5)]
-        people.sort(key=lambda p: -p.influence)
+        people.sort(key=lambda p: -manager.sort_value(player, p, p.influence, "influence"))
         font_w = self.graphics.ui_font.size("0")[0]
         widths = [area.width - font_w * 45 - 14, font_w * 10, font_w * 10, font_w * 13, font_w * 6, font_w * 6]
         rows = []
+        dim = theme.PANEL_TEXT_DIM
         for person in people[:80]:
-            party = manager.party(person.party)
-            opinion = manager.opinion(person, player) if player is not None else 0
-            loyalty_color = GOOD if person.loyalty >= 60 else WARN if person.loyalty >= 35 else BAD
-            rows.append(([self._person_name(person), party.short if party else "-", PERSON_TYPES.get(person.type, "?"),
-                          PERSONALITY_NAMES.get(person.Personality, "?"), str(person.loyalty), f"{opinion:+d}"],
-                         [theme.PANEL_TEXT, party.color if party else theme.PANEL_TEXT_DIM, theme.PANEL_TEXT_DIM,
-                          theme.PANEL_TEXT_DIM, loyalty_color, GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT],
+            party, party_label = manager.view_party(player, person)
+            opinion_text = manager.view_opinion(player, person)
+            opinion = manager.opinion(person, player) if opinion_text != "?" else 0
+            loyal_known = manager.reveals(player, person, "loyalty")
+            loyalty_color = (GOOD if person.loyalty >= 60 else WARN if person.loyalty >= 35 else BAD) if loyal_known else dim
+            temper = PERSONALITY_NAMES.get(person.Personality, "?") if manager.reveals(player, person, "personality") else "?"
+            rows.append(([self._person_name(person), party_label, PERSON_TYPES.get(person.type, "?"),
+                          temper, manager.view(player, person, person.loyalty, "loyalty"), opinion_text],
+                         [theme.PANEL_TEXT, party.color if party else dim, dim,
+                          dim, loyalty_color, GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT],
                          None))
         self._list(area, "people", ["Name", "Party", "Role", "Temper", "Loyal", "You"], widths, rows,
                    ["left", "left", "left", "left", "right", "right"])

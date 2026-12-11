@@ -253,9 +253,28 @@ class Province:
     def military_output_points(self):
         return sum(b.military_output_points() for b in self.buildings)
 
+    # Militia at home are fed by home: farms first, then what the town spares, then a share of
+    # the province's industrial supply (taken from the stock the army would otherwise get).
+    TOWN_FEEDS_PER_PERSON = 0.001       # a town of 20,000 keeps 20 guards fed
+    MILITIA_SUPLY_SHARE = 0.05          # of the daily civil industry output
+
     def daily_food_estimate(self):
-        """Food the province's farms make in a day (what feeds militia at home)."""
+        """Food the province's farms make in a day."""
         return sum(int(50 * b.production_factor()) for b in self.buildings if b.building_type == 4)
+
+    def daily_town_food(self):
+        """Rations the townsfolk can spare for their own militia each day."""
+        return int(int(self.population or 0) * self.TOWN_FEEDS_PER_PERSON)
+
+    def daily_militia_suply(self):
+        """Supply from local industry that can go to the militia each day."""
+        made = sum(int(CIVIL_INDUSTRY_SUPLY * b.production_factor()) for b in self.buildings if b.building_type == 3)
+        return int(made * self.MILITIA_SUPLY_SHARE)
+
+    def militia_upkeep(self):
+        """Men a day the province can feed as militia: (farms, town, industry, total)."""
+        farms, town, industry = self.daily_food_estimate(), self.daily_town_food(), self.daily_militia_suply()
+        return farms, town, industry, farms + town + industry
 
     def daily_production_estimate(self, equipment_types):
         """What this province makes in a day: supply, ammo, and pieces per equipment id."""

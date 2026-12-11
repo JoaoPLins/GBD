@@ -115,12 +115,16 @@ class PeopleWindow(LogisticsWindow):
             people = [p for p in people if player.faction and p.faction == player.faction]
         elif self.filter.startswith("party:"):
             party_id = int(self.filter.split(":")[1])
-            people = [p for p in people if p.party == party_id]
+            people = [p for p in people if p.party == party_id and politics.view_party(player, p)[0] is not None]
         elif self.filter == "notable":
             important = set(manager.important_people)
             leaders = {f.leader_id for f in politics.factions.values()} if politics else set()
             people = [p for p in people if p.id in important or p.id in leaders or p.influence >= 60]
-        people.sort(key=lambda p: (-(p.id in manager.important_people), -p.influence, p.familyName, p.name))
+        if politics is not None and player is not None:
+            people.sort(key=lambda p: (-(p.id in manager.important_people),
+                                       -politics.sort_value(player, p, p.influence, "influence"), p.familyName, p.name))
+        else:
+            people.sort(key=lambda p: (-(p.id in manager.important_people), -p.influence, p.familyName, p.name))
         return people
 
     # --- Helpers ------------------------------------------------------------
@@ -166,9 +170,10 @@ class PeopleWindow(LogisticsWindow):
         widths = [area.width - font_w * 41 - 14, font_w * 15, font_w * 10, font_w * 5, font_w * 5, font_w * 6]
         rows = []
         for person in people:
-            party = politics.party(person.party) if politics else None
-            faction = politics.faction(person.faction) if politics else None
-            opinion = politics.opinion(person, player) if politics and player else 0
+            party, party_label = politics.view_party(player, person)
+            faction, faction_label = politics.view_faction(player, person)
+            opinion_text = politics.view_opinion(player, person)
+            opinion = politics.opinion(person, player) if opinion_text != "?" else 0
             selected = person.id == self.selected_id
 
             def hook(row_rect, cols, person=person, selected=selected):
@@ -177,8 +182,15 @@ class PeopleWindow(LogisticsWindow):
                 self._buttons.append((row_rect, lambda: self.select(person.id)))
 
             name_color = theme.PANEL_HEADER if selected else theme.PANEL_TEXT
-            rows.append(([self._name(person), faction.name if faction else (party.short if party else "-"),
-                          PERSON_TYPES.get(person.type, "?"), str(person.age), str(person.influence), f"{opinion:+d}"],
+            if faction is not None:
+                group = faction.name
+            elif faction_label == "Unaligned":
+                group = f"{party_label}, unaligned" if party is not None else "Unaligned"
+            else:                          # faction unknown: show the party if that much is known
+                group = party_label
+            rows.append(([self._name(person), group,
+                          PERSON_TYPES.get(person.type, "?"), str(person.age),
+                          politics.view(player, person, person.influence, "influence"), opinion_text],
                          [name_color, faction.color if faction else (party.color if party else theme.PANEL_TEXT_DIM),
                           theme.PANEL_TEXT_DIM, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
                           GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT], hook))
@@ -196,23 +208,23 @@ class PeopleWindow(LogisticsWindow):
         screen = self.graphics.screen
         font = self.graphics.ui_font
         line_h = font.get_linesize() + 4
-        party = politics.party(person.party)
-        faction = politics.faction(person.faction)
-        known = politics.knows(player, person)
+        party, party_label = politics.view_party(player, person)
+        faction, faction_label = politics.view_faction(player, person)
+        knows = lambda what: politics.reveals(player, person, what)
 
         title = self.title_font.render(self._name(person), True, theme.PANEL_HEADER)
         screen.blit(title, (area.left, area.top))
         y = area.top + title.get_height() + 4
         gender = "woman" if getattr(person, "gender", "m") == "f" else "man"
-        self._text(f"{PERSON_TYPES.get(person.type, '?')}, {PERSONALITY_NAMES.get(person.Personality, '?').lower()} {gender}, "
+        personality = PERSONALITY_NAMES.get(person.Personality, '?').lower() + " " if knows("personality") else ""
+        self._text(f"{PERSON_TYPES.get(person.type, '?')}, {personality}{gender}, "
                    f"age {person.age}, from {self._province_name(person.home)}",
                    (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
         y += line_h
-        party_text = party.name if party else "No party"
-        if faction is not None:
-            party_text += f"  -  {faction.name}"
-            if faction.leader_id == person.id:
-                party_text += " (leader)"
+        party_text = party.name if party else ("Party unknown" if party_label == "?" else "No party")
+        party_text += f"  -  {faction_label if faction_label != '?' else 'faction unknown'}"
+        if faction is not None and faction.leader_id == person.id:
+            party_text += " (leader)"
         if party is not None and party.leader_id == person.id:
             party_text += "  -  party leader"
         self._text(party_text, (area.left, y), faction.color if faction else (party.color if party else theme.PANEL_TEXT),
@@ -226,16 +238,20 @@ class PeopleWindow(LogisticsWindow):
 
         # Stats in two columns.
         col_w = (area.width - 12) // 2
-        left = [("Influence", str(person.influence), theme.PANEL_TEXT),
-                ("Loyalty to state", str(person.loyalty) if known else "?",
-                 (GOOD if person.loyalty >= 60 else WARN if person.loyalty >= 35 else BAD) if known else theme.PANEL_TEXT_DIM),
-                ("Party loyalty", str(person.party_loyalty) if known else "?", theme.PANEL_TEXT if known else theme.PANEL_TEXT_DIM),
-                ("You know", f"{min(100, person.playerInfo)}%", theme.PANEL_TEXT),
-                ("Work ethic", str(person.workethic) if known else "?", theme.PANEL_TEXT if known else theme.PANEL_TEXT_DIM)]
-        right = [("Army", str(person.skill_army), theme.PANEL_TEXT),
-                 ("Politics", str(person.skill_politics), theme.PANEL_TEXT),
-                 ("Administration", str(person.skill_admin), theme.PANEL_TEXT),
-                 ("Engineering", str(person.skill_engineer), theme.PANEL_TEXT),
+        dim = theme.PANEL_TEXT_DIM
+        loyal_color = (GOOD if person.loyalty >= 60 else WARN if person.loyalty >= 35 else BAD) if knows("loyalty") else dim
+        skill = lambda value, army=False: politics.view(player, person, value, "skills", army=army)
+        left = [("Influence", politics.view(player, person, person.influence, "influence"), theme.PANEL_TEXT),
+                ("Loyalty to state", politics.view(player, person, person.loyalty, "loyalty"), loyal_color),
+                ("Party loyalty", politics.view(player, person, person.party_loyalty, "loyalty"),
+                 theme.PANEL_TEXT if knows("loyalty") else dim),
+                ("You know them", f"{politics.knowledge(player, person)}%", theme.PANEL_TEXT),
+                ("Work ethic", politics.view(player, person, person.workethic, "work_ethic"),
+                 theme.PANEL_TEXT if knows("work_ethic") else dim)]
+        right = [("Army", skill(person.skill_army, army=True), theme.PANEL_TEXT),
+                 ("Politics", skill(person.skill_politics), theme.PANEL_TEXT),
+                 ("Administration", skill(person.skill_admin), theme.PANEL_TEXT),
+                 ("Engineering", skill(person.skill_engineer), theme.PANEL_TEXT),
                  ("Rank", rank_name(person.rank) or ("Cadet" if person.type == 1 else "-"), theme.PANEL_TEXT)]
         for i, ((l_label, l_value, l_color), (r_label, r_value, r_color)) in enumerate(zip(left, right)):
             self._stat(l_label, l_value, (area.left, y + i * line_h), col_w, l_color)
@@ -243,11 +259,16 @@ class PeopleWindow(LogisticsWindow):
         y += len(left) * line_h + 8
 
         # Opinion of you, with its reasons (CK2 style).
-        opinion = politics.opinion(person, player)
-        self._text(f"Opinion of you: {opinion:+d}", (area.left, y),
+        opinion_text = politics.view_opinion(player, person)
+        opinion = politics.opinion(person, player) if opinion_text != "?" else 0
+        self._text(f"Opinion of you: {opinion_text}", (area.left, y),
                    GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT, width=area.width)
         y += line_h
-        for reason, value in politics.opinion_breakdown(person, player):
+        if not knows("opinion_reasons"):
+            self._text("   Talk with them to learn more." if opinion_text == "?" else "   Their reasons are their own.",
+                       (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
+            y += line_h - 2
+        for reason, value in (politics.opinion_breakdown(person, player) if knows("opinion_reasons") else []):
             self._text(f"   {reason}", (area.left, y), theme.PANEL_TEXT_DIM, width=col_w)
             self._text(f"{value:+d}", (area.left + col_w, y), GOOD if value > 0 else BAD, width=60)
             y += line_h - 2
@@ -260,7 +281,7 @@ class PeopleWindow(LogisticsWindow):
             parts = []
             for leader in leaders:
                 if leader is not None and leader.id != person.id:
-                    value = politics.opinion(person, leader) if known else None
+                    value = politics.opinion(person, leader) if knows("thinks_of") else None
                     parts.append(f"{leader.familyName}: {value:+d}" if value is not None else f"{leader.familyName}: ?")
             if parts:
                 self._text("Thinks of  " + "   ".join(parts), (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)

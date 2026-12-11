@@ -12,6 +12,7 @@ from nations import Nation
 from politics import PoliticsManager, War
 from events import EventManager
 from guards import place_guard_units
+import lifecycle
 import ranks
 from units import UnitGroup, create_unit
 
@@ -176,6 +177,7 @@ class Simulation(threading.Thread):
 				run_daily_province_tick = True
 				if self.current_day > 30:
 					self.people_manager.update_month()
+					lifecycle.monthly_tick(self)
 					self.politics.monthly_tick()
 					self._monthly_ranks()
 					self._monthly_officers()
@@ -758,11 +760,25 @@ class Simulation(threading.Thread):
 	
 
 	def _feed_from_local_food(self, unit, province):
-		"""Daily meal from the province's food stock; whatever is missing comes from the unit's own supply."""
+		"""Daily meal at home: the province's food stock, then what the town spares today, then
+		the province's supply stock; whatever is still missing comes from the unit's own supply."""
 		needed = max(0, int(unit.suply_consumption))
 		from_food = min(needed, max(0, int(getattr(province, "food", 0) or 0)))
 		province.food -= from_food
-		unit.use_suply(needed - from_food)
+		needed -= from_food
+		if needed and hasattr(province, "daily_town_food"):
+			day = (self.current_year, self.current_month, self.current_day)
+			if getattr(province, "_town_food_day", None) != day:
+				province._town_food_day = day
+				province.town_food_left = province.daily_town_food()
+			from_town = min(needed, province.town_food_left)
+			province.town_food_left -= from_town
+			needed -= from_town
+		if needed:
+			from_stock = min(needed, max(0, int(getattr(province, "suply", 0) or 0)))
+			province.suply -= from_stock
+			needed -= from_stock
+		unit.use_suply(needed)
 
 	def forages(self, unit, province):
 		"""Rebel units live off the land in provinces their side holds."""
@@ -1094,7 +1110,7 @@ class Simulation(threading.Thread):
 
 		def personal(person):
 			if opportunist:     # loyal allies of weight: their own faction, influential people
-				return min(100, person.influence * 0.7 + (30 if person.faction == chooser.faction else 0))
+				return min(100, person.influence * 0.7 + (30 if chooser.faction and person.faction == chooser.faction else 0))
 			return (self.politics.opinion(person, chooser) + 100) / 2      # friends: who likes them
 
 		return max(candidates, key=lambda p: ethic * self._effective_skill(p) + (1 - ethic) * personal(p))

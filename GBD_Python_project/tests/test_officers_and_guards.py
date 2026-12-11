@@ -20,8 +20,16 @@ def test_guards_placed_around_the_map(sim):
     for unit in sim.guards:
         province = sim.game_map.get_province_object_by_id(unit.home)
         assert int(province.population) >= GUARD_MIN_POPULATION
-        assert unit.soldiers == guard_size(province.population) and unit.id in province.units_in_here
-    assert guard_size(250000) == 600 and guard_size(10000) == 50
+        assert unit.soldiers == guard_size(province) and unit.id in province.units_in_here
+        assert unit.soldiers <= province.militia_upkeep()[3]           # home can feed them
+    assert len({u.soldiers for u in sim.guards}) > 5                    # not a few round sizes
+
+
+def test_guards_stay_fed_at_home(sim):
+    from test_simulation_logistics import run_days
+    run_days(sim, 20)
+    hungry = [u.name for u in sim.guards if u.location == u.home and u.out_of_supply]
+    assert not hungry
 
 
 def test_home_army_hq_holds_the_militia(sim):
@@ -40,7 +48,7 @@ def test_officers_are_capped_by_size_and_rest_join_the_staff(sim):
         if unit is main:
             assert cap is None
         elif unit.type != 5:
-            assert cap == max(1, unit.soldiers // OFFICER_MEN)
+            assert cap == max(1, round(unit.soldiers / OFFICER_MEN))
         if cap is not None:
             assert len(unit.officers) <= cap
         for person in sim.officers_of(unit):

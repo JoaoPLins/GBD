@@ -73,6 +73,41 @@ class HQWindow(LogisticsWindow):
         province = self.game.map.get_province_by_id(province_id)
         return str(province.get("name")) if province and province.get("name") else f"Prov {province_id}"
 
+    # --- What the player knows of someone (politics.knowledge) --------------
+
+    def _fac(self, person):
+        """(label, color) for the faction column: the faction if known, else the party if known."""
+        politics, player = self.simulation().politics, self.player()
+        faction, label = politics.view_faction(player, person)
+        if faction is not None:
+            return faction.name, faction.color
+        party, party_label = politics.view_party(player, person)
+        if label == "Unaligned":
+            return (f"{party.short}, unaligned" if party is not None else "Unaligned"), theme.PANEL_TEXT_DIM
+        if party is not None:
+            return party.short, party.color
+        return "?", theme.PANEL_TEXT_DIM
+
+    def _army(self, person):
+        return self.simulation().politics.view(self.player(), person, person.skill_army, "skills", army=True)
+
+    def _army_key(self, person):
+        return self.simulation().politics.sort_value(self.player(), person, person.skill_army, "skills", army=True)
+
+    def _view(self, person, value, what):
+        return self.simulation().politics.view(self.player(), person, value, what)
+
+    def _op(self, person):
+        """(text, value for coloring; 0 when unknown)."""
+        politics, player = self.simulation().politics, self.player()
+        text = politics.view_opinion(player, person)
+        return text, (politics.opinion(person, player) if text != "?" else 0)
+
+    def _personality(self, person):
+        if self.simulation().politics.reveals(self.player(), person, "personality"):
+            return PERSONALITY_NAMES.get(person.Personality, "?").lower()
+        return "temper unknown"
+
     # --- Actions ------------------------------------------------------------
 
     def click_unit(self, unit_id) -> None:
@@ -134,13 +169,13 @@ class HQWindow(LogisticsWindow):
             leader_text = self._name(leader) if leader is not None else "no commander"
             needed = sim.required_rank(unit)
             under = (leader is not None and leader.Personality != 0 and (leader.rank or 0) < needed)
-            faction = sim.politics.faction(leader.faction) if leader is not None else None
+            fac_color = self._fac(leader)[1] if leader is not None else WARN
             table.append(([indent + str(unit.name), UNIT_TYPE_NAMES.get(unit.type, f"Type {unit.type}"),
                            f"{int(unit.soldiers):,}", rank_short(needed), leader_text,
                            self._province_name(unit.location)],
                           [theme.PANEL_HEADER if selected else theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
                            WARN if under else theme.PANEL_TEXT_DIM,
-                           (faction.color if faction else theme.PANEL_TEXT) if leader is not None else WARN,
+                           fac_color,
                            theme.PANEL_TEXT_DIM], hook))
         self._list(area, "oob_tree", ["Unit", "Type", "Men", "Needs", "Commander", "Location"], widths, table,
                    ["left", "left", "right", "left", "left", "left"])
@@ -174,7 +209,7 @@ class HQWindow(LogisticsWindow):
         boss = above[0] if above else None
         boss_text = ""
         if boss is not None and player is not None:
-            boss_text = f"  ({self._name(boss)}, opinion of you {politics.opinion(boss, player):+d})"
+            boss_text = f"  ({self._name(boss)}, opinion of you {self._op(boss)[0]})"
         self._text(f"Answers to: {parent.name if parent is not None else 'nobody'}{boss_text}", (area.left, y),
                    theme.PANEL_TEXT, width=area.width)
         y += line_h
@@ -198,25 +233,24 @@ class HQWindow(LogisticsWindow):
                        WARN, width=area.width)
             y += line_h
         else:
-            faction = politics.faction(leader.faction)
-            known = politics.knows(player, leader) if player is not None else True
+            fac_label, fac_color = self._fac(leader)
             self._text(self._name(leader), (area.left, y), theme.PANEL_HEADER, width=area.width)
             name_rect = pygame.Rect(area.left, y, font.size(self._name(leader))[0], line_h)
             self._buttons.append((name_rect, lambda: self.select_officer(leader.id)))
             y += line_h
-            party = politics.party(leader.party)
-            self._text(f"{party.short if party else 'No party'} - {faction.name if faction else '-'}, "
-                       f"{PERSONALITY_NAMES.get(leader.Personality, '?').lower()}, age {leader.age}",
-                       (area.left, y), faction.color if faction else theme.PANEL_TEXT, width=area.width)
+            party_label = politics.view_party(player, leader)[1]
+            self._text(f"{party_label} - {fac_label}, "
+                       f"{self._personality(leader)}, age {leader.age}",
+                       (area.left, y), fac_color, width=area.width)
             y += line_h
             if leader.Personality != 0:
-                opinion = politics.opinion(leader, player) if player is not None else 0
-                loyalty = str(leader.loyalty) if known else "?"
+                opinion_text, opinion = self._op(leader)
+                loyalty = self._view(leader, leader.loyalty, "loyalty")
                 if (leader.rank or 0) < needed:
                     self._text(f"Under-ranked: a {rank_name(leader.rank)} leading a {rank_name(needed)}'s command.",
                                (area.left, y), WARN, width=area.width)
                     y += line_h
-                self._text(f"Army skill {leader.skill_army}   Loyalty {loyalty}   Opinion of you {opinion:+d}",
+                self._text(f"Army skill {self._army(leader)}   Loyalty {loyalty}   Opinion of you {opinion_text}",
                            (area.left, y), theme.PANEL_TEXT, width=area.width)
                 y += line_h
                 appointer = self._person(getattr(unit, "appointed_by", 0))
@@ -280,11 +314,11 @@ class HQWindow(LogisticsWindow):
         rows = []
         needed = sim.required_rank(unit)
         dismiss_ip = sim.dismissal_cost(unit) if getattr(unit, "leader_id", 0) else 0
-        for person in sim.commander_candidates(unit)[:200]:
+        candidates = sorted(sim.commander_candidates(unit), key=lambda p: ((p.rank or 0) < needed, -self._army_key(p), p.familyName))
+        for person in candidates[:200]:
             ranked = (person.rank or 0) >= needed
-            faction = politics.faction(person.faction)
-            known = politics.knows(player, person)
-            opinion = politics.opinion(person, player)
+            fac_label, fac_color = self._fac(person)
+            opinion_text, opinion = self._op(person)
 
             def hook(row_rect, cols, person=person, ranked=ranked):
                 x, w = cols[0]
@@ -300,10 +334,10 @@ class HQWindow(LogisticsWindow):
 
             officer = " (officer here)" if person.Unit == unit.id else ""
             rows.append(([None, f"{person.name} {person.familyName}{officer}", rank_short(person.rank),
-                          faction.name if faction else "-",
-                          str(person.skill_army), str(person.loyalty) if known else "?", f"{opinion:+d}"],
+                          fac_label,
+                          self._army(person), self._view(person, person.loyalty, "loyalty"), opinion_text],
                          [None, theme.PANEL_TEXT, theme.PANEL_TEXT if ranked else WARN,
-                          faction.color if faction else theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
+                          fac_color, theme.PANEL_TEXT,
                           theme.PANEL_TEXT, GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT], hook))
         note = f"Needs a {rank_name(needed)}: promote lower ranks first."
         if dismiss_ip:
@@ -332,7 +366,7 @@ class HQWindow(LogisticsWindow):
                 continue
             groups.setdefault(person.rank, []).append(person)
         order = [r for r in range(len(RANKS) - 1, -1, -1) if r in groups] + ([None] if None in groups else [])
-        return [(rank, sorted(groups[rank], key=lambda p: (p.Personality != 0, -p.skill_army))) for rank in order]
+        return [(rank, sorted(groups[rank], key=lambda p: (p.Personality != 0, -self._army_key(p)))) for rank in order]
 
     def posting(self, person):
         sim = self.simulation()
@@ -389,9 +423,9 @@ class HQWindow(LogisticsWindow):
             rows.append(([f"{label}  ({len(people)})", "", "", "", "", ""],
                          [theme.PANEL_HEADER] * 6, None))
             for person in people:
-                faction = politics.faction(person.faction)
+                fac_label, fac_color = self._fac(person)
                 selected = person.id == self.officer_id
-                opinion = politics.opinion(person, player) if person.Personality != 0 else 0
+                opinion_text, opinion = self._op(person)
 
                 def hook(row_rect, cols, person=person, selected=selected):
                     if selected:
@@ -399,10 +433,10 @@ class HQWindow(LogisticsWindow):
                     self._buttons.append((row_rect, lambda: self.select_officer(person.id)))
 
                 rows.append(([f"   {person.name} {person.familyName}", self.posting(person),
-                              faction.name if faction else "-", str(person.age), str(person.skill_army),
-                              f"{opinion:+d}" if person.Personality != 0 else "you"],
+                              fac_label, str(person.age), self._army(person),
+                              opinion_text if person.Personality != 0 else "you"],
                              [theme.PANEL_HEADER if selected else theme.PANEL_TEXT, theme.PANEL_TEXT_DIM,
-                              faction.color if faction else theme.PANEL_TEXT_DIM, theme.PANEL_TEXT, theme.PANEL_TEXT,
+                              fac_color, theme.PANEL_TEXT, theme.PANEL_TEXT,
                               GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT], hook))
         self._list(area, "officers", ["Officer", "Posting", "Faction", "Age", "Army", "You"], widths, rows,
                    ["left", "left", "left", "right", "right", "right"])
@@ -440,20 +474,19 @@ class HQWindow(LogisticsWindow):
         title = self.title_font.render(self._name(person), True, theme.PANEL_HEADER)
         screen.blit(title, (area.left, area.top))
         y = area.top + title.get_height() + 4
-        faction = politics.faction(person.faction)
-        party = politics.party(person.party)
-        self._text(f"{party.short if party else 'No party'} - {faction.name if faction else '-'}, "
-                   f"{PERSONALITY_NAMES.get(person.Personality, '?').lower()}, age {person.age}",
-                   (area.left, y), faction.color if faction else theme.PANEL_TEXT, width=area.width)
+        fac_label, fac_color = self._fac(person)
+        party_label = politics.view_party(player, person)[1]
+        self._text(f"{party_label} - {fac_label}, "
+                   f"{self._personality(person)}, age {person.age}",
+                   (area.left, y), fac_color, width=area.width)
         y += line_h
         self._text(self.posting(person), (area.left, y), theme.PANEL_TEXT, width=area.width)
         y += line_h
-        known = politics.knows(player, person) or person.Personality == 0
-        self._text(f"Army skill {person.skill_army}   Work ethic {person.workethic if known else '?'}   "
-                   f"Loyalty {person.loyalty if known else '?'}", (area.left, y), theme.PANEL_TEXT, width=area.width)
+        self._text(f"Army skill {self._army(person)}   Work ethic {self._view(person, person.workethic, 'work_ethic')}   "
+                   f"Loyalty {self._view(person, person.loyalty, 'loyalty')}", (area.left, y), theme.PANEL_TEXT, width=area.width)
         y += line_h
         if person.Personality != 0:
-            self._text(f"Opinion of you {politics.opinion(person, player):+d}", (area.left, y), theme.PANEL_TEXT,
+            self._text(f"Opinion of you {self._op(person)[0]}", (area.left, y), theme.PANEL_TEXT,
                        width=area.width)
             y += line_h
         y += 6
@@ -594,14 +627,14 @@ class HQWindow(LogisticsWindow):
                        width=area.width)
             y += line_h
         else:
-            faction = politics.faction(leader.faction)
+            fac_label, fac_color = self._fac(leader)
             self._text(self._name(leader), (area.left, y), theme.PANEL_HEADER, width=area.width)
             self._buttons.append((pygame.Rect(area.left, y, font.size(self._name(leader))[0], line_h),
                                   lambda: self.select_officer(leader.id)))
             y += line_h
-            self._text(f"{faction.name if faction else '-'}, army skill {leader.skill_army}, opinion of you "
-                       f"{politics.opinion(leader, player):+d}", (area.left, y),
-                       faction.color if faction else theme.PANEL_TEXT, width=area.width)
+            self._text(f"{fac_label}, army skill {self._army(leader)}, opinion of you "
+                       f"{self._op(leader)[0]}", (area.left, y),
+                       fac_color, width=area.width)
             y += line_h
             cost = ranks.dismiss_cost(needed)
             label = f"Relieve ({COMMAND_CHANGE_AP} AP, {cost} IP)"
@@ -616,10 +649,11 @@ class HQWindow(LogisticsWindow):
         y += 4
         replace_ip = ranks.dismiss_cost(needed) if leader is not None else 0
         rows = []
-        for person in sim.building_candidates(province, item)[:200]:
+        candidates = sorted(sim.building_candidates(province, item), key=lambda p: ((p.rank or 0) < needed, -self._army_key(p), p.familyName))
+        for person in candidates[:200]:
             ranked = (person.rank or 0) >= needed
-            faction = politics.faction(person.faction)
-            opinion = politics.opinion(person, player)
+            fac_label, fac_color = self._fac(person)
+            opinion_text, opinion = self._op(person)
 
             def hook(row_rect, cols, person=person, ranked=ranked):
                 x, w = cols[0]
@@ -634,9 +668,9 @@ class HQWindow(LogisticsWindow):
                                  accent=MOVE_ACCENT, enabled=can)
 
             rows.append(([None, f"{person.name} {person.familyName}", rank_short(person.rank),
-                          faction.name if faction else "-", str(person.skill_army), f"{opinion:+d}"],
+                          fac_label, self._army(person), opinion_text],
                          [None, theme.PANEL_TEXT, theme.PANEL_TEXT if ranked else WARN,
-                          faction.color if faction else theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
+                          fac_color, theme.PANEL_TEXT,
                           GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT], hook))
         note = f"Officers free to post (Main HQ staff).  {COMMAND_CHANGE_AP} AP" + (
             f", replacing costs {replace_ip} IP." if replace_ip else ".")
@@ -685,14 +719,14 @@ class HQWindow(LogisticsWindow):
         font_w = self.graphics.ui_font.size("0")[0]
         people = [p for p in sim.people_manager.people_list[2:]
                   if p is not None and p.nation == player.nation and sim.can_commission(p, None)[0]]
-        people.sort(key=lambda p: -p.skill_army)
+        people.sort(key=lambda p: -self._army_key(p))
         widths = [font_w * 11, area.width - font_w * 11 - font_w * 37 - 14, font_w * 11, font_w * 13, font_w * 6,
                   font_w * 7]
         types = {2: "Engineer", 3: "Politician", 4: "Agitator", 5: "Notable", 0: "Spy"}
         rows = []
         for person in people:
-            faction = politics.faction(person.faction)
-            opinion = politics.opinion(person, player)
+            fac_label, fac_color = self._fac(person)
+            opinion_text, opinion = self._op(person)
 
             def hook(row_rect, cols, person=person):
                 x, w = cols[0]
@@ -701,8 +735,8 @@ class HQWindow(LogisticsWindow):
                              enabled=player.influence_points >= COMMISSION_IP)
 
             rows.append(([None, f"{person.name} {person.familyName}", types.get(person.type, "-"),
-                          faction.name if faction else "-", str(person.skill_army), f"{opinion:+d}"],
-                         [None, theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, faction.color if faction else theme.PANEL_TEXT_DIM,
+                          fac_label, self._army(person), opinion_text],
+                         [None, theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, fac_color,
                           theme.PANEL_TEXT, GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT], hook))
         line_h = self.graphics.ui_font.get_linesize()
         self._text(f"People with no job you can commission as Lieutenants ({COMMISSION_IP} IP each). The officer corps "
@@ -741,7 +775,7 @@ class HQWindow(LogisticsWindow):
         officers = sim.officers_of(unit)
         if self.adding_officer and not is_main:
             people = sorted((p for p in sim.officer_pool(unit.nation) if sim.can_be_officer(p, unit)[0]),
-                            key=lambda p: -p.skill_army)
+                            key=lambda p: -self._army_key(p))
             header = f"Main HQ staff free to post to {unit.name}"
             button_label, button_action = "Add", self.add_officer
         else:
@@ -766,7 +800,7 @@ class HQWindow(LogisticsWindow):
         widths = [font_w * 9, area.width - font_w * 9 - font_w * 33 - 14, font_w * 12, font_w * 14, font_w * 7]
         rows = []
         for person in people:
-            faction = politics.faction(person.faction)
+            fac_label, fac_color = self._fac(person)
 
             def hook(row_rect, cols, person=person):
                 x, w = cols[0]
@@ -778,9 +812,9 @@ class HQWindow(LogisticsWindow):
                                       lambda: self.select_officer(person.id)))
 
             rows.append(([None, f"{person.name} {person.familyName}", rank_short(person.rank),
-                          faction.name if faction else "-", str(person.skill_army)],
+                          fac_label, self._army(person)],
                          [None, theme.PANEL_TEXT, theme.PANEL_TEXT_DIM,
-                          faction.color if faction else theme.PANEL_TEXT_DIM, theme.PANEL_TEXT], hook))
+                          fac_color, theme.PANEL_TEXT], hook))
         list_area = pygame.Rect(area.left, area.top + line_h + 8, area.width, area.height - line_h - 8)
         self._list(list_area, "unit_officers", ["", "Officer (click for details)", "Rank", "Faction", "Army"],
                    widths, rows, ["left", "left", "left", "left", "right"])

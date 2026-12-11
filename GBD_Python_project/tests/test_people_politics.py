@@ -50,11 +50,15 @@ def test_factions_inside_parties(sim):
     player = sim.people_manager.get_person(1)
     assert politics.faction_name(player.faction) == "Army faction"
     assert politics.faction(player.faction).party == player.party == 1
+    unaligned = 0
     for person in sim.people_manager.people_list[1:]:
-        if person.nation == "URU":
+        if person.nation == "URU" and person.faction:
             assert politics.faction(person.faction).party == person.party
+        elif person.nation == "URU":
+            unaligned += 1
         else:
             assert person.faction == 0
+    assert unaligned > 0                       # some people stay out of factions
     batlle = sim.people_manager.get_person(sim.politics.nation_politics("URU").head_of_state)
     assert politics.faction_name(batlle.faction) == "Batllistas"
     assert politics.faction(batlle.faction).leader_id == batlle.id

@@ -109,6 +109,20 @@ CAMPAIGN_TENSION_CHANCE = 0.4
 CAMPAIGN_TENSION = 3
 # Below this much knowledge, a person's loyalties are hidden (faction mates and public figures are known).
 KNOWN_INFO = 25
+# Knowledge (0-100) the player has of someone: what they learned talking (People.playerInfo)
+# plus what comes from where the person stands. Each stat on the sheets shows from its threshold.
+KNOWLEDGE_SAME_FACTION = 60     # you know your faction mates well
+KNOWLEDGE_PUBLIC_FIGURE = 40    # leaders and the very influential are in the papers
+KNOWLEDGE_YOUR_COMMAND = 35     # officers serving in your own unit (your staff)
+KNOWLEDGE_SAME_HOME = 15        # people from your home province
+PUBLIC_INFLUENCE = 60           # influence from which someone is a public figure
+REVEAL = {
+    "party": 10, "influence": 10, "skills_rough": 20, "opinion": 25, "faction": 40,
+    "personality": 35, "skills": 50, "loyalty": 50, "work_ethic": 60, "opinion_reasons": 50,
+    "thinks_of": 60,
+}
+# Share of people in no faction, by type (0 spy, 1 army, 2 engineer, 3 politician, 4 revolutionary, 5 nepo).
+UNALIGNED_SHARE = {0: 0.5, 1: 0.35, 2: 0.45, 3: 0.1, 4: 0.2, 5: 0.25}
 
 
 @dataclass
@@ -398,7 +412,7 @@ class PoliticsManager:
                 elif start is not None and start.party == person.party:
                     person.faction = start.id
                 else:
-                    person.faction = self.pick_faction(person)
+                    person.faction = self.pick_faction(person, aligned=True)
                 continue
             support = getattr(provinces.get(person.home), "party_support", {}) or {}
             weights = [max(0.1, support.get(pid, 100 / len(politics.parties))) for pid in politics.parties]
@@ -420,9 +434,12 @@ class PoliticsManager:
             if members:
                 faction.leader_id = max(members, key=lambda p: p.influence).id
 
-    def pick_faction(self, person, party_id=None):
-        """A faction of the person's party (or party_id), weighted by their type. 0 if the party has none."""
+    def pick_faction(self, person, party_id=None, aligned=False):
+        """A faction of the person's party (or party_id), weighted by their type. 0 if the party has
+        none, or (unless aligned) for the share of their type that stays out of factions."""
         party_id = person.party if party_id is None else party_id
+        if not aligned and random.random() < UNALIGNED_SHARE.get(person.type, 0.3):
+            return 0
         options = [f for f in self.factions.values() if f.party == party_id]
         if not options:
             return 0
@@ -879,6 +896,99 @@ class PoliticsManager:
         sim = self.simulation
         return sim is not None and target.id in sim.people_manager.important_people
 
+    def is_public_figure(self, person):
+        sim = self.simulation
+        return (person.influence >= PUBLIC_INFLUENCE or self.leaders_of(person)
+                or (sim is not None and person.id in sim.people_manager.important_people))
+
+    def knowledge(self, actor, target):
+        """0-100: how well actor (the player) knows target."""
+        if actor is None or target is None or actor.id == target.id:
+            return 100
+        known = int(getattr(target, "playerInfo", 0) or 0)
+        floor = 0
+        if actor.faction and actor.faction == target.faction:
+            floor = max(floor, KNOWLEDGE_SAME_FACTION)
+        if self.is_public_figure(target):
+            floor = max(floor, KNOWLEDGE_PUBLIC_FIGURE)
+        if getattr(actor, "Unit", 0) and getattr(target, "Unit", 0) == actor.Unit:
+            floor = max(floor, KNOWLEDGE_YOUR_COMMAND)
+        if getattr(actor, "home", None) == getattr(target, "home", None):
+            floor = max(floor, KNOWLEDGE_SAME_HOME)
+        return min(100, max(known, floor))
+
+    def reveals(self, actor, target, what):
+        """Whether actor knows this much about target (see REVEAL)."""
+        return self.knowledge(actor, target) >= REVEAL[what]
+
+    # --- What the player sees (windows use these, never the raw numbers) -------
+
+    def _seen_knowledge(self, actor, target, army=False):
+        k = self.knowledge(actor, target)
+        if army and target.type == 1 and target.rank is not None and actor is not None and target.nation == actor.nation:
+            k = max(k, REVEAL["skills_rough"])        # service records
+        return k
+
+    def seen_value(self, actor, target, value, what="skills", army=False):
+        """The number as the actor knows it: exact, rounded ("~60") for skills known roughly, or None."""
+        k = self._seen_knowledge(actor, target, army)
+        if k >= REVEAL[what]:
+            return int(value)
+        if what == "skills" and k >= REVEAL["skills_rough"]:
+            return int(round(value / 20) * 20)
+        return None
+
+    def view(self, actor, target, value, what="skills", army=False, signed=False):
+        """seen_value as text: "57", "~60" or "?"."""
+        seen = self.seen_value(actor, target, value, what, army)
+        if seen is None:
+            return "?"
+        exact = self._seen_knowledge(actor, target, army) >= REVEAL[what]
+        text = f"{seen:+d}" if signed else str(seen)
+        return text if exact else f"~{text}"
+
+    def sort_value(self, actor, target, value, what="skills", army=False):
+        """For sorting lists by what the actor can see (unknown last)."""
+        seen = self.seen_value(actor, target, value, what, army)
+        return -1 if seen is None else seen
+
+    def view_opinion(self, actor, target):
+        """Target's opinion of actor as text, or "?" if actor can't read them."""
+        if target.Personality == 0 or self.reveals(actor, target, "opinion"):
+            return f"{self.opinion(target, actor):+d}"
+        return "?"
+
+    def view_faction(self, actor, target):
+        """(faction or None, label). Label is the faction's name, "Unaligned" or "?"."""
+        if not target.faction:
+            return None, "Unaligned" if self.reveals(actor, target, "faction") or self.is_public_figure(target) else "?"
+        faction = self.factions.get(target.faction)
+        if faction is not None and self.faction_known(actor, target):
+            return faction, faction.name
+        return None, "?"
+
+    def view_party(self, actor, target):
+        """(party or None, label)."""
+        party = self.parties.get(target.party)
+        if party is None:
+            return None, "No party"
+        if (target.Personality == 0 or self.reveals(actor, target, "party") or self.faction_known(actor, target)
+                and target.faction):
+            return party, party.short
+        return None, "?"
+
+    def faction_known(self, actor, target):
+        """Factions are private: you see one if you know the person well, it's yours,
+        or they are a prominent member (its leader, or a public figure)."""
+        if actor is None or target is None or actor.id == target.id or not target.faction:
+            return True
+        if actor.faction == target.faction:
+            return True
+        faction = self.factions.get(target.faction)
+        if faction is not None and faction.leader_id == target.id:
+            return True
+        return self.is_public_figure(target) or self.reveals(actor, target, "faction")
+
     def leaders_of(self, person):
         """Faction and party leaders refuse to be talked out of what they lead."""
         if any(p.leader_id == person.id for p in self.parties.values()):
@@ -995,7 +1105,7 @@ class PoliticsManager:
         sim = self.simulation
         if sim is not None:
             for person in sim.people_manager.people_list[1:]:
-                if person is not None and person.faction == old_faction and person.id != target.id:
+                if old_faction and person is not None and person.faction == old_faction and person.id != target.id:
                     self.add_opinion_modifier(person, target.id, "Turncoat", -30, months=24)
         target.party = actor.party
         target.faction = actor.faction if actor.faction else self.pick_faction(target)
