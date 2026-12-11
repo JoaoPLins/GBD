@@ -73,8 +73,8 @@ def test_a_speech_needs_points_and_a_reason(sim):
     player = sim.people_manager.get_player()
     player.action_points, player.influence_points = 5, 100
     ok, why = sim.morale.speech(player)
-    assert not ok and "height" in why                   # morale is full at the start
-    set_morale(sim, sim.player_nation, 60)
+    assert not ok and "won't lift" in why               # morale is full at the start
+    set_morale(sim, sim.player_nation, 40)
     player.action_points = 0
     ok, why = sim.morale.speech(player)
     assert not ok and "action point" in why
@@ -100,11 +100,11 @@ def test_leaders_at_war_give_speeches(sim, monkeypatch):
     monkeypatch.setattr(morale, "NPC_SPEECH_CHANCE", 1.0)
     quiet(sim.morale.weekly)
     assert not sim.morale.last_speech                    # nobody speaks while morale is high
-    set_morale(sim, "URU", 60)
-    set_morale(sim, "BLA", 60)
+    set_morale(sim, "URU", 40)
+    set_morale(sim, "BLA", 40)
     quiet(sim.morale.weekly)
-    assert sim.morale.median("URU") > 60
-    assert sim.morale.median("BLA") > 60
+    assert sim.morale.median("URU") > 40
+    assert sim.morale.median("BLA") > 40
 
 
 # --- Who holds diplomacy ----------------------------------------------------------------------
@@ -195,3 +195,31 @@ def test_only_a_desperate_ai_offers_to_surrender(sim):
     # rebels ask for power sharing first; the government offers it last
     assert "power_sharing" in d.ai_term_sets(war, "BLA", False)[0]
     assert "power_sharing" not in d.ai_term_sets(war, "URU", False)[0]
+
+
+def test_a_speech_lifts_no_unit_past_the_ceiling(sim):
+    rising(sim)
+    player = sim.people_manager.get_player()
+    player.action_points, player.influence_points = 5, 100
+    set_morale(sim, "URU", 58)
+    quiet(sim.morale.speech, player)
+    assert max(u.morale for u in sim.morale.units_of("URU")) <= morale.SPEECH_CEILING
+
+
+def test_a_long_war_wears_the_losing_side_down_faster(sim, monkeypatch):
+    war = rising(sim)
+    d = sim.diplomacy
+    monkeypatch.setattr(d, "months_at_war", lambda w: 3)
+    monkeypatch.setattr(d, "war_score", lambda w, side: (50, []) if "URU" in side else (-50, []))
+    assert sim.morale.weariness_rate(war, "BLA") > sim.morale.weariness_rate(war, "URU") > 0
+    set_morale(sim, "URU", 80)
+    set_morale(sim, "BLA", 80)
+    for _ in range(30):
+        sim.morale.wear_down()
+    sim.morale._cache.clear()
+    assert sim.morale.median("BLA") < sim.morale.median("URU") < 80
+
+
+def test_the_first_month_of_war_costs_no_morale(sim):
+    war = rising(sim)
+    assert sim.morale.weariness_rate(war, "BLA") == 0

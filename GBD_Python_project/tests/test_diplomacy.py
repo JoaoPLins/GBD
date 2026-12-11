@@ -296,3 +296,24 @@ def test_the_government_asks_for_arms_when_it_holds_diplomacy(sim):
     sim.current_day = 7
     quiet(d.weekly_tick)
     assert any(h["kind"] == "aid" and h["from"] == "URU" for h in d.history)
+
+
+# --- After the Blancos win: everything turns around -------------------------------------------
+
+def test_after_the_blancos_win_the_colorados_can_rise(sim):
+    war = rising(sim)
+    d = sim.diplomacy
+    quiet(d.make_peace, war, "URU", ["we_surrender"])
+    state = sim.politics.nation_politics("URU")
+    assert state.ruling_party == 2                     # the Blancos govern now
+    assert sim.player_nation == "URU"                  # the army chief serves the new government
+    second = quiet(sim.start_civil_war, "URU", 1)      # now the Colorados are the opposition
+    assert second is not None and second.side_b == ["COL"] and second.side_a == ["URU"]
+    # the majors swap sides with their factions
+    assert d.backed_side(d.entry("URU", "BRA"), second) is second.side_b
+    assert d.backed_side(d.entry("URU", "ARG"), second) is second.side_a
+    # the player, a Colorado, follows their party into the rising
+    assert sim.player_nation == "COL"
+    # the rebels' capital is their Main HQ
+    main = sim.main_hq_for("COL")
+    assert main is not None and d.capital("COL").province_id == main.location

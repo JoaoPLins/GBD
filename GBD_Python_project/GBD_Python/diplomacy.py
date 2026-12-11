@@ -315,8 +315,16 @@ class DiplomacyManager:
             return MORALE_EVEN
         return sum(morale.national(t) for t in roots) / len(roots)
 
+    def capital(self, tag):
+        """The province that counts as tag's capital: a rebel nation has none, so its Main
+        HQ's province stands for it (it moves with the HQ)."""
+        return self._capital(tag)
+
     def _capital(self, tag):
         nation = self._nation(tag)
+        if getattr(nation, "type", None) == "rebel":
+            main = self.sim.main_hq_for(tag) if hasattr(self.sim, "main_hq_for") else None
+            return self.sim.game_map.get_province_object_by_id(main.location) if main is not None else None
         try:
             capital_id = int(getattr(nation, "capital_id", None) or 0)
         except (TypeError, ValueError):
@@ -530,9 +538,10 @@ class DiplomacyManager:
     # --- The AI weighing peace -------------------------------------------------------------------
 
     def position(self, war, tag):
-        """(our morale, men we have for each of theirs)."""
+        """(our own nation's morale, men our side has for each of theirs). A nation judges
+        peace by its own morale: an ally's fresh army doesn't lift a broken one."""
         ours, theirs = self._sides(war, tag)
-        return self.side_morale(ours), self.strength(ours) / max(1, self.strength(theirs))
+        return self.side_morale([tag]), self.strength(ours) / max(1, self.strength(theirs))
 
     def ai_term_sets(self, war, tag, desperate):
         """Peace terms the AI would offer, best for it first."""

@@ -101,6 +101,21 @@ Built in `morale.py`.
 
 - A nation's morale is the median morale of its fighting units (a little higher at peace, so it recovers). Every unit drifts toward it, down as well as up.
 - Speeches lift every unit's morale: the player's from the War window (AP and influence, weekly), and leaders at war on their own once morale sinks. Commanders rally units far below the nation.
+- Speeches are small and lift no unit past 60. After the first month of war every side loses morale daily (0.2, up to 0.8 when losing), so long wars end in talks.
+
+### War AI
+
+Built in `warAI.py` (`WarPlanner`), run daily by each nation's AI. Debug console: `PLAN [nation]`, `AIARMY on|off` (the AI also commands the player's army).
+
+- Objective: the enemy capital. A rising has none; its capital is its Main HQ's province.
+- Consolidate: field units gather (avoiding enemy land) in our province next to the frontier province nearest the objective that we are strong enough to take.
+- Advance once the gathered ready units have 1.3× its defence and most of the army has arrived (or after a week of waiting).
+- If the Blancos take the government, a Colorado rising works the same way with the sides inverted.
+
+### Map feedback
+
+- Player units on the move show their route, the progress of the current step and the arrival estimate (selected unit).
+- Battles show a badge with their phase (Searching, Marching in, Closing in, Shelling, Fighting) and arrows from approaching units.
 
 ### Government _(proposed for the demo)_
 

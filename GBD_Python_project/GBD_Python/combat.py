@@ -166,6 +166,8 @@ class Battle:
         self.ended = ""
         self.killed = {"a": 0, "b": 0}        # deaths only (side_losses also counts prisoners)
         self.forced = {"a": 0, "b": 0}        # units driven off: retreated, broke, withdrew, wiped out, surrendered
+        self.last_rifle = -99                 # battle hour rifles last fired
+        self.last_shell = -99                 # battle hour guns last fired
 
     def side_of(self, unit_id):
         for key, ids in self.sides.items():
@@ -719,6 +721,19 @@ class CombatManager:
                     self._note(battle, "Control", f"Only guerrillas hold out here: {self._name(taker)} takes "
                                                   f"control of {self._province_name(battle.province_id)}.", taker)
 
+    def battle_phase(self, battle):
+        """(phase, detail) for the map: what a battle is doing this hour."""
+        recent = lambda hour: battle.hours - hour <= 1
+        if recent(battle.last_rifle):
+            return "Fighting", f"{battle.side_losses['a'] + battle.side_losses['b']:,} lost"
+        if recent(battle.last_shell):
+            return "Shelling", f"{(battle.distance or 0) * 10:,} m"
+        if battle.approaching and not battle.close:
+            return "Marching in", f"{(battle.distance or 0) * 10:,} m"
+        if battle.distance is not None and battle.distance >= DIRECT_RANGE:
+            return "Closing in", f"{battle.distance * 10:,} m"
+        return "Searching", "no one in sight"
+
     def _units(self, battle, side):
         return [u for u in (self.sim._find_unit_by_id(i) for i in battle.sides[side]) if u is not None]
 
@@ -743,6 +758,15 @@ class CombatManager:
                     return False
             return True
         same = 1 if spotter.location == target.location else 0
+        if (same and daylight == 1 and battle.distance < DIRECT_RANGE and battle.stance.get(target.id) != GUERRILLA
+                and target.status != GUERRILLA):
+            # Within rifle range by day, in the same province: no search needed.
+            self._note(battle, "Sight", f"{who}: in plain sight at {battle.distance * 10} m", spotter, target)
+            spotter.units_spoted.append(target.id)
+            spotter.spotting_quality.append(1)
+            if spotter.id not in target.spoted_by:
+                target.spoted_by.append(spotter.id)
+            return True
         chance = spotter.return_spotting(same) + target.visibility + max(0, (400 - battle.distance) // 10)
         chance += HOME_SIGHT if self.at_home(battle, spotter) else 0
         chance = int(chance * self._own_light(battle, spotter, daylight))
@@ -881,6 +905,7 @@ class CombatManager:
                     if int(getattr(unit, "ammo", 0) or 0) < guns:
                         continue
                     self._use_ammo(unit, guns * SHELLS_PER_GUN_HOUR)
+                    battle.last_shell = battle.hours
                     target = random.choice(sight[unit.id])
                     power = sum(sim.equipment_types[i].power(c, artillery_fire=True)
                                 for i, c in unit.equipment.items()
@@ -919,6 +944,8 @@ class CombatManager:
                     home = HOME_FIRE if self.at_home(battle, unit) else 1.0
                     shot = dd * rate * fired * aim * own_light * home
                     total += shot
+                    if shot > 0:
+                        battle.last_rifle = battle.hours
                     self._note(battle, "Fire", f"{self._name(unit)}: DD {dd} x rate {rate} x ammo {fired:.0%} "
                                                f"x aim {aim:.2f} x light {own_light}"
                                                + (f" x home ground {HOME_FIRE}" if home != 1 else "")

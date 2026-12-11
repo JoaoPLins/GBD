@@ -414,6 +414,38 @@ class Simulation(threading.Thread):
 				return idx
 		return None
 
+	MARCH_HOURS = 8      # moveunit: hours on the road before a rest
+	REST_HOURS = 6
+
+	def route_info(self, unit_id):
+		"""Where a unit is going, for the map: {"path": [here, next, ..., destination],
+		"progress": share of the current step done (0-1), "eta": hours to arrive,
+		"mobilizing": hours before it sets off}. None when it has no route."""
+		with self._state_lock:
+			movement_idx = self._find_movement_index(unit_id)
+			timer_idx = self._find_timer_index(unit_id)
+			unit = self._find_unit_by_id(unit_id)
+			if movement_idx is None or unit is None:
+				return None
+			path = list(self.moviment_list[movement_idx])[1:]
+			if not path or path[0] != unit.location:
+				path = [unit.location] + path
+			if len(path) < 2:
+				return None
+			step = self._movement_ticks_for_unit(unit)
+			left = self.moviment_time[timer_idx][1] if timer_idx is not None else step
+			progress = max(0.0, min(1.0, 1 - left / max(1, step)))
+			mobilizing = next((e[1] for e in self.mobilization_queue if e and e[0] == unit_id), 0)
+			marching = left + (len(path) - 2) * step
+			counter = getattr(unit, "counter", 0) or 0
+			if getattr(unit, "status", None) == 4:
+				resting_left, done = self.REST_HOURS - counter, 0
+			else:
+				resting_left, done = 0, counter if getattr(unit, "status", None) == 3 else 0
+			rests = (done + marching) // self.MARCH_HOURS
+			eta = mobilizing + resting_left + marching + rests * self.REST_HOURS
+			return {"path": path, "progress": progress, "eta": int(eta), "mobilizing": int(mobilizing)}
+
 	def _process_movements(self) -> None:
 		"""Tick movement countdowns for all queued units."""
 		with self._state_lock:
@@ -2189,8 +2221,9 @@ class Simulation(threading.Thread):
 
 		return False
 	
-	def pathing(self, unit_id, destination_province_id):
-		"""Queue shortest path movement using A* over already-loaded nearby provinces."""
+	def pathing(self, unit_id, destination_province_id, avoid_enemy=False):
+		"""Queue shortest path movement using A* over already-loaded nearby provinces.
+		avoid_enemy: keep out of enemy-held provinces (the war AI gathering its army)."""
 		with self._state_lock:
 			unit = self._find_unit_by_id(unit_id)
 			if unit is None:
@@ -2204,7 +2237,7 @@ class Simulation(threading.Thread):
 			if destination_province is None or self._is_water_province(destination_province):
 				return []
 			# Supply columns keep out of enemy-held provinces.
-			blocked = self.blocked_for(unit.nation) if getattr(unit, "type", None) == 4 else frozenset()
+			blocked = self.blocked_for(unit.nation) if (avoid_enemy or getattr(unit, "type", None) == 4) else frozenset()
 			if destination_province_id in blocked:
 				return []
 
@@ -2606,6 +2639,13 @@ class Simulation(threading.Thread):
 
 		for nation_ai in getattr(self, "nation_ais", {}).values():
 			nation_ai.daily_decisions()
+		if getattr(self, "ai_commands_player_army", False):
+			# Debug AIARMY: the war AI moves the player's army too.
+			from warAI import WarPlanner
+			root = self._get_root_nation_tag(self.player_nation)
+			if getattr(self, "player_war_planner", None) is None or self.player_war_planner.tag != root:
+				self.player_war_planner = WarPlanner(self, root)
+			self.player_war_planner.run()
 
 		for manager in self.logistic_man:
 			manager.routine()

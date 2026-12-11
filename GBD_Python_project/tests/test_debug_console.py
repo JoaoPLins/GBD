@@ -184,3 +184,16 @@ def test_arrest_asks_for_an_order(sim):
     con = console(sim)
     con.execute("ARREST")
     assert sim.events.current() is not None and sim.events.current().event.id.startswith("arrest_")
+
+
+def test_aiarmy_and_plan(sim):
+    con = console(sim)
+    con.execute("AIARMY on")
+    assert sim.ai_commands_player_army
+    con.execute("PLAN")
+    assert "at peace" in last(con)
+    con.execute("REV")
+    con.execute("PLAN BLA")
+    assert "objective" in last(con)
+    con.execute("AIARMY off")
+    assert not sim.ai_commands_player_army

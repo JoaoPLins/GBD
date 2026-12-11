@@ -23,10 +23,11 @@ class GovernmentAI:
 
 
 class ArmyAI:
-    """Army decisions. For now: where to put logistics hubs."""
+    """Army decisions: where to put logistics hubs and, at war, where to march (warAI.py)."""
 
     def __init__(self, nation_ai):
         self.nation_ai = nation_ai
+        self.planner = None
 
     @property
     def simulation(self):
@@ -42,6 +43,22 @@ class ArmyAI:
             # A state's army logistics are run by its parent nation (BRA runs RGS).
             return
         self.place_logistics_hubs(manager)
+        self.wage_war()
+
+    def commands_army(self):
+        """The AI moves a root nation's army, unless the player commands it."""
+        sim = self.simulation
+        if sim._get_root_nation_tag(self.tag) != self.tag:
+            return False                    # a state's units march with its parent nation's
+        return sim._get_root_nation_tag(sim.player_nation) != self.tag
+
+    def wage_war(self):
+        if not self.commands_army():
+            return None
+        from warAI import WarPlanner
+        if self.planner is None:
+            self.planner = WarPlanner(self.simulation, self.tag)
+        return self.planner.run()
 
     def place_logistics_hubs(self, manager):
         """Hubs at the capitals, at rail provinces with a civil industry (where trains

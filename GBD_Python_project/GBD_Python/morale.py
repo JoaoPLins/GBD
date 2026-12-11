@@ -7,7 +7,11 @@
 * Speeches lift the morale of every unit of the nation at once, and so its median. The
   player gives them from the War window (action points and influence); at war the head of
   state and the party leaders of each side give them on their own once morale has sunk.
+  A speech can't lift a unit past SPEECH_CEILING: words steady a beaten army, they don't win
+  the war.
 * Commanders rally their own unit when it has fallen well below the nation's morale.
+* War wears a nation down: after the first month every day of war drains its units' morale,
+  faster the worse its war score. That is what eventually brings a losing side to surrender.
 """
 import random
 import statistics
@@ -23,11 +27,17 @@ PEACE_RECOVERY = 5
 SPEECH_AP = 1
 SPEECH_IP = 15
 SPEECH_COOLDOWN_DAYS = 7
-SPEECH_BASE = 2
-SPEECH_PER_POLITICS = 1 / 20      # politics 80 -> +4
-SPEECH_PER_INFLUENCE = 1 / 25     # influence 75 -> +3
-NPC_SPEECH_CHANCE = 0.25          # each week, for a head of state or party leader at war...
-NPC_SPEECH_BELOW = 85             # ...whose nation's morale has sunk below this
+SPEECH_BASE = 1
+SPEECH_PER_POLITICS = 1 / 40      # politics 80 -> +2
+SPEECH_PER_INFLUENCE = 1 / 50     # influence 75 -> +1.5
+SPEECH_CEILING = 60               # a speech lifts no unit above this
+NPC_SPEECH_CHANCE = 0.15          # each week, for a head of state or party leader at war...
+NPC_SPEECH_BELOW = 60             # ...whose nation's morale has sunk below this
+
+# War weariness.
+WEARY_AFTER_DAYS = 30             # the first month costs nothing
+WEARY_PER_DAY = 0.2               # morale lost per day of war after that...
+WEARY_LOSING_PER_DAY = 0.6        # ...plus this much at a war score of -100 (scaled)
 
 # Rallies.
 RALLY_COOLDOWN_DAYS = 7
@@ -42,6 +52,7 @@ class MoraleManager:
         self.last_speech = {}         # person id -> day
         self.last_rally = {}          # unit id -> day
         self._cache = {}              # root tag -> (tick, median)
+        self._weariness = {}          # root tag -> morale drain not yet taken (fractions)
 
     def _root(self, tag):
         return self.sim._get_root_nation_tag(tag)
@@ -82,10 +93,13 @@ class MoraleManager:
     def target(self, unit):
         return self.national(getattr(unit, "nation", None))
 
-    def lift(self, tag, amount):
-        """Raise the morale of every unit of the nation (speeches)."""
+    def lift(self, tag, amount, ceiling=MORALE_FULL):
+        """Raise the morale of every unit of the nation, none past ceiling (or lower it)."""
         for unit in self.units_of(tag):
-            unit.morale = max(0, min(MORALE_FULL, int(round(unit.morale + amount))))
+            if amount > 0 and unit.morale >= ceiling:
+                continue
+            raised = unit.morale + amount
+            unit.morale = max(0, min(MORALE_FULL, int(round(min(raised, ceiling) if amount > 0 else raised))))
         self._cache.pop(self._root(tag), None)
 
     # --- Speeches and rallies --------------------------------------------------------------
@@ -105,8 +119,8 @@ class MoraleManager:
         wait = self.last_speech.get(person.id, -SPEECH_COOLDOWN_DAYS) + SPEECH_COOLDOWN_DAYS - self._today()
         if wait > 0:
             return False, f"Spoke recently: again in {wait} days."
-        if self.median(self.serving_nation(person)) >= MORALE_FULL:
-            return False, "Morale is already at its height."
+        if self.median(self.serving_nation(person)) >= SPEECH_CEILING:
+            return False, f"Morale is above {SPEECH_CEILING}: a speech won't lift it."
         if person.Personality == 0:
             if person.action_points < SPEECH_AP:
                 return False, f"A speech needs {SPEECH_AP} action point."
@@ -124,7 +138,7 @@ class MoraleManager:
             person.influence_points -= SPEECH_IP
         tag = self.serving_nation(person)
         value = self.speech_value(person)
-        self.lift(tag, value)
+        self.lift(tag, value, SPEECH_CEILING)
         self.last_speech[person.id] = self._today()
         who = "You speak" if person.Personality == 0 else f"{person.name} {person.familyName} speaks"
         message = f"{who} to the nation: morale +{value:.0f} (now {self.national(tag):.0f})."
@@ -148,8 +162,33 @@ class MoraleManager:
 
     def daily_tick(self):
         self._cache.clear()
+        self.wear_down()
         if getattr(self.sim, "current_day", 1) % 7 == 0:
             self.weekly()
+
+    def weariness_rate(self, war, tag):
+        """Morale a side loses per day of this war."""
+        diplomacy = getattr(self.sim, "diplomacy", None)
+        if diplomacy is None or diplomacy.months_at_war(war) * 30 < WEARY_AFTER_DAYS:
+            return 0.0
+        sides = war.sides_of(self._root(tag))
+        score = diplomacy.war_score(war, sides[0])[0] if sides is not None else 0
+        return WEARY_PER_DAY + WEARY_LOSING_PER_DAY * max(0, -score) / 100
+
+    def wear_down(self):
+        roots = {}
+        for war in [w for w in self.sim.wars if w.active]:
+            for side in (war.side_a, war.side_b):
+                root = self._root(side[0])
+                roots[root] = max(roots.get(root, 0.0), self.weariness_rate(war, root))
+        for root, rate in roots.items():
+            if rate <= 0:
+                continue
+            owed = self._weariness.get(root, 0.0) + rate
+            whole = int(owed)
+            self._weariness[root] = owed - whole
+            if whole:
+                self.lift(root, -whole)
 
     def weekly(self):
         sim = self.sim

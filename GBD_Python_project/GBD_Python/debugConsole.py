@@ -23,6 +23,8 @@ Type DEBUG on first; the other commands only work in debug mode.
                    counter-offers, deals, interventions, arms requests
     AID [nation]   that side (default: yours) asks its backer for arms now
     ARREST [id]    a guard asks you to arrest that person (default: the likeliest suspect)
+    AIARMY [on|off]   the war AI commands your army too (to watch a war play out)
+    PLAN [nation]  the war AI's plan: objective, target, staging, strength
     CLEAR          clear the console
 """
 from pathlib import Path
@@ -76,6 +78,8 @@ class DebugConsole:
             "DIPLOLOG": self.cmd_diplolog,
             "AID": self.cmd_aid,
             "ARREST": self.cmd_arrest,
+            "AIARMY": self.cmd_aiarmy,
+            "PLAN": self.cmd_plan,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -413,6 +417,41 @@ class DebugConsole:
         fired = sim.prisons.request_arrest(sim.player_nation, person)
         self.write("A guard asks for your order (see the event)." if fired else "Nobody is suspect.",
                    GOOD if fired else BAD)
+
+    def cmd_aiarmy(self, args):
+        sim = self.sim
+        sim.ai_commands_player_army = self._switch(args, getattr(sim, "ai_commands_player_army", False))
+        self.write("The war AI commands your army (each morning)." if sim.ai_commands_player_army
+                   else "You command your army.", GOOD)
+
+    def cmd_plan(self, args):
+        sim = self.sim
+        tag = args[0].upper() if args else sim._get_root_nation_tag(sim.player_nation)
+        from warAI import WarPlanner
+        nation_ai = sim.nation_ais.get(tag)
+        planner = (nation_ai.army.planner if nation_ai is not None else getattr(sim, "player_war_planner", None))
+        if planner is None or planner.tag != tag:
+            planner = WarPlanner(sim, tag)
+            plan = dict(planner.plan)
+            war = planner.war()
+            if war is None:
+                self.write(f"{tag} is at peace.", DIM)
+                return
+            objective, target = planner.objective(war)
+            units = planner.field_units()
+            staging, step, defense = planner.pick_target(war, objective, sum(int(u.soldiers) for u in units))
+            plan = {"mode": "(not run yet)", "objective": objective, "target": target, "staging": staging,
+                    "next": step, "defense": defense, "strength": sum(int(u.soldiers) for u in units)}
+        else:
+            plan = planner.plan
+        if not plan:
+            self.write(f"{tag} has no war plan.", DIM)
+            return
+        name = lambda pid: self.game.simulation.game_map.get_province_object_by_id(pid).name if pid else "-"
+        self.write(f"{tag} {plan.get('mode')}: objective {name(plan.get('objective'))} ({plan.get('target')}), "
+                   f"staging {name(plan.get('staging'))}, next {name(plan.get('next'))} "
+                   f"(defended by {plan.get('defense', 0)}), field army {plan.get('strength', 0)} men"
+                   + (f", {len(plan['orders'])} orders today" if plan.get("orders") else ""), INFO)
 
     # --- Drawing -------------------------------------------------------------------------
 

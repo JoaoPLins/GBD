@@ -343,6 +343,7 @@ def test_heavy_losses_cost_morale_and_organization(sim, monkeypatch):
 
 def test_a_unit_that_breaks_falls_back(sim):
     at_war(sim)
+    sim.nation_ais = {}          # no war AI chasing it while it falls back
     here, there = empty_pair(sim)
     a = raise_unit(sim, "URU", here)
     b = raise_unit(sim, "ARG", here)
