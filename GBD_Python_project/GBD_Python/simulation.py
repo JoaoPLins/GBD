@@ -54,6 +54,12 @@ RISING_SUPPLY_DAYS = 3
 # Rebels live off the land: each day a province they hold feeds this much supply per inhabitant,
 # shared by every rebel unit in it. A big army in one province goes hungry; spread out, it eats.
 FORAGE_PER_PERSON = 0.05
+SUPPLY_COLUMN_SIZE = 200        # men an AI HQ raises a supply column to
+SUPPLY_COLUMN_MIN_RECRUITS = 50
+SUPPLY_COLUMN_UNITS = 4         # an AI HQ keeps about one column per this many units under it
+SUPPLY_COLUMN_COOLDOWN_DAYS = 14
+HUNGRY_DAYS = 2                 # a unit with less than this many days of supply is undersupplied
+RESERVE_RATION_DAYS = 3        # units dip into a province's target stockpile only to keep this many days
 # A rebel province flips at the rising if the party controls it or has this much support.
 REBEL_SUPPORT_TO_FLIP = 60
 
@@ -175,6 +181,8 @@ class Simulation(threading.Thread):
 				self.current_hour = 0
 				self.current_day += 1
 				run_daily_province_tick = True
+				if self.current_day % 7 == 0:
+					self._weekly_hq_logistics()
 				if self.current_day > 30:
 					self.people_manager.update_month()
 					lifecycle.monthly_tick(self)
@@ -664,6 +672,16 @@ class Simulation(threading.Thread):
 
 		return nearby_objects
 
+	def drawable_suply(self, province, unit):
+		"""Supply a unit may take from a province: what's above the province's target, or, from
+		the reserve, only enough to keep RESERVE_RATION_DAYS of rations. A target is a stockpile
+		the player wants kept, not a store for units to fill their wagons from."""
+		stock = max(0, int(province.return_suply()))
+		target = max(0, int(getattr(province, "target_suply", 0) or 0))
+		above = max(0, stock - target)
+		short = max(0, unit.ration_reserve(days=RESERVE_RATION_DAYS) - int(getattr(unit, "suply", 0) or 0))
+		return max(above, min(stock, short))
+
 	def _get_richest_supply_province(self, province_objects):
 		"""Return the province object with the highest available supply."""
 		richest = None
@@ -720,7 +738,7 @@ class Simulation(threading.Thread):
 		elif province.return_suply() > 0:
 			#for now it won't take into account other units in the same province... to change this to let the player set prioririties or home priority.
 			unit.calculate_logistic_request()
-			take = min(unit.suply_request, province.return_suply(), unit.free_suply_capacity())
+			take = min(unit.suply_request, self.drawable_suply(province, unit), unit.free_suply_capacity())
 			if unit.type == 4:
 				# A logistics unit only takes its own rations from a province; cargo is
 				# loaded by its assignment, so it never soaks back up what it just unloaded.
@@ -736,7 +754,8 @@ class Simulation(threading.Thread):
 			source_province = self._get_richest_supply_province(nearby_provinces)
 
 			if source_province is not None and unit.suply_request > 0 and max_delivery > 0:
-				delivery_amount = min(max_delivery, source_province.return_suply(), unit.suply_request, unit.free_suply_capacity())
+				delivery_amount = min(max_delivery, self.drawable_suply(source_province, unit), unit.suply_request,
+									  unit.free_suply_capacity())
 				if delivery_amount > 0 and self.Suply_tick:
 					print(f"Unit {unit.name} is requesting {delivery_amount} supply from nearby province {source_province.province_id}.")
 					unit.add_suply(delivery_amount)
@@ -1334,6 +1353,128 @@ class Simulation(threading.Thread):
 											   MEDDLE_OFFICER_OPINION if officer else MEDDLE_OPINION, months=12)
 			angry.append(leader)
 		return angry
+
+	# --- Supply columns ------------------------------------------------------------
+	# A logistics unit works first for the unit it sits under in the order of battle (and
+	# the units under that one); under an HQ it works first for the HQ's units.
+
+	def logistics_served_ids(self, logistics_unit):
+		"""Ids of the units this logistics unit works for first, or an empty set."""
+		parent = self.oob_parent(logistics_unit.id)
+		if parent is None:
+			return set()
+		served = {parent.id} | self._oob_descendant_ids(parent)
+		served.discard(logistics_unit.id)
+		return served
+
+	def assign_logistics_to_unit(self, logistics_id, unit_id):
+		"""Set a logistics unit to work for a unit: it goes under that unit in the OOB."""
+		column = self._find_unit_by_id(logistics_id)
+		unit = self._find_unit_by_id(unit_id)
+		if column is None or unit is None:
+			return False, "No such unit."
+		if getattr(column, "type", None) != 4:
+			return False, f"{column.name} isn't a logistics unit."
+		if getattr(unit, "type", None) == 4:
+			return False, "A logistics unit can't work for another logistics unit."
+		if self._get_root_nation_tag(unit.nation) != self._get_root_nation_tag(column.nation):
+			return False, f"{unit.name} isn't one of ours."
+		ok, text = self.attach_unit(column.id, unit.id)
+		if not ok:
+			return False, text
+		return True, f"{column.name} now works for {unit.name}."
+
+	def hungry(self, unit):
+		"""Undersupplied: out of supply, or under HUNGRY_DAYS of it (militia at home eat locally)."""
+		if getattr(unit, "type", None) in (4, 5) or unit.eats_local_food():
+			return False
+		daily = max(1, int(getattr(unit, "suply_consumption", 0) or getattr(unit, "soldiers", 0) or 0))
+		return bool(getattr(unit, "out_of_supply", False)) or int(getattr(unit, "suply", 0) or 0) < daily * HUNGRY_DAYS
+
+	def _weekly_hq_logistics(self):
+		"""NPC HQ commanders raise a supply column when a unit under them goes hungry. AI nations
+		do the same for their units under no HQ. The player's own commands are left to the player."""
+		player_root = self._get_root_nation_tag(self.player_nation)
+		groups = []
+		for hq, leader in list(self._hq_units()):
+			under = [self._find_unit_by_id(i) for i in self._oob_descendant_ids(hq)]
+			groups.append((hq, leader, hq.nation, [u for u in under if u is not None]))
+		covered = {u.id for _hq, _leader, _tag, under in groups for u in under} | {hq.id for hq, *_ in groups}
+		loose = {}
+		for unit in self._all_units():
+			if unit.id in covered or self._get_root_nation_tag(unit.nation) == player_root:
+				continue
+			loose.setdefault(unit.nation, []).append(unit)
+		groups.extend((None, None, tag, units) for tag, units in loose.items())
+
+		today = self.current_day_number()
+		for hq, leader, tag, under in groups:
+			holder = hq if hq is not None else self.__dict__.setdefault("_nation_column_days", {})
+			last = getattr(hq, "last_column_day", -999) if hq is not None else holder.get(tag, -999)
+			if today - last < SUPPLY_COLUMN_COOLDOWN_DAYS:
+				continue
+			columns = [u for u in under if getattr(u, "type", None) == 4]
+			fighting = [u for u in under if getattr(u, "type", None) not in (4, 5)]
+			hungry = sorted((u for u in fighting if self.hungry(u)), key=lambda u: int(getattr(u, "suply", 0) or 0))
+			if not hungry or len(columns) >= 1 + len(fighting) // SUPPLY_COLUMN_UNITS:
+				continue
+			# The hungriest unit that has no column working for it.
+			has_column = set()
+			for column in columns:
+				parent = self.oob_parent(column.id)
+				if parent is not None and getattr(parent, "type", None) != 5:
+					has_column |= self.logistics_served_ids(column)
+			target = next((u for u in hungry if u.id not in has_column), None)
+			if target is None:
+				continue
+			column = self.raise_supply_column(tag, target)
+			if column is None:
+				continue
+			if hq is not None:
+				hq.last_column_day = today
+				who = f"{self._person_name(leader)} ({hq.name})"
+			else:
+				holder[tag] = today
+				who = tag
+			self.politics.add_log(self._get_root_nation_tag(tag), f"{who} raises {column.name} to supply {target.name}.")
+
+	def current_day_number(self):
+		return (self.current_year * 12 + self.current_month) * 30 + self.current_day
+
+	def raise_supply_column(self, nation_tag, target):
+		"""Raise a logistics unit from the recruits of a province near the target and put it
+		under the target. Returns the unit, or None if no province near has the men."""
+		manager = self._get_logistics_manager(self._get_root_nation_tag(nation_tag)) or self._get_logistics_manager(nation_tag)
+		best = None
+		for province in self.game_map.provinceObjects:
+			if province.iswater or province.controller != nation_tag:
+				continue
+			recruits = int(getattr(province, "province_recruits", 0) or 0)
+			if recruits < SUPPLY_COLUMN_MIN_RECRUITS:
+				continue
+			hops = manager._distance_hops(province.province_id, target.location) if manager is not None else 0
+			if hops == float("inf"):
+				continue
+			key = (not getattr(province, "logistic_hub", False), hops)
+			if best is None or key < best[0]:
+				best = (key, province)
+		if best is None:
+			return None
+		province = best[1]
+		start = min(100, SUPPLY_COLUMN_SIZE, int(province.province_recruits))
+		group = self._army_group_for(nation_tag)
+		number = 1 + sum(1 for u in self._all_units() if u.nation == nation_tag and getattr(u, "type", None) == 4)
+		with self._state_lock:
+			column = create_unit(self.armies, name=f"{province.name} Supply Column {number}", nation=nation_tag,
+								 location=province.province_id, home=province.province_id, army=group.id,
+								 soldiers=start, type_of_unit=4, leader_id=0, reserve=0,
+								 logistics=max(50, start // 2), suply=start * 3, status=1)
+			column.targetsize = SUPPLY_COLUMN_SIZE
+			province.add_soldiers(start)
+			province.units_in_here.append(column.id)
+			province.units_from_here.append(column.id)
+			self.attach_unit(column.id, target.id)
+		return column
 
 	def _meddle_note(self, angry):
 		if not angry:
@@ -2850,55 +2991,97 @@ class logisticsManager:
 			)
 		return assignment
 
-	def _allocate_train_refill_for_hub(self, front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
-		if reserved_stock.get(front_hub, 0) > 0:
-			return False
-		if not available_trains:
-			return False
-
-		candidate_source = None
-		candidate_amount = 0
+	def _allocate_train_refill_for_hub(self, front_hub, needed, available_hubs, available_trains, reserved_stock):
+		"""Send one train toward front_hub. It loads as much as it can carry and the richest
+		reachable source can spare (a trip costs the same full or empty). Returns the amount sent."""
+		if not available_trains or needed <= 0:
+			return 0
+		best = None
 		for hub_id in available_hubs:
-			if hub_id == front_hub:
+			spare = reserved_stock.get(hub_id, 0)
+			if hub_id == front_hub or spare <= 0 or not self._rail_path_exists(hub_id, front_hub):
 				continue
-			if reserved_stock.get(hub_id, 0) <= 0:
+			if best is None or spare > best[1]:
+				best = (hub_id, spare)
+		if best is None:
+			return 0
+		source, spare = best
+		# The nearest train that can get to the source.
+		choice = None
+		for idx, train in enumerate(available_trains):
+			location = getattr(train, "location", None)
+			hops = 0 if location == source else self._distance_hops(location, source)
+			if hops == float("inf") or (location != source and not self._rail_path_exists(location, source)):
 				continue
-			if not self._rail_path_exists(hub_id, front_hub):
-				continue
-			available_amount = min(requested_suply, reserved_stock.get(hub_id, 0))
-			if available_amount > candidate_amount:
-				candidate_source = hub_id
-				candidate_amount = available_amount
-
-		if candidate_source is None or candidate_amount <= 0:
-			return False
-
-		train_idx = None
-		for idx, candidate_train in enumerate(available_trains):
-			train_location = getattr(candidate_train, "location", None)
-			if train_location == candidate_source or self._rail_path_exists(train_location, candidate_source):
-				train_idx = idx
-				break
-		if train_idx is None:
-			self._debug(f"  Hub refill skipped: no available train can reach source {candidate_source} by rail")
-			return False
-
-		train = available_trains.pop(train_idx)
-		self._debug(
-			f"  Hub refill needed: using train {getattr(train, 'id', None)} source={candidate_source} "
-			f"to front_hub={front_hub} amount={candidate_amount}"
-		)
-		assignment = self._create_train_assignment_for_plan(train, candidate_source, front_hub, candidate_amount)
+			if choice is None or hops < choice[1]:
+				choice = (idx, hops)
+		if choice is None:
+			self._debug(f"  Hub refill skipped: no available train can reach source {source} by rail")
+			return 0
+		train = available_trains[choice[0]]
+		capacity = max(0, int(getattr(train, "suplyCapacity", 0) or 0) - int(getattr(train, "suply", 0) or 0))
+		amount = min(capacity, spare)
+		if amount <= 0:
+			return 0
+		assignment = self._create_train_assignment_for_plan(train, source, front_hub, amount)
 		if assignment is None:
-			return False
+			return 0
+		available_trains.pop(choice[0])
+		reserved_stock[source] = max(0, spare - assignment["target_amount"])
+		self._debug(f"  Hub refill: train {train.id} {source}->{front_hub} carries {assignment['target_amount']} (need {needed})")
+		return assignment["target_amount"]
 
-		reserved_stock[candidate_source] = max(0, reserved_stock.get(candidate_source, 0) - candidate_amount)
-		reserved_stock[front_hub] = reserved_stock.get(front_hub, 0) + candidate_amount
-		self._debug(
-			f"  Virtual reserve updated: source_hub={candidate_source}->{reserved_stock.get(candidate_source, 0)} "
-			f"front_hub={front_hub}->{reserved_stock.get(front_hub, 0)}"
-		)
-		return True
+	def _in_transit_to_hub(self, hub_id):
+		"""Supply open train orders will still unload at the hub."""
+		total = 0
+		for assignment in self.manual_train_assignments:
+			if self._assignment_is_open(assignment) and assignment.get("destination_province_id") == hub_id:
+				total += max(0, int(assignment.get("target_amount", 0)) - int(assignment.get("delivered_amount", 0)))
+		return total
+
+	def hub_needs(self, unit_requests=None, province_requests=None):
+		"""{hub: supply it still needs}: its target plus what the units and provinces it serves
+		ask for, minus what it holds and what trains are already bringing."""
+		unit_requests = self.pending_supply_requests if unit_requests is None else unit_requests
+		province_requests = self.pending_province_supply_requests if province_requests is None else province_requests
+		hubs = list(self.logistics_hubs)
+		needs, stock = {}, {}
+		for hub_id in hubs:
+			province = self._get_province_object(hub_id)
+			if province is None:
+				continue
+			needs[hub_id] = max(0, int(getattr(province, "target_suply", 0) or 0))
+			stock[hub_id] = self._province_suply_value(province)
+		for request in unit_requests:
+			hub_id, _ = self._nearest_hub(request.get("location"), hubs)
+			if hub_id in needs:
+				needs[hub_id] += max(0, int(request.get("requested_suply", 0) or 0))
+		for request in province_requests:
+			province_id = int(request.get("province_id"))
+			if province_id in needs:
+				continue                     # a hub's own target is counted above
+			hub_id, _ = self._nearest_hub(province_id, hubs)
+			if hub_id in needs:
+				needs[hub_id] += max(0, int(request.get("requested_suply", 0) or 0))
+		for hub_id in needs:
+			needs[hub_id] = max(0, needs[hub_id] - stock[hub_id] - self._in_transit_to_hub(hub_id))
+		return needs
+
+	def _plan_hub_refills(self, available_hubs, available_trains, reserved_stock):
+		"""Trains first: fill every hub's need, most urgent hubs first, with full trains."""
+		needs = self.hub_needs()
+		order = sorted((h for h, need in needs.items() if need > 0),
+					   key=lambda h: (self.priority_rank("province", h), -needs[h]))
+		sent = 0
+		for hub_id in order:
+			need = needs[hub_id]
+			while need > 0 and available_trains:
+				amount = self._allocate_train_refill_for_hub(hub_id, need, available_hubs, available_trains, reserved_stock)
+				if not amount:
+					break
+				need -= amount
+				sent += 1
+		return sent
 
 	def _logistics_unit_capacity(self, logistics_unit):
 		logistics_unit.calculate_logistics_value()
@@ -2912,14 +3095,17 @@ class logisticsManager:
 		marching_daily = max(0, int(getattr(logistics_unit, "soldiers", 0) or 0)) * 3 // 2
 		return marching_daily * (int(hops) + 2)
 
-	def _assign_logistics_delivery(self, destination_location, requested_suply, available_logistics_units, logistics_stock, destination_unit_id=None, destination_province_id=None):
-		"""Send the logistics unit with the shortest trip (unit -> stocked hub -> destination)."""
+	def _assign_logistics_delivery(self, destination_location, requested_suply, available_logistics_units, logistics_stock, destination_unit_id=None, destination_province_id=None, allowed=None):
+		"""Send the logistics unit with the shortest trip (unit -> stocked hub -> destination).
+		allowed: only consider logistics units this returns True for."""
 		if not available_logistics_units:
 			self._debug("  Logistics: no available logistics units")
 			return False
 
 		best = None
 		for idx, logistics_unit in enumerate(available_logistics_units):
+			if allowed is not None and not allowed(logistics_unit):
+				continue
 			capacity = self._logistics_unit_capacity(logistics_unit)
 			if capacity <= 0:
 				continue
@@ -3017,7 +3203,7 @@ class logisticsManager:
 
 		reserved_stock = self._available_hub_stockpiles_for_planning()
 		logistics_stock = self._logistics_stock_snapshot()
-		train_created = 0
+		train_created = self._plan_hub_refills(available_hubs, available_trains, reserved_stock)
 		logistics_created = 0
 
 		# Units first: the player's priority list, then whoever runs out soonest.
@@ -3034,6 +3220,25 @@ class logisticsManager:
 			),
 		)
 
+		# Columns working for a unit serve it before anyone else.
+		served_by = {}
+		if self.simulation is not None:
+			for column in available_logistics_units:
+				for served_id in self.simulation.logistics_served_ids(column):
+					served_by.setdefault(str(served_id), set()).add(column.id)
+		for request in requests:
+			unit_id = request.get("unit_id")
+			own = served_by.get(str(unit_id))
+			if not own or self._has_open_delivery_for_unit(unit_id):
+				continue
+			requested_suply = max(0, int(request.get("requested_suply", 0) or 0))
+			if requested_suply > 0 and self._assign_logistics_delivery(
+				destination_location=request.get("location"), requested_suply=requested_suply,
+				available_logistics_units=available_logistics_units, logistics_stock=logistics_stock,
+				destination_unit_id=unit_id, allowed=lambda column, own=own: column.id in own,
+			):
+				logistics_created += 1
+
 		for request in requests:
 			unit_id = request.get("unit_id")
 			unit_location = request.get("location")
@@ -3047,10 +3252,6 @@ class logisticsManager:
 			if self._has_open_delivery_for_unit(unit_id):
 				self._debug(f"  Skipped: unit {unit_id} already has open delivery assignment")
 				continue
-
-			front_hub, _ = self._nearest_hub(unit_location, available_hubs)
-			if front_hub is not None and self._allocate_train_refill_for_hub(front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
-				train_created += 1
 
 			if self._assign_logistics_delivery(
 				destination_location=unit_location,
@@ -3079,14 +3280,12 @@ class logisticsManager:
 				self._debug(f"  Skipped: province {province_id} already has open delivery assignment")
 				continue
 
+			if province_id in self.logistics_hubs:
+				continue                     # trains fill hubs (above); wagons serve the rest
 			front_hub, _ = self._nearest_hub(province_id, available_hubs)
 			if front_hub is None:
 				self._debug("  Skipped: no reachable front hub")
 				continue
-			self._debug(f"  Front hub selected: {front_hub} current_reserved={reserved_stock.get(front_hub, 0)}")
-
-			if self._allocate_train_refill_for_hub(front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
-				train_created += 1
 
 			if self._assign_logistics_delivery(
 				destination_location=province_id,

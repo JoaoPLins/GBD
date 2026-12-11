@@ -217,6 +217,12 @@ class HQWindow(LogisticsWindow):
             self._text("Changing people here meddles with their command.", (area.left, y), theme.PANEL_TEXT_DIM,
                        width=area.width)
             y += line_h
+        if getattr(unit, "type", None) == 4:
+            served = (f"{parent.name}" if parent is not None and getattr(parent, "type", None) != 5
+                      else f"{parent.name}'s units" if parent is not None else "anyone")
+            self._text(f"Supply column: works for {served} first. Move it under a unit to change that.",
+                       (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
+            y += line_h
         children = sim.oob_children(unit)
         if children:
             self._text(f"Commands: {len(children)} unit{'s' if len(children) > 1 else ''}", (area.left, y),

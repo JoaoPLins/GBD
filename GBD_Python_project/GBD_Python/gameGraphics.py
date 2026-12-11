@@ -1707,8 +1707,16 @@ class Graphics:
             blit_fitted_text(f"Vehicles: {getattr(unit, 'transport_V', 0)}", data_y + (line_h * 16))
             blit_fitted_text(f"Horse Wagons: {getattr(unit, 'transport_H', 0)}", data_y + (line_h * 17))
             blit_fitted_text(f"Logistic value: {getattr(unit, 'logistics_value', 0)}", data_y + (line_h * 18))
+            if getattr(unit, "type", None) == 4:
+                parent = sim.oob_parent(unit.id)
+                works_for = (parent.name if parent is not None and getattr(parent, "type", None) != 5
+                             else (f"{parent.name}'s units" if parent is not None else "anyone"))
+                blit_fitted_text(f"Works for: {works_for} (right-click a unit)", data_y + (line_h * 19))
+            else:
+                columns = [c for c in sim.oob_children(unit) if getattr(c, "type", None) == 4]
+                blit_fitted_text(f"Supply columns: {len(columns)}", data_y + (line_h * 19))
             if self.can_edit_unit_status(unit):
-                next_y = self._draw_unit_target_size_panel(unit, panel_x, data_y + (line_h * 19) + 6, content_w)
+                next_y = self._draw_unit_target_size_panel(unit, panel_x, data_y + (line_h * 20) + 6, content_w)
                 self._draw_unit_status_panel(unit, panel_x, next_y + 8, content_w, self.screen.get_height())
             else:
                 self._unit_status_dropdown_rects = []

@@ -159,6 +159,24 @@ class Game:
         self.unit_numbers[nation] = number
         return number
 
+    def _order_columns_to_unit(self, wx, wy):
+        """Right click on one of our units with logistics units selected: they work for it.
+        Returns True if that's what the click did."""
+        target = self.graphics.get_unit_at_point(wx, wy)
+        if target is None or getattr(target, "type", None) == 4:
+            return False
+        selected_ids = list(getattr(self, "unit_multi_selected", [])) or [self.unit_selected]
+        columns = [self.graphics.get_unit_by_id(i) for i in selected_ids]
+        columns = [c for c in columns if c is not None and c.id != target.id]
+        if not columns or any(getattr(c, "type", None) != 4 for c in columns):
+            return False
+        messages = []
+        for column in columns:
+            ok, text = self.simulation.assign_logistics_to_unit(column.id, target.id)
+            messages.append(text)
+        print(" ".join(messages))
+        return True
+
     def create_unit_in_province(self, province_id, name, type_of_unit, target_size):
         """Raise a new unit from a province's recruits.
 
@@ -652,6 +670,8 @@ class Game:
                     if self.unit_selected != 0:
                         mx, my = event.pos
                         wx, wy = self.graphics.screen_to_world(mx, my)
+                        if self._order_columns_to_unit(wx, wy):
+                            continue
                         province = self.map.get_province_at_point(wx, wy)
                         if province:
                             selected_ids = list(getattr(self, "unit_multi_selected", []))
