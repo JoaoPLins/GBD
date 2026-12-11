@@ -6,6 +6,13 @@ DEFAULT_NAMES_CSV = Path(__file__).resolve().parent.parent / "QgizFiles" / "name
 # Share of generated people who are women. Not historical accuracy, just some variety.
 OLDEST_BIRTH_YEAR = 1844       # the oldest people at the start are 60
 WOMEN_SHARE = 0.25
+# How common each type is (0 spy, 1 army, 2 engineer, 3 politician, 4 agitator, 5 notable).
+# Agitators are few; each one is loud.
+TYPE_WEIGHTS = {0: 15, 1: 17, 2: 17, 3: 17, 4: 6, 5: 28}
+
+
+def random_type():
+    return random.choices(list(TYPE_WEIGHTS), weights=list(TYPE_WEIGHTS.values()))[0]
 
 
 def load_names(csv_path=DEFAULT_NAMES_CSV):
@@ -74,7 +81,7 @@ class PeopleManager:
             alive = True
             home = location
             party = random.randint(1, 3) # 1 for party 1, 2 for party 2, etc.
-            type = random.randint(0, 5) # 0 spy | 1 Army | 2 Engineer | 3 Politician | 4 Revo | 5 NEPO 
+            type = random_type() # 0 spy | 1 Army | 2 Engineer | 3 Politician | 4 Revo | 5 NEPO 
             if type == 0: # spy
                 loyalty = random.randint(0, 50) # spies are less loyal on average
                 influence = random.randint(0, 10) # spies have less influence on average
@@ -89,7 +96,7 @@ class PeopleManager:
                 influence = random.randint(30, 100) # politicians have a high influence on average
             elif type == 4: # revolutionary
                 loyalty = random.randint(0, 20) # revolutionaries can be very loyal or not at all
-                influence = random.randint(0, 10) # revolutionaries can have a wide range of influence
+                influence = random.randint(5, 35) # revolutionaries: a few are already well known
             else: # NEPO
                 loyalty = random.randint(40, 90) # NEPO can be quite loyal but also have a wide range,
                 influence = random.randint(20, 80) # NEPO can have a wide range of influence
@@ -232,7 +239,7 @@ class PeopleManager:
         name, family = self.random_name(nation or location, gender)
         person = People(self.counter, name, family, self.current_year, self.current_month, True,
                         nation if nation is not None else location, location, party,
-                        random.randint(30, 80), random.randint(0, 20), random.randint(0, 5), random.randint(1, 4))
+                        random.randint(30, 80), random.randint(0, 20), random_type(), random.randint(1, 4))
         person.gender = gender
         person.age = 0
         self.people_list.append(person)

@@ -25,6 +25,7 @@ def blanco(sim, **wanted):
     politics = sim.politics
     for person in sim.people_manager.people_list[2:]:
         if person.nation == "URU" and person.party == 2 and person.age >= 18 and not politics.leaders_of(person) \
+                and person.faction \
                 and all(getattr(person, k) == v for k, v in wanted.items()):
             return person
     raise AssertionError("no such Blanco")

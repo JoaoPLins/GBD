@@ -60,8 +60,9 @@ def test_characters_act_on_their_own(sim):
         done += quiet(politics.npc_actions, "URU")
     assert done
     actors = {actor.id for _, actor, _, _ in done}
-    assert 1 not in actors and all(target.id != 1 for _, _, target, _ in done)
-    assert {action for action, *_ in done} <= {"approach", "convert", "recruit"}
+    assert 1 not in actors and all(target is None or target.id != 1 for _, _, target, _ in done)
+    assert {action for action, *_ in done} <= {"approach", "convert", "recruit", "agitate", "riot", "calm", "patronage"}
+    assert all(target is None for action, _, target, _ in done if action in ("agitate", "riot", "calm", "patronage"))
 
 
 def test_dismissing_another_factions_officer(sim):

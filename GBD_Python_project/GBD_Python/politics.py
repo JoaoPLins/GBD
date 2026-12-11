@@ -82,6 +82,27 @@ NPC_ACT_CHANCE = 0.12
 FACTION_LEADER_ACT_CHANCE = 0.6
 NPC_SAMPLE = 8                # candidates an actor weighs before picking a target
 NPC_MIN_CHANCE = 25           # they don't bother with long shots
+# Agitators want tension as high as it will go. They act more often than others: each month
+# they stir things up (tension rises with their influence), and past RIOT_MIN_TENSION a
+# well-known one may raise a riot in their home province. Getting caught costs them.
+AGITATOR_ACT_CHANCE = 0.5
+AGITATE_TENSION = 0.25        # + influence / 200 tension a success
+NOTORIETY = 1                 # influence an agitator gains each time they're heard
+RIOT_MIN_TENSION = 50
+RIOT_MIN_INFLUENCE = 30
+RIOT_CHANCE = 0.15            # of an agitator's act, once tension and influence allow
+RIOT_TENSION = 3
+RIOT_LOYALTY = -5             # to everyone living in the province
+RIOT_SUPPORT = 2              # their party gains support in the province
+ARREST_CHANCE = 0.25          # of a failed agitation
+ARREST_INFLUENCE = -10
+# Politicians want to keep their power: first their standing with their leaders and their
+# influence, then, once secure, they calm things down.
+POLITICIAN_ACT_CHANCE = 0.2
+SECURE_INFLUENCE = 60         # influence at which a politician feels secure
+SECURE_OPINION = 30           # their party leader's opinion of them at which they feel secure
+PATRONAGE_INFLUENCE = (1, 3)  # influence a successful favour-trading month brings
+CALM_TENSION = 0.1            # + influence / 400 tension a success takes away
 
 # Dismissing (relieving) a commander of another faction: that faction resents you, tension rises.
 DISMISSAL_OPINION = -10
@@ -835,12 +856,17 @@ class PoliticsManager:
             is_leader = actor.id in leaders
             if not is_leader and actor.type not in NPC_ACTOR_TYPES:
                 continue
-            if random.random() >= (FACTION_LEADER_ACT_CHANCE if is_leader else NPC_ACT_CHANCE):
+            chance = (FACTION_LEADER_ACT_CHANCE if is_leader else AGITATOR_ACT_CHANCE if actor.type == 4
+                      else POLITICIAN_ACT_CHANCE if actor.type == 3 else NPC_ACT_CHANCE)
+            if random.random() >= chance:
                 continue
             choice = self._npc_choose(actor, people, is_leader, politics)
             if choice is None:
                 continue
             action, target = choice
+            if target is None:                       # something they do on their own
+                done.append((action, actor, None, getattr(self, f"_solo_{action}")(actor, politics)))
+                continue
             done.append((action, actor, target, self._npc_act(action, actor, target)))
         if done:
             self._factions_changed()
@@ -853,7 +879,16 @@ class PoliticsManager:
             options = [p for p in sample if p.party == actor.party and p.faction != actor.faction
                        and not self.leaders_of(p)]
             action = "recruit"
-        elif actor.type == 4 or actor.Personality in (1, 4):
+        elif actor.type == 4:
+            if politics.civil_war is not None:
+                return None                  # the war they wanted is here
+            if (politics.tension >= RIOT_MIN_TENSION and actor.influence >= RIOT_MIN_INFLUENCE
+                    and random.random() < RIOT_CHANCE):
+                return "riot", None
+            return "agitate", None
+        elif actor.type == 3 and not is_leader:
+            return self._politician_choice(actor, politics)
+        elif actor.Personality in (1, 4):
             options = [p for p in sample if p.party != actor.party and not self.leaders_of(p)]
             action = "convert"
             if politics.civil_war is not None:
@@ -870,6 +905,81 @@ class PoliticsManager:
         if action != "approach" and self.action_chance(action, actor, best) < NPC_MIN_CHANCE:
             return None
         return action, best
+
+    def _politician_choice(self, actor, politics):
+        """Power first: their leader's favour, then their own influence; once secure, calm things."""
+        leader = self.party_leader_of(actor)
+        if leader is not None and leader.id != actor.id and leader.Personality != 0 \
+                and self.opinion(leader, actor) < SECURE_OPINION:
+            return "approach", leader
+        if actor.influence < SECURE_INFLUENCE:
+            return "patronage", None
+        if politics.civil_war is None and politics.tension > 0:
+            return "calm", None
+        return "patronage", None
+
+    @staticmethod
+    def _solo_chance(actor):
+        return max(5, min(90, int(25 + actor.skill_politics * 0.4 + actor.influence * 0.2)))
+
+    def _solo_agitate(self, actor, politics):
+        """An agitator stirs up the streets: tension rises. If it fails they may be arrested."""
+        name = f"{actor.name} {actor.familyName}"
+        if random.randint(1, 100) <= self._solo_chance(actor):
+            rise = AGITATE_TENSION + actor.influence / 200
+            politics.tension = min(100.0, politics.tension + rise)
+            actor.influence = min(100, actor.influence + NOTORIETY)      # the loud ones become known
+            if actor.influence == RIOT_MIN_INFLUENCE:
+                self.add_log(actor.nation, f"{name} has become a well-known agitator.")
+            return ActionResult(True, f"{name} stirs up the streets (tension +{rise:.1f}).")
+        if random.random() < ARREST_CHANCE:
+            actor.influence = max(0, actor.influence + ARREST_INFLUENCE)
+            head = self._person(politics.head_of_state)
+            if head is not None:
+                self.add_opinion_modifier(actor, head.id, "Had me arrested", -20, months=24)
+            if actor.influence >= 20:
+                self.add_log(actor.nation, f"{name} is arrested for agitation.")
+            return ActionResult(False, f"{name} is arrested.")
+        return ActionResult(False, f"{name}'s speeches fall flat.")
+
+    def _solo_riot(self, actor, politics):
+        """A well-known agitator raises a riot at home: tension jumps, locals turn on the
+        state, their party gains ground there."""
+        name = f"{actor.name} {actor.familyName}"
+        sim = self.simulation
+        province = sim.game_map.get_province_object_by_id(actor.home) if sim is not None else None
+        place = province.name if province is not None else "the capital"
+        politics.tension = min(100.0, politics.tension + RIOT_TENSION)
+        for person in self._people():
+            if person.home == actor.home and person.Personality != 0:
+                person.loyalty = max(0, person.loyalty + RIOT_LOYALTY)
+        support = getattr(province, "party_support", None) if province is not None else None
+        if support and actor.party in support:
+            support[actor.party] = min(100, support[actor.party] + RIOT_SUPPORT)
+            total = sum(support.values()) or 1
+            for pid in support:
+                support[pid] = support[pid] * 100 / total
+        message = f"Riot in {place}! {name} has the streets up in arms (tension +{RIOT_TENSION})."
+        self.add_log(actor.nation, message)
+        return ActionResult(True, message)
+
+    def _solo_calm(self, actor, politics):
+        """A secure politician brokers calm: tension falls."""
+        name = f"{actor.name} {actor.familyName}"
+        if random.randint(1, 100) <= self._solo_chance(actor):
+            fall = CALM_TENSION + actor.influence / 400
+            politics.tension = max(0.0, politics.tension - fall)
+            return ActionResult(True, f"{name} brokers calm (tension -{fall:.1f}).")
+        return ActionResult(False, f"{name}'s appeals for calm go unheard.")
+
+    def _solo_patronage(self, actor, politics):
+        """Trading favours to build their position: influence."""
+        name = f"{actor.name} {actor.familyName}"
+        if random.randint(1, 100) <= self._solo_chance(actor):
+            gain = random.randint(*PATRONAGE_INFLUENCE)
+            actor.influence = min(100, actor.influence + gain)
+            return ActionResult(True, f"{name} trades favours (influence +{gain}).")
+        return ActionResult(False, f"{name}'s favours buy nothing this month.")
 
     def _npc_act(self, action, actor, target):
         """Characters use the same chances and effects as the player, without points or cooldowns."""

@@ -132,7 +132,9 @@ def test_hq_commander_finds_officers_when_staff_is_empty(sim, monkeypatch):
 
 def test_monthly_hq_commanders_run(sim, monkeypatch):
     monkeypatch.setattr(simulation_module, "HQ_ACTION_CHANCE", 1.0)
-    quiet(sim._monthly_hq_commanders)
     hq, _leader = home_army(sim)
-    under = [sim._find_unit_by_id(i) for i in sim._oob_descendant_ids(hq)]
-    assert sum(1 for u in under if not u.leader_id) <= 1     # one of the two empty commands is filled
+    empty = lambda: sum(1 for i in sim._oob_descendant_ids(hq) if not sim._find_unit_by_id(i).leader_id)
+    before = empty()
+    assert before > 0
+    quiet(sim._monthly_hq_commanders)
+    assert empty() == before - 1                              # one empty command a month is filled

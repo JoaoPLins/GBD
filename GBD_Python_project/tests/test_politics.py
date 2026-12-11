@@ -46,6 +46,8 @@ def test_province_support_and_control(sim):
 def test_balance_drifts_toward_target_and_ranges_move_tension(sim, monkeypatch):
     import politics as politics_module
     monkeypatch.setattr(politics_module, "LEADER_CAMPAIGN_CHANCE", 0.0)     # campaigns stir tension too
+    monkeypatch.setattr(politics_module, "AGITATOR_ACT_CHANCE", 0.0)        # so do agitators
+    monkeypatch.setattr(politics_module, "POLITICIAN_ACT_CHANCE", 0.0)      # and politicians calm it
     politics = uru(sim)
     politics.balance = 80.0
     politics.tension = 50.0
