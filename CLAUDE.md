@@ -107,9 +107,11 @@ Built in `morale.py`.
 
 Built in `warAI.py` (`WarPlanner`), run daily by each nation's AI. Debug console: `PLAN [nation]`, `AIARMY on|off` (the AI also commands the player's army).
 
-- Objective: the enemy capital. A rising has none; its capital is its Main HQ's province.
-- Consolidate: field units gather (avoiding enemy land) in our province next to the frontier province nearest the objective that we are strong enough to take.
-- Advance once the gathered ready units have 1.3× its defence and most of the army has arrived (or after a week of waiting).
+- Main body: where most of the field army stands within 3 hops (through our own land). Units that close gather there; units further away are garrisons and hold.
+- Goal: the enemy capital (a rising's is its Main HQ) if the main body has 1.5× the enemy in and next to it. Otherwise a border with the major backing our side (Argentina for the Blancos, Brazil for the Colorados), and once we have one, the nearest ground.
+- The main body attacks the frontier province nearest the goal that it can take (1.3× the defenders in and next to it), once gathered (or after a week). Units without ammo count for 0.3.
+- It keeps 1.5× what the fight needs; the surplus and the garrisons take provinces they can take alone (friendly border and empty provinces first), so a big army splits instead of chasing.
+- A rising raises volunteers every month in the provinces it holds (0.3% of the party's supporters), so holding land matters for the rebels.
 - If the Blancos take the government, a Colorado rising works the same way with the sides inverted.
 
 ### Map feedback

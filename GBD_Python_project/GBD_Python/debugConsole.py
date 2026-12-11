@@ -24,7 +24,7 @@ Type DEBUG on first; the other commands only work in debug mode.
     AID [nation]   that side (default: yours) asks its backer for arms now
     ARREST [id]    a guard asks you to arrest that person (default: the likeliest suspect)
     AIARMY [on|off]   the war AI commands your army too (to watch a war play out)
-    PLAN [nation]  the war AI's plan: objective, target, staging, strength
+    PLAN [nation]  the war AI's plan: strategy, goal, main body, target, raids
     CLEAR          clear the console
 """
 from pathlib import Path
@@ -448,10 +448,14 @@ class DebugConsole:
             self.write(f"{tag} has no war plan.", DIM)
             return
         name = lambda pid: self.game.simulation.game_map.get_province_object_by_id(pid).name if pid else "-"
-        self.write(f"{tag} {plan.get('mode')}: objective {name(plan.get('objective'))} ({plan.get('target')}), "
-                   f"staging {name(plan.get('staging'))}, next {name(plan.get('next'))} "
-                   f"(defended by {plan.get('defense', 0)}), field army {plan.get('strength', 0)} men"
-                   + (f", {len(plan['orders'])} orders today" if plan.get("orders") else ""), INFO)
+        strategy = f" [{plan['strategy']}: goal {name(plan.get('goal'))}]" if plan.get("strategy") else ""
+        self.write(f"{tag} {plan.get('mode')}{strategy}: objective {name(plan.get('objective'))} ({plan.get('target')}), "
+                   f"main body at {name(plan.get('main'))}, staging {name(plan.get('staging'))}, "
+                   f"next {name(plan.get('next'))} (defended by {plan.get('defense', 0)}), "
+                   f"main body {plan.get('strength', 0)} men"
+                   + (f", {len(plan['orders'])} orders today" if plan.get("orders") else "")
+                   + (f", {len(plan['raids'])} raids" if plan.get("raids") else "")
+                   + (f", {len(plan['garrisons'])} garrisons hold" if plan.get("garrisons") else ""), INFO)
 
     # --- Drawing -------------------------------------------------------------------------
 

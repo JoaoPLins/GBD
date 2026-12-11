@@ -125,6 +125,19 @@ def test_a_marcher_that_wont_attack_halts_short(sim, monkeypatch):
     assert marcher.status in (DEFEND, GUERRILLA)
 
 
+def test_a_marcher_that_secures_against_guerrillas_marches_in(sim, monkeypatch):
+    at_war(sim)
+    here, there = empty_pair(sim)
+    raise_unit(sim, "URU", here, soldiers=50)
+    marcher = raise_unit(sim, "ARG", there, soldiers=1000)
+    real = sim.combat.decide
+    monkeypatch.setattr(sim.combat, "decide", lambda battle, unit: (combat.SECURE, "guerrillas about")
+                        if unit.id == marcher.id else real(battle, unit))
+    quiet(sim.pathing, marcher.id, here)
+    tick(sim, 3)
+    assert marcher.location == here or sim._find_movement_index(marcher.id) is not None
+
+
 # --- Decision turn ----------------------------------------------------------------
 
 def decision(sim, monkeypatch, person, ours=1000, theirs=1000, status=1):

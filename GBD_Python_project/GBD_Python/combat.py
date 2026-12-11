@@ -560,8 +560,9 @@ class CombatManager:
                 continue
             battle.stance[unit_id] = stance
             if unit_id in battle.approaching:
-                if stance != ATTACK:
+                if stance not in (ATTACK, SECURE):
                     self._halt(unit, stance)   # stops short instead of marching in
+                # (securing marches in to sweep the guerrillas out)
             else:
                 unit.update_status(stance)
 

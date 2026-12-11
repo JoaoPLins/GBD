@@ -66,6 +66,8 @@ HUNGRY_DAYS = 2                 # a unit with less than this many days of supply
 RESERVE_RATION_DAYS = 3        # units dip into a province's target stockpile only to keep this many days
 # A rebel province flips at the rising if the party controls it or has this much support.
 REBEL_SUPPORT_TO_FLIP = 60
+# Every month a rising holds a province, this share of the party's supporters there volunteers.
+VOLUNTEER_RATE = 0.003
 
 class Simulation(threading.Thread):
 	"""Background simulation loop running independently from render framerate."""
@@ -203,6 +205,7 @@ class Simulation(threading.Thread):
 					self._monthly_hq_commanders()
 					self.events.monthly_tick()
 					self.prisons.monthly_tick()
+					self._monthly_volunteers()
 					self.current_day = 1
 					self.current_month += 1
 					if self.current_month > 12:
@@ -2149,6 +2152,40 @@ class Simulation(threading.Thread):
 		if hq is not None:
 			hq.subordinate_units_ids = [u.id for u in group.units.values() if u.id != hq.id]
 		return raised
+
+	def _monthly_volunteers(self):
+		"""A rising at war recruits where it holds the land: supporters volunteer each month.
+		They join a rebel unit in the province, or gather until there are enough for a new one."""
+		pool = self.__dict__.setdefault("volunteer_pool", {})
+		for war in self.wars:
+			if not war.active or getattr(war, "kind", None) != "civil":
+				continue
+			for rebel_tag in war.side_b:
+				nation = self.nation_manager.get_nation(rebel_tag)
+				party_id = (getattr(nation, "extra", {}) or {}).get("party_id", getattr(war, "party_id", None))
+				group = self._army_group_for(rebel_tag)
+				for province in self.game_map.provinceObjects:
+					if province.iswater or self._get_root_nation_tag(province.controller) != rebel_tag:
+						continue
+					support = (getattr(province, "party_support", {}) or {}).get(party_id, 0)
+					men = int(int(getattr(province, "population", 0) or 0) * support / 100 * VOLUNTEER_RATE)
+					key = (rebel_tag, province.province_id)
+					pool[key] = pool.get(key, 0) + men
+					here = [u for u in self.get_unit_by_location(province.province_id)
+							if u.nation == rebel_tag and u.type in (1, 2, 3) and u.soldiers > 0]
+					if here:
+						unit = min(here, key=lambda u: (u.soldiers, str(u.id)))
+						unit.add_soldiers(pool.pop(key))
+					elif pool[key] >= RISING_MIN_SOLDIERS:
+						soldiers = pool.pop(key)
+						unit = create_unit(self.armies, name=f"{province.name} Volunteers", nation=rebel_tag,
+										   location=province.province_id, home=province.province_id, army=group.id,
+										   soldiers=soldiers, type_of_unit=2, leader_id=0, reserve=0, logistics=50,
+										   suply=soldiers * RISING_SUPPLY_DAYS, status=1)
+						hq = self._find_main_hq_unit_for_nation(rebel_tag)
+						if hq is not None and unit.id not in hq.subordinate_units_ids:
+							hq.subordinate_units_ids.append(unit.id)
+						self.politics.add_log(rebel_tag, f"{soldiers} volunteers rise in {province.name}.")
 
 	def _staff_go_over(self, nation_tag, rebel_tag, party_id, rebel_leader, head_of_state):
 		"""Officers waiting on the government's staff choose a side; those who rise join the rebel staff."""

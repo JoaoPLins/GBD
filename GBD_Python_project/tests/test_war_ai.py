@@ -111,3 +111,61 @@ def test_a_battle_says_what_it_is_doing(sim):
     assert sim.combat.battle_phase(battle)[0] == "Searching"
     battle.last_rifle = 10
     assert sim.combat.battle_phase(battle) == ("Fighting", "12 lost")
+
+
+def test_far_units_hold_and_only_the_main_body_gathers(sim):
+    rising(sim)
+    planner = WarPlanner(sim, "BLA")
+    plan = quiet(planner.run)
+    main = plan["main"]
+    for unit_id in plan["garrisons"]:
+        unit = sim._find_unit_by_id(unit_id)
+        assert planner.hops(main, unit.location, safe=True) > warAI.MERGE_HOPS
+    gathering = {u for u, want in plan["orders"]}
+    assert not gathering & set(plan["garrisons"])
+
+
+def test_a_detachment_takes_an_empty_enemy_province_nearby(sim):
+    rising(sim)
+    planner = WarPlanner(sim, "URU")
+    held = lambda tag: [p.province_id for p in sim.game_map.provinceObjects
+                        if not p.iswater and planner._controller(p.province_id) == tag]
+    target, beside = next((t, n) for t in held("BLA") for n in planner._neighbours(t)
+                          if planner._controller(n) == "URU")
+    for unit in sim._all_units():
+        if unit.nation == "BLA" and (unit.location == target or unit.location in planner._neighbours(target)):
+            unit.soldiers = 0
+    raider = next(u for u in sim._all_units() if u.nation == "URU" and u.type in (1, 2, 3) and u.soldiers > 0)
+    raider.location = beside
+    assert planner.raid_target(raider, {"BLA"}, set(), 1, set()) == target
+    assert planner.raid_target(raider, {"BLA"}, {target}, 1, set()) != target
+
+
+def test_too_weak_for_the_capital_the_rising_makes_for_its_backers_border(sim):
+    war = rising(sim)
+    planner = WarPlanner(sim, "BLA")
+    planner._friends = {"BLA"}
+    major = planner.friendly_major(war)
+    assert major == "ARG"
+    border = planner.friendly_border(major)
+    for province_id in border:          # the government holds the whole border
+        sim.game_map.set_province_controller(province_id, "URU")
+    objective, _ = planner.objective(war)
+    main = sim.main_hq_for("BLA").location
+    strategy, goal = planner.goal(war, objective, main, 1, {"URU"})
+    assert strategy == "border" and goal in border
+    strategy, goal = planner.goal(war, objective, main, 10 ** 7, {"URU"})
+    assert strategy == "capital" and goal == objective
+
+
+def test_a_rising_raises_volunteers_where_it_holds_the_land(sim):
+    rising(sim)
+    planner = WarPlanner(sim, "BLA")
+    empty = next(p for p in sim.game_map.provinceObjects
+                 if not p.iswater and planner._controller(p.province_id) == "URU"
+                 and not any(u.nation == "BLA" for u in sim.get_unit_by_location(p.province_id)))
+    sim.game_map.set_province_controller(empty.province_id, "BLA")      # the rising takes it
+    for _ in range(12):
+        quiet(sim._monthly_volunteers)
+    raised = [u for u in sim.get_unit_by_location(empty.province_id) if u.nation == "BLA" and u.type == 2]
+    assert raised and raised[0].soldiers >= 100
