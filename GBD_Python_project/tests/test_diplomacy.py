@@ -93,6 +93,7 @@ def test_the_other_major_feels_the_counter_pressure(sim):
 def test_the_enemy_refuses_to_talk_when_it_is_winning(sim, monkeypatch):
     war = rising(sim)
     d = sim.diplomacy
+    d.player_override = True
     monkeypatch.setattr(d, "war_score", lambda w, side: (-80, []))
     ok, text = quiet(d.sue_for_peace, war, "URU")
     assert not ok and "refuses" in text
@@ -102,6 +103,7 @@ def test_the_enemy_refuses_to_talk_when_it_is_winning(sim, monkeypatch):
 def test_rejected_terms_close_the_talks_for_a_while(sim, monkeypatch):
     war = rising(sim)
     d = sim.diplomacy
+    d.player_override = True
     monkeypatch.setattr(d, "war_score", lambda w, side: (0, []))
     assert quiet(d.sue_for_peace, war, "URU")[0]
     ok, _ = quiet(d.propose, war, "URU", ["enemy_surrenders"])
@@ -121,7 +123,9 @@ def test_terms_that_cannot_go_together(sim):
 def test_a_winning_side_gets_a_surrender(sim, monkeypatch):
     war = rising(sim)
     d = sim.diplomacy
+    d.player_override = True
     monkeypatch.setattr(d, "war_score", lambda w, side: (90, []) if "URU" in side else (-90, []))
+    monkeypatch.setattr(d, "side_morale", lambda tags: diplomacy.MORALE_EVEN)
     assert quiet(d.sue_for_peace, war, "URU")[0]
     assert d.deal(war, "URU", ["enemy_surrenders"])[0]
     ok, _ = quiet(d.propose, war, "URU", ["enemy_surrenders"])

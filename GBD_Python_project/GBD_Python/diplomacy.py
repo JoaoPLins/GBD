@@ -10,11 +10,18 @@
   threshold it joins the war on the side of the party its factions belong to.
 * Any side can sue for peace. If the enemy agrees to talk, the two negotiate terms: release
   prisoners, surrender (either side), amnesty, power sharing. The enemy accepts a deal worth
-  no more to you than your war score, plus their war weariness, minus their resolve.
+  no more to you than your war score, plus their war weariness and low morale, minus their
+  resolve.
+* The government handles diplomacy. The player, who serves in the army, only takes it over
+  once their faction is the biggest in their party; until then the window only shows it.
+* Every week the AI behind each side weighs its position: when its morale is low or it is
+  badly outnumbered it sues, offering the best terms the enemy would take (a surrender only
+  when desperate). If the enemy is the player and holds diplomacy, the offer comes as an event.
 """
 import json
 from pathlib import Path
 
+from events import Event, EventOption
 from politics import DEFAULT_POLITICS_JSON
 
 MAJOR, MINOR = "major", "minor"
@@ -43,6 +50,17 @@ REBEL_RESOLVE = 20            # whoever started it (rebels, aggressor) wants som
 TALK_REFUSE_MARGIN = 50       # the enemy won't even talk while their score is this far ahead (less weariness)
 TALKS_COOLDOWN_DAYS = 30
 
+# Morale (morale.py) in the war.
+SCORE_MORALE = 15             # war score points for a 100-point morale lead
+MORALE_EVEN = 70              # an enemy below this morale gives more ground, above it less
+MORALE_GIVE = 0.4             # deal points per morale point below MORALE_EVEN
+
+# The AI weighing peace, weekly.
+AI_SUE_MORALE = 35            # sue below this morale...
+AI_SUE_STRENGTH = 0.35        # ...or with fewer than this many men for each of the enemy's
+AI_DESPERATE_MORALE = 20      # below these it will offer to surrender
+AI_DESPERATE_STRENGTH = 0.2
+
 TERMS = {
     "release_prisoners": {"label": "Release prisoners", "text": "Both sides free the soldiers and officers they hold."},
     "enemy_surrenders": {"label": "Enemy surrenders", "text": "They lay down their arms."},
@@ -65,6 +83,7 @@ class DiplomacyManager:
         self.talks = {}              # war id -> nation tag that sued and is negotiating
         self.cooldown = {}           # war id -> day talks open again
         self.treaties = []           # (date, war name, terms, text)
+        self.player_override = None  # debug DIP on/off: force who holds diplomacy
 
     def load(self, json_path=DEFAULT_POLITICS_JSON):
         path = Path(json_path)
@@ -180,6 +199,8 @@ class DiplomacyManager:
             value, _ = self.pressure(entry)
             if value >= entry["threshold"]:
                 self.intervene(entry, war)
+        if getattr(self.sim, "current_day", 1) % 7 == 0:
+            self.weekly_tick()
 
     def intervene(self, entry, war):
         side = self.backed_side(entry, war)
@@ -235,10 +256,10 @@ class DiplomacyManager:
             won = sum(1 for b in battles if root(b.tags[b.winner]) in ours)
             parts.append(("Battles", SCORE_BATTLES * (2 * won - len(battles)) / (len(battles) + 2)))
 
-        strength = lambda tags: sum(int(u.soldiers) for u in sim._all_units()
-                                    if root(u.nation) in tags and getattr(u, "soldiers", 0) > 0)
-        s_ours, s_theirs = strength(ours), strength(theirs)
+        s_ours, s_theirs = self.strength(ours), self.strength(theirs)
         parts.append(("Strength", SCORE_STRENGTH * (s_ours - s_theirs) / (s_ours + s_theirs + 1)))
+        if getattr(sim, "morale", None) is not None:
+            parts.append(("Morale", SCORE_MORALE * (self.side_morale(ours) - self.side_morale(theirs)) / 100))
 
         capitals = 0
         for tags, sign in ((theirs, 1), (ours, -1)):
@@ -250,6 +271,20 @@ class DiplomacyManager:
             parts.append(("Capitals", capitals))
         score = _clip(sum(v for _, v in parts), -100, 100)
         return round(score), [(name, round(v)) for name, v in parts]
+
+    def strength(self, tags):
+        root = self._root
+        tags = {root(t) for t in tags}
+        return sum(int(u.soldiers) for u in self.sim._all_units()
+                   if root(u.nation) in tags and getattr(u, "soldiers", 0) > 0)
+
+    def side_morale(self, tags):
+        """The mean national morale of a side's nations."""
+        morale = getattr(self.sim, "morale", None)
+        roots = {self._root(t) for t in tags}
+        if morale is None or not roots:
+            return MORALE_EVEN
+        return sum(morale.national(t) for t in roots) / len(roots)
 
     def _capital(self, tag):
         nation = self._nation(tag)
@@ -284,6 +319,8 @@ class DiplomacyManager:
     def can_sue(self, war, tag):
         if not war.active:
             return False, "The war is over."
+        if self.is_player_side(war, tag) and not self.player_controls()[0]:
+            return False, "The government handles diplomacy."
         if war.id in self.talks:
             return True, "Talks are open."
         wait = self.cooldown.get(war.id, 0) - self._today()
@@ -358,11 +395,13 @@ class DiplomacyManager:
 
     def deal(self, war, tag, terms):
         """(will they accept, what the deal is worth to us, the most they'll give)."""
-        ours, _ = self._sides(war, tag)
+        ours, theirs = self._sides(war, tag)
         terms = [t for t in terms if t in self.available_terms(war)]
         value = sum(self.term_value(war, tag, t, terms) for t in terms)
         score, _ = self.war_score(war, ours)
         limit = score + self.weariness(war) - self.enemy_resolve(war, tag)
+        if getattr(self.sim, "morale", None) is not None:
+            limit += round((MORALE_EVEN - self.side_morale(theirs)) * MORALE_GIVE)
         return value <= limit, value, limit
 
     def propose(self, war, tag, terms):
@@ -379,6 +418,108 @@ class DiplomacyManager:
             return False, text
         text = self.make_peace(war, tag, terms)
         return True, text
+
+    # --- Who holds diplomacy ------------------------------------------------------------------
+
+    def player_controls(self):
+        """(does the player hold diplomacy, why). The government does, unless the player's
+        faction is the biggest in their party."""
+        if self.player_override is not None:
+            return self.player_override, "Debug: " + ("you hold diplomacy." if self.player_override
+                                                      else "the government holds diplomacy.")
+        sim = self.sim
+        player = sim.people_manager.get_player()
+        politics = getattr(sim, "politics", None)
+        if player is None or politics is None:
+            return False, "The government handles diplomacy."
+        home = self.home_of(sim.player_nation)
+        if politics.nation_politics(home) is None:
+            return True, "No government above you: you handle diplomacy."
+        strengths = politics.faction_strengths(home)
+        ours = {f.id: strengths.get(f.id, 0) for f in politics.factions.values() if f.party == player.party}
+        if player.faction not in ours:
+            return False, "The government handles diplomacy: you have no faction in your party."
+        biggest = max(ours, key=lambda fid: (ours[fid], fid == player.faction))
+        if biggest == player.faction:
+            return True, "Your faction leads your party: you handle diplomacy."
+        return False, (f"The government handles diplomacy until your faction outgrows "
+                       f"{politics.faction_name(biggest)} ({ours[player.faction]:.0f} to {ours[biggest]:.0f}).")
+
+    def is_player_side(self, war, tag):
+        sides = war.sides_of(self._root(self.sim.player_nation))
+        return sides is not None and self._root(tag) in {self._root(t) for t in sides[0]}
+
+    def ai_runs(self, war, tag):
+        return not (self.is_player_side(war, tag) and self.player_controls()[0])
+
+    # --- The AI weighing peace -------------------------------------------------------------------
+
+    def position(self, war, tag):
+        """(our morale, men we have for each of theirs)."""
+        ours, theirs = self._sides(war, tag)
+        return self.side_morale(ours), self.strength(ours) / max(1, self.strength(theirs))
+
+    def ai_term_sets(self, war, tag, desperate):
+        """Peace terms the AI would offer, best for it first."""
+        ours, _ = self._sides(war, tag)
+        civil = war.kind == "civil"
+        sets = [["release_prisoners"], []]
+        if civil:
+            sharing = [["power_sharing", "release_prisoners"], ["power_sharing"]]
+            sets = sharing + sets if ours is war.side_b else sets + sharing
+        if desperate:
+            if civil:
+                sets += [["we_surrender", "amnesty", "release_prisoners"], ["we_surrender", "amnesty"]]
+            sets += [["we_surrender", "release_prisoners"], ["we_surrender"]]
+        return [t for t in sets if all(self.term_allowed(war, k, t) for k in t)]
+
+    def weekly_tick(self):
+        for war in [w for w in self.sim.wars if w.active]:
+            for side in (war.side_a, war.side_b):
+                if war.active:
+                    self.ai_consider(war, side[0])
+
+    def ai_consider(self, war, tag):
+        """Should the AI behind this side sue? Returns "peace", "offered", "refused" or None."""
+        if not war.active or not self.ai_runs(war, tag) or war.id in self.talks:
+            return None
+        if self.cooldown.get(war.id, 0) > self._today():
+            return None
+        morale, ratio = self.position(war, tag)
+        if morale >= AI_SUE_MORALE and ratio >= AI_SUE_STRENGTH:
+            return None
+        ours, theirs = self._sides(war, tag)
+        why = f"morale {morale:.0f}" if morale < AI_SUE_MORALE else f"outnumbered {1 / max(ratio, 0.01):.1f} to 1"
+        desperate = morale < AI_DESPERATE_MORALE or ratio < AI_DESPERATE_STRENGTH
+        terms = next((t for t in self.ai_term_sets(war, tag, desperate) if self.deal(war, tag, t)[0]), None)
+        self.sim.debug_note("act", tag, f"{tag} weighs peace in the {war.name} ({why}): "
+                                        f"{'offers ' + (', '.join(terms) or 'white peace') if terms is not None else 'nothing they would take'}.")
+        if terms is None:
+            self.cooldown[war.id] = self._today() + TALKS_COOLDOWN_DAYS
+            self._log(tag, f"{tag} looks for a way out of the {war.name} ({why}), but {theirs[0]} won't settle.")
+            return "refused"
+        if self.is_player_side(war, theirs[0]) and self.player_controls()[0]:
+            events = getattr(self.sim, "events", None)
+            if events is not None:
+                if any(p.event.id == f"peace_offer_{war.id}" for p in events.pending):
+                    return None
+                self.cooldown[war.id] = self._today() + TALKS_COOLDOWN_DAYS
+                events.offer(self.peace_offer_event(war, tag, terms, why), self.sim.player_nation)
+                return "offered"
+        self.make_peace(war, tag, terms)
+        return "peace"
+
+    def peace_offer_event(self, war, tag, terms, why):
+        """The event that brings the player an AI's peace offer (terms are from tag's side)."""
+        seen_by_enemy = {"we_surrender": "they surrender", "enemy_surrenders": "you surrender"}
+        label = ", ".join(seen_by_enemy.get(t, TERMS[t]["label"].lower()) for t in terms) or "white peace"
+        name = getattr(self._nation(tag), "name", tag)
+        text = (f"{name} sues for peace in the {war.name} ({why}). They offer: {label}.\n"
+                f"Accepting ends the war on these terms.")
+        return Event(id=f"peace_offer_{war.id}", title=f"{name} sues for peace", text=text, nation=self.sim.player_nation,
+                     options=[EventOption("Accept the peace", {"peace": {"war": war.id, "from": tag, "terms": list(terms),
+                                                                          "label": label}}),
+                              EventOption("Fight on", {})])
 
     # --- Peace ----------------------------------------------------------------------------
 

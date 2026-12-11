@@ -4,8 +4,10 @@ Left: every nation and its class (major power, small nation, state of a major, r
 Right, top: the influence index of the small nation picked on the left (your own by default):
 which major backs which faction, and for each major a bar of its pressure to intervene
 (influence, then the crisis on top) against the threshold where it goes in.
-Right, bottom: your wars. Sue for peace; if they agree to talk, pick the terms and see what
-the deal is worth against what they'd give before you propose it.
+Right, bottom: your wars, with each side's morale and strength and who holds diplomacy
+(the government, unless your faction leads your party). Sue for peace; if they agree to
+talk, pick the terms and see what the deal is worth against what they'd give before you
+propose it.
 """
 import pygame
 
@@ -293,6 +295,14 @@ class DiplomacyWindow(LogisticsWindow):
         y += line_h + 2
         self._text("  ".join(f"{name} {v:+d}" for name, v in parts), (area.left, y), theme.PANEL_TEXT_DIM,
                    width=area.width)
+        y += line_h + 2
+        morale_ours, ratio = manager.position(war, root)
+        morale_theirs = manager.side_morale(theirs)
+        self._text(f"Morale {morale_ours:.0f} against {morale_theirs:.0f}  -  {ratio:.2f} of our men for each of theirs",
+                   (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
+        y += line_h + 2
+        controls, why_control = manager.player_controls()
+        self._text(why_control, (area.left, y), theme.PANEL_TEXT if controls else theme.PANEL_HEADER, width=area.width)
         y += line_h + 10
 
         talking = manager.talks.get(war.id) == root

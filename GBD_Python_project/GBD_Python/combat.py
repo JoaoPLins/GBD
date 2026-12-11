@@ -306,17 +306,27 @@ class CombatManager:
     # --- Organization -------------------------------------------------------
 
     def regain(self, hour):
-        """Every unit slowly gets its organization (and morale) back, except while quartered,
-        mobilizing, fighting or hungry. Marching units regain at half speed."""
+        """Every unit slowly gets its organization back, except while quartered, mobilizing,
+        fighting or hungry; marching units regain at half speed. Morale drifts toward the
+        nation's morale (morale.py): it sinks toward it for any unit out of battle and
+        climbs toward it under the same conditions as organization."""
+        morale = getattr(self.sim, "morale", None)
         for unit in self.sim._all_units():
-            if not hasattr(unit, "organization") or self.in_battle(unit.id) or getattr(unit, "out_of_supply", False):
+            if not hasattr(unit, "organization") or self.in_battle(unit.id):
+                continue
+            # Morale drifts toward the nation's: down for everyone out of battle, up only
+            # for units that are rested and fed.
+            target = morale.target(unit) if morale is not None else 100
+            if unit.morale > target and hour % MORALE_REGAIN_EVERY == 0:
+                unit.morale = max(int(target), unit.morale - 1)
+            if getattr(unit, "out_of_supply", False):
                 continue
             status = getattr(unit, "status", 1)
             if status in NO_REGAIN_STATUSES:
                 continue
             if unit.organization < 100 and (status != 3 or hour % 2 == 0):
                 unit.organization = min(100, unit.organization + ORG_REGAIN_PER_HOUR)
-            if unit.morale < 100 and hour % MORALE_REGAIN_EVERY == 0:
+            if unit.morale < target and hour % MORALE_REGAIN_EVERY == 0:
                 unit.morale = min(100, unit.morale + 1)
             if status == 8 and unit.organization > 25 and self.sim._find_movement_index(unit.id) is None:
                 unit.update_status(1)    # pulled itself back together

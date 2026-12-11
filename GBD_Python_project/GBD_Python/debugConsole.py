@@ -15,6 +15,10 @@ Type DEBUG on first; the other commands only work in debug mode.
     INF <major> [nation] <value>   set a major's influence in a small nation (default: yours)
     PEACE [terms]  end your first war now, on these terms (release_prisoners enemy_surrenders
                    we_surrender amnesty power_sharing); none for a white peace
+    DIP [on|off|auto]   who holds diplomacy: you, the government, or the rule (your faction
+                   must lead your party)
+    MORALE [nation] [value]   a nation's morale; with a value, set all its units to it
+    AIPEACE        every AI at war weighs peace now (it does so weekly)
     CLEAR          clear the console
 """
 from pathlib import Path
@@ -62,6 +66,9 @@ class DebugConsole:
             "ACT": self.cmd_act,
             "INF": self.cmd_inf,
             "PEACE": self.cmd_peace,
+            "DIP": self.cmd_dip,
+            "MORALE": self.cmd_morale,
+            "AIPEACE": self.cmd_aipeace,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -318,6 +325,49 @@ class DebugConsole:
             self.write(f"Unknown terms for this war: {', '.join(unknown)}.", BAD)
             return
         self.write(sim.diplomacy.make_peace(war, root, terms), GOOD)
+
+    def cmd_dip(self, args):
+        diplomacy = self.sim.diplomacy
+        word = args[0].upper() if args else ""
+        if word == "AUTO":
+            diplomacy.player_override = None
+        elif word:
+            diplomacy.player_override = self._switch(args, False)
+        holds, why = diplomacy.player_controls()
+        self.write(why, GOOD if holds else INFO)
+
+    def cmd_morale(self, args):
+        sim = self.sim
+        tag = sim.player_nation
+        if args and not args[0].replace(".", "").isdigit():
+            tag, args = args[0].upper(), args[1:]
+        morale = sim.morale
+        if args:
+            value = max(0, min(100, int(float(args[0]))))
+            units = morale.units_of(tag)
+            for unit in units:
+                unit.morale = value
+            morale._cache.clear()
+            self.write(f"{len(units)} units of {tag} set to morale {value}.", GOOD)
+        root = sim._get_root_nation_tag(tag)
+        self.write(f"{root} morale {morale.national(root):.0f} (median of its units {morale.median(root):.0f}).", INFO)
+
+    def cmd_aipeace(self, args):
+        sim = self.sim
+        wars = [w for w in sim.wars if w.active]
+        if not wars:
+            self.write("No war is on.", BAD)
+            return
+        for war in wars:
+            for side in (war.side_a, war.side_b):
+                if not war.active:
+                    break
+                sim.diplomacy.cooldown.pop(war.id, None)
+                morale, ratio = sim.diplomacy.position(war, side[0])
+                result = sim.diplomacy.ai_consider(war, side[0])
+                self.write(f"{side[0]} in the {war.name}: morale {morale:.0f}, {ratio:.2f} men per enemy -> "
+                           f"{result or ('player decides' if not sim.diplomacy.ai_runs(war, side[0]) else 'fights on')}.",
+                           INFO)
 
     # --- Drawing -------------------------------------------------------------------------
 

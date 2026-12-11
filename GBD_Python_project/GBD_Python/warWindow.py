@@ -4,9 +4,11 @@ For the war picked at the top: both sides side by side (nations, units and soldi
 arms, provinces held, men killed and taken prisoner, prisoners held, units wiped out or
 surrendered, battles won), a bar of the soldiers each side has, and every battle of the war
 with its date, length, losses and result. Ongoing battles come last, marked as such.
+"Give a speech" raises your nation's morale for a while (action points and influence).
 """
 import pygame
 
+import morale
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, BAD
 
@@ -19,6 +21,7 @@ class WarWindow(LogisticsWindow):
     def __init__(self, graphics):
         super().__init__(graphics)
         self.war_id = None
+        self.message = ""
 
     def simulation(self):
         return getattr(self.game, "simulation", None)
@@ -32,6 +35,14 @@ class WarWindow(LogisticsWindow):
         root = sim._get_root_nation_tag(tag)
         mine = [w for w in sim.wars if w.sides_of(root) is not None]
         return sorted(mine, key=lambda w: (not w.active, -w.id))
+
+    def speech(self):
+        sim = self.simulation()
+        player = sim.people_manager.get_player() if sim is not None else None
+        if player is None or getattr(sim, "morale", None) is None:
+            return
+        with sim.state_lock:
+            _, self.message = sim.morale.speech(player)
 
     def select(self, war_id):
         self.war_id = war_id
@@ -64,6 +75,7 @@ class WarWindow(LogisticsWindow):
             "surrendered": sum(stats["surrendered"].get(t, 0) for t in side_tags),
             "trains": sum(stats.get("trains", {}).get(t, 0) for t in side_tags),
             "won": won,
+            "morale": round(sim.morale.national(next(iter(side_tags)))) if getattr(sim, "morale", None) and side_tags else 0,
         }
 
     # --- Drawing --------------------------------------------------------------
@@ -107,6 +119,16 @@ class WarWindow(LogisticsWindow):
         screen.blit(title, (rect.left + 14, rect.top + 10))
         quit_rect = pygame.Rect(rect.right - 74, rect.top + 8, 62, title.get_height() + 4)
         self._button(quit_rect, "Close", self.close, accent=CANCEL_ACCENT)
+        speech_rect = quit_rect.move(-150, 0)
+        speech_rect.width = 140
+        player = sim.people_manager.get_player()
+        if getattr(sim, "morale", None) is not None and player is not None:
+            ok, why = sim.morale.can_speak(player)
+            self._button(speech_rect, "Give a speech", self.speech, accent=TAB_ON, enabled=ok)
+            note = self.message or why or (f"{morale.SPEECH_AP} AP, {morale.SPEECH_IP} influence: "
+                                           f"morale +{sim.morale.speech_value(player):.0f}")
+            note_w = self.graphics.ui_font.size(note)[0]
+            self._text(note, (speech_rect.left - note_w - 10, speech_rect.top + 4), theme.PANEL_TEXT_DIM)
 
         wars = self.wars()
         font = self.graphics.ui_font
@@ -119,7 +141,7 @@ class WarWindow(LogisticsWindow):
         for war in wars:
             label = war.name + ("" if war.active else " (over)")
             w = min(260, font.size(label)[0] + 24)
-            if x + w > quit_rect.left - 10:
+            if x + w > speech_rect.left - 260:
                 break
             self._button(pygame.Rect(x, rect.top + 10, w, title.get_height()), label,
                          lambda i=war.id: self.select(i), accent=TAB_ON if war.id == self.war_id else TAB_ACCENT)
@@ -150,6 +172,7 @@ class WarWindow(LogisticsWindow):
             ("Soldiers under arms", "soldiers", False),
             ("Provinces held", "provinces", False),
             ("Battles won", "won", False),
+            ("National morale", "morale", False),
             ("Men killed", "killed", True),
             ("Men taken prisoner", "captured", True),
             ("Prisoners held", "held", False),

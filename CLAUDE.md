@@ -82,7 +82,16 @@ Built in `diplomacy.py`, shown in the Diplomacy window (D). Data in `QgizFiles/n
 - Nations are major (Argentina, Brazil) or small (Uruguay, and the provinces and states).
 - In a small nation, majors back factions (Brazil the Batllistas, Argentina the Saravistas). Their influence drifts monthly toward a base plus the power those factions hold.
 - In a war, a major's pressure is its influence plus the crisis (the war, its side losing, the other major going in). At its threshold it joins on its factions' side.
-- Sue for peace, then negotiate: release prisoners, surrender (either side), amnesty, power sharing. The enemy accepts a deal worth no more to you than your war score plus their weariness, minus the rebels' resolve.
+- Sue for peace, then negotiate: release prisoners, surrender (either side), amnesty, power sharing. The enemy accepts a deal worth no more to you than your war score plus their weariness and low morale, minus the rebels' resolve.
+- The government handles diplomacy. The player (army) takes it over only while their faction is the biggest in their party.
+- Weekly, the AI behind each side sues when its morale is below 35 or it has under 0.35 men per enemy, offering the best terms the enemy would take (surrender only when desperate). An offer to the player who holds diplomacy comes as an event.
+
+### Morale
+
+Built in `morale.py`.
+
+- A nation's morale is the median morale of its fighting units (a little higher at peace, so it recovers). Every unit drifts toward it, down as well as up.
+- Speeches lift every unit's morale: the player's from the War window (AP and influence, weekly), and leaders at war on their own once morale sinks. Commanders rally units far below the nation.
 
 ### Government _(proposed for the demo)_
 

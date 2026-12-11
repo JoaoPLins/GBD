@@ -60,6 +60,10 @@ def describe_effects(effects, faction_name=None):
     spec = effects.get("leader_opinion")
     if spec:
         parts.append(f"party leader {spec.get('value', 0):+g} opinion")
+    spec = effects.get("peace")
+    if spec:
+        parts.append("Peace: " + (spec.get("label") or ", ".join(t.replace("_", " ") for t in spec.get("terms", ()))
+                                  or "white peace"))
     return ", ".join(parts) or "No effect"
 
 
@@ -145,6 +149,13 @@ class EventManager:
             self.apply(fired, 0)
         return fired
 
+    def offer(self, event, tag):
+        """Put a one-off event (made by the code, not events.json) before the player."""
+        fired = FiredEvent(event, tag, True)
+        self.pending.append(fired)
+        self.simulation.pause()
+        return fired
+
     # --- Choosing ----------------------------------------------------------------------
 
     def current(self):
@@ -192,4 +203,10 @@ class EventManager:
                                              spec.get("value", 0), months=spec.get("months", 12))
         manager.add_log(fired.nation, f"{fired.event.title}: {option.label}." if fired.for_player
                         else f"{fired.event.title}.")
+        spec = effects.get("peace")
+        diplomacy = getattr(self.simulation, "diplomacy", None)
+        if spec and diplomacy is not None:
+            war = next((w for w in self.simulation.wars if w.id == spec.get("war") and w.active), None)
+            if war is not None:
+                diplomacy.make_peace(war, spec.get("from"), spec.get("terms", ()))
         return option

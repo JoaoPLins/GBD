@@ -13,6 +13,7 @@ from politics import PoliticsManager, War
 from events import EventManager
 from combat import CombatManager
 from diplomacy import DiplomacyManager
+from morale import MoraleManager
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -131,6 +132,7 @@ class Simulation(threading.Thread):
 		self.start_logistics()
 		self.combat = CombatManager(self)
 		self.combat.issue_basic_load(self._all_units())
+		self.morale = MoraleManager(self)
 		self.diplomacy = DiplomacyManager(self).load()
 		self.nation_ais = create_nation_ais(self)
 
@@ -215,6 +217,7 @@ class Simulation(threading.Thread):
 			self.game_map.run_daily_province_simulation(self.equipment_types)
 			self.politics.daily_tick()
 			with self._state_lock:
+				self.morale.daily_tick()
 				self.diplomacy.daily_tick()
 
 		self._process_mobilization()
