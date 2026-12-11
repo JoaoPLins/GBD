@@ -311,6 +311,9 @@ class People:
         # influence points come from their faction's size and the president's opinion of them.
         self.action_points = 0.0
         self.influence_points = 0.0
+        self.leads_faction = False
+        self.lobbying_leader = False
+        self.ongoing = []           # [{"action": "approach", "target": id}] repeated until done
 
         self.calculate_skills()
     

@@ -4,6 +4,7 @@ import contextlib
 import pytest
 import io
 
+from politics import LOBBY_LEADER_AP_PER_DAY, LOBBY_LEADER_OPINION
 from test_simulation_logistics import sim  # noqa: F401  (pytest fixture)
 
 
@@ -182,26 +183,34 @@ def test_points_refill_daily(sim):
     player.action_points = 9.9
     quiet(politics.daily_tick)
     assert player.action_points == 10                       # capped
-    # A president who likes you more gives more influence.
+    # A party leader who likes you more gives more influence.
     batlle = sim.people_manager.get_person(politics.nation_politics("URU").head_of_state)
     before = politics.ip_per_day(player)
     politics.add_opinion_modifier(batlle, player.id, "Test", 50)
     assert politics.ip_per_day(player) > before
 
 
-def test_serving_the_party_leader(sim):
+def test_lobbying_the_party_leader(sim):
     politics = sim.politics
-    player = funded(sim)
+    player = sim.people_manager.get_person(1)
     batlle = sim.people_manager.get_person(politics.party(1).leader_id)
-    saravia = sim.people_manager.get_person(politics.party(2).leader_id)
-    assert not politics.action_available("serve", player, saravia)[0]
+    assert politics.set_lobbying_leader(player, True)
     before = politics.opinion(batlle, player)
-    for _ in range(5):
-        result = quiet(politics.do_action, "serve", player, batlle, roll=1)
-        assert result.success
-        sim.tick_count += 24 * 7
-    assert politics.opinion(batlle, player) == before + 10 * 3        # stacks to 3 favours
-    assert player.action_points == 100 - 2 * 5
+    player.action_points, player.influence_points = 5.0, 0.0
+    expected_ip = politics.ip_per_day(player) + politics.lobby_leader_ip(player)
+    quiet(politics.daily_tick)
+    gain = politics.ap_per_day(player) - LOBBY_LEADER_AP_PER_DAY
+    assert player.action_points == pytest.approx(5.0 + gain)
+    assert player.influence_points == pytest.approx(expected_ip)
+    assert politics.opinion(batlle, player) == before + LOBBY_LEADER_OPINION
+    quiet(politics.daily_tick)                                          # doesn't stack
+    assert politics.opinion(batlle, player) == before + LOBBY_LEADER_OPINION
+    # Out of points: the work waits, no influence from it.
+    player.action_points, player.influence_points = -2.0, 0.0
+    quiet(politics.daily_tick)
+    assert player.influence_points == pytest.approx(politics.ip_per_day(player))
+    politics.set_lobbying_leader(player, False)
+    assert not player.lobbying_leader
 
 
 def test_oversized_faction_is_resented(sim):
@@ -226,7 +235,7 @@ def test_lobbying_moves_the_balance(sim):
     uru = politics.nation_politics("URU")
     uru.balance = 0.0
     player.influence_points = 10
-    assert not quiet(politics.lobby, player).success
+    assert not quiet(politics.campaign, player).success
     player.influence_points = 60
-    assert quiet(politics.lobby, player).success
+    assert quiet(politics.campaign, player).success
     assert uru.balance == -4.0 and player.influence_points == 10       # Colorados are the left end

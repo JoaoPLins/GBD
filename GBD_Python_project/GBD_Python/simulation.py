@@ -10,6 +10,7 @@ from ai import create_nation_ais
 from equipment import load_equipment
 from nations import Nation
 from politics import PoliticsManager, War
+from events import EventManager
 from units import UnitGroup, create_unit
 
 # Appointing or relieving a commander is something your character does: it costs action points.
@@ -78,6 +79,7 @@ class Simulation(threading.Thread):
 		self.politics = PoliticsManager(self).load()
 		self.politics.load_province_support(self.game_map)
 		self.politics.setup_people(self.people_manager, self.game_map)
+		self.events = EventManager(self)
 		self.set_player_job()
 		self.starter_jobs()
 		self.starting_oob()
@@ -140,6 +142,7 @@ class Simulation(threading.Thread):
 				if self.current_day > 30:
 					self.people_manager.update_month()
 					self.politics.monthly_tick()
+					self.events.monthly_tick()
 					self.current_day = 1
 					self.current_month += 1
 					if self.current_month > 12:
@@ -238,6 +241,7 @@ class Simulation(threading.Thread):
 		person.party_loyalty = int(spec.get("party_loyalty", 80))
 		person.action_points = float(spec.get("action_points", 3))
 		person.influence_points = float(spec.get("influence_points", 25))
+		person.leads_faction = bool(spec.get("leads_faction", False))
 		skills = spec.get("skills") or {}
 		for key, attr in (("army", "skill_army"), ("politics", "skill_politics"),
 						  ("admin", "skill_admin"), ("engineer", "skill_engineer")):
@@ -969,6 +973,7 @@ class Simulation(threading.Thread):
 				current.give_job(0)
 				if by is not None:
 					self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+					self.politics.dismissal_backlash(current, by)
 			unit.set_unit_leader(person.id)
 			person.Unit = unit.id
 			person.give_job(1)
@@ -994,6 +999,7 @@ class Simulation(threading.Thread):
 			unit.set_unit_leader(0)
 			if by is not None:
 				self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+				self.politics.dismissal_backlash(current, by)
 		return True, f"{current.name} {current.familyName} is relieved of command."
 
 	# --- Wars ---------------------------------------------------------------

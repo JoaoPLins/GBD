@@ -66,25 +66,42 @@ CHARACTER_ACTIONS = {
                 "text": "Ask them to join your party. Depends on their opinion of you, party loyalty and personality."},
     "recruit": {"label": "Invite to faction", "cooldown": 60, "ap": 1, "ip": 10,
                 "text": "Ask a member of your party to join your faction."},
-    "serve": {"label": "Serve the leader", "cooldown": 7, "ap": 2, "ip": 0,
-              "text": "Run errands, speeches and favours for your party's leader. They think better of you."},
 }
-SERVICE_OPINION = 10          # per favour, for 12 months
-SERVICE_STACK = 3             # favours that count at once
+
+# Lobbying the party leader is an ongoing activity: while it's on, it costs action points
+# every day and brings in influence every day, and the leader thinks better of you.
+LOBBY_LEADER_AP_PER_DAY = 0.8
+LOBBY_LEADER_IP_BASE = 1.0
+LOBBY_LEADER_IP_PER_POLITICS = 1 / 40   # politics 40 -> +1 a day on top of the base
+LOBBY_LEADER_OPINION = 15
+
+# Other characters act too. Each month an adult politician, agitator or notable acts with this
+# chance (faction leaders with FACTION_LEADER_ACT_CHANCE). They never touch the army.
+NPC_ACTOR_TYPES = (3, 4, 5)
+NPC_ACT_CHANCE = 0.12
+FACTION_LEADER_ACT_CHANCE = 0.6
+NPC_SAMPLE = 8                # candidates an actor weighs before picking a target
+NPC_MIN_CHANCE = 25           # they don't bother with long shots
+
+# Dismissing (relieving) a commander of another faction: that faction resents you, tension rises.
+DISMISSAL_OPINION = -10
+DISMISSAL_TENSION = 2
 
 # Action points: refill daily with political skill, up to a cap.
 AP_BASE_PER_DAY = 0.5
 AP_PER_POLITICS = 1 / 50      # politics 50 -> +1 a day
 AP_MAX = 10
-# Influence points a day: your faction's share of the nation's influence (0-1) x IP_SCALE,
-# times the head of government's regard for you: (their opinion of you + 100) / 100, so 0x to 2x.
-IP_SCALE = 10
+# Influence points a day = the political skill of your faction's members / IP_POLITICS_DIVISOR
+#   + your faction's share of the nation's influence (0-1) x IP_SIZE_SCALE x your party leader's
+#     regard for you: (their opinion of you + 100) / 100, so 0x to 2x.
+IP_POLITICS_DIVISOR = 4000
+IP_SIZE_SCALE = 6
 # A faction holding more than this share of the nation's influence is resented by the others:
 # -1 opinion per point of share above it, from members of every other faction.
 FACTION_DOMINANCE = 0.35
-# Lobbying: spend influence to move the balance of power toward your party.
-LOBBY_COST = 50
-LOBBY_SHIFT = 4
+# Campaigning: spend influence to move the balance of power toward your party.
+CAMPAIGN_COST = 50
+CAMPAIGN_SHIFT = 4
 # Below this much knowledge, a person's loyalties are hidden (faction mates and public figures are known).
 KNOWN_INFO = 25
 
@@ -383,6 +400,12 @@ class PoliticsManager:
             person.party = random.choices(politics.parties, weights=weights)[0]
             person.faction = self.pick_faction(person)
 
+        # The player may lead their faction (player_characters.json "leads_faction").
+        player = people_manager.get_person(1)
+        if player is not None and getattr(player, "leads_faction", False):
+            faction = self.factions.get(player.faction)
+            if faction is not None:
+                faction.leader_id = player.id
         # Factions without a named leader follow their most influential member.
         for faction in self.factions.values():
             if faction.leader_id:
@@ -583,6 +606,7 @@ class PoliticsManager:
 
             if politics.civil_war is None:
                 self._check_revolt(tag, politics)
+            self.npc_actions(tag, people)
         self._decay_opinion_modifiers(people)
 
     def _check_revolt(self, tag, politics):
@@ -632,40 +656,185 @@ class PoliticsManager:
     def ap_per_day(person):
         return AP_BASE_PER_DAY + person.skill_politics * AP_PER_POLITICS
 
+    def faction_politics_points(self, faction_id):
+        """Summed political skill of a faction's adult members."""
+        return sum(p.skill_politics for p in self._people()
+                   if p.faction == faction_id and p.age >= ADULT_AGE)
+
+    def ip_breakdown(self, person):
+        """(from members' political skill, from faction size x party leader's regard, regard opinion)."""
+        if not person.faction or self.nations.get(person.nation) is None:
+            return 0.0, 0.0, 0
+        skill_part = self.faction_politics_points(person.faction) / IP_POLITICS_DIVISOR
+        party = self.parties.get(person.party)
+        leader = self._person(party.leader_id) if party is not None else None
+        regard_opinion = 0
+        if leader is not None and leader.id != person.id:
+            regard_opinion = self.opinion(leader, person)
+        regard = max(0.0, min(2.0, (regard_opinion + 100) / 100))
+        size_part = self.faction_share(person.faction) * IP_SIZE_SCALE * regard
+        return skill_part, size_part, regard_opinion
+
     def ip_per_day(self, person):
-        """Influence a day: faction share x IP_SCALE x the head of government's regard for you."""
-        politics = self.nations.get(person.nation)
-        if politics is None or not person.faction:
-            return 0.0
-        head = self._person(politics.head_of_state)
-        regard = 1.0
-        if head is not None and head.id != person.id:
-            regard = max(0.0, min(2.0, (self.opinion(head, person) + 100) / 100))
-        return self.faction_share(person.faction) * IP_SCALE * regard
+        """Influence a day: members' political skill + faction size x the party leader's regard for you."""
+        skill_part, size_part, _ = self.ip_breakdown(person)
+        return skill_part + size_part
+
+    # --- Lobbying the party leader (ongoing) ----------------------------------------
+
+    def lobby_leader_ip(self, person):
+        return LOBBY_LEADER_IP_BASE + person.skill_politics * LOBBY_LEADER_IP_PER_POLITICS
+
+    def party_leader_of(self, person):
+        party = self.parties.get(person.party)
+        leader = self._person(party.leader_id) if party is not None else None
+        return leader if leader is not None and leader.id != person.id and leader.alive else None
+
+    def set_lobbying_leader(self, person, on):
+        person.lobbying_leader = bool(on) and self.party_leader_of(person) is not None
+        return person.lobbying_leader
+
+    def _lobby_leader_day(self, person):
+        """One day of lobbying the party leader: pay action points, earn influence, keep their favour."""
+        leader = self.party_leader_of(person)
+        if leader is None:
+            person.lobbying_leader = False
+            return
+        if person.action_points < LOBBY_LEADER_AP_PER_DAY:
+            return                                   # no points today: the work waits
+        person.action_points -= LOBBY_LEADER_AP_PER_DAY
+        person.influence_points += self.lobby_leader_ip(person)
+        mods = leader.opinion_modifiers.setdefault(person.id, [])
+        for mod in mods:
+            if mod[0] == "Lobbies on my behalf":
+                mod[2] = 2                           # fades a month or two after you stop
+                return
+        mods.append(["Lobbies on my behalf", LOBBY_LEADER_OPINION, 2])
 
     def daily_tick(self):
-        """The player's points refill."""
+        """The player's points refill, ongoing activities run."""
         sim = self.simulation
         player = sim.people_manager.get_person(1) if sim is not None else None
         if player is None or not player.alive:
             return
         player.action_points = min(AP_MAX, player.action_points + self.ap_per_day(player))
         player.influence_points += self.ip_per_day(player)
+        if getattr(player, "lobbying_leader", False):
+            self._lobby_leader_day(player)
+        self._run_ongoing(player)
 
-    def lobby(self, person):
-        """Spend LOBBY_COST influence to push the balance of power LOBBY_SHIFT toward your party."""
+    def campaign(self, person):
+        """Spend CAMPAIGN_COST influence to push the balance of power CAMPAIGN_SHIFT toward your party."""
         politics = self.nations.get(person.nation)
         if politics is None or politics.side_of(person.party) == 0:
-            return ActionResult(False, "You have no party to lobby for.")
+            return ActionResult(False, "You have no party to campaign for.")
         if politics.civil_war is not None:
-            return ActionResult(False, "Nobody lobbies in a civil war.")
-        if person.influence_points < LOBBY_COST:
-            return ActionResult(False, f"Lobbying needs {LOBBY_COST} influence.")
-        person.influence_points -= LOBBY_COST
-        politics.balance = max(-100.0, min(100.0, politics.balance + LOBBY_SHIFT * politics.side_of(person.party)))
-        message = f"You lobby for the {self.party_name(person.party)}."
+            return ActionResult(False, "Nobody campaigns in a civil war.")
+        if person.influence_points < CAMPAIGN_COST:
+            return ActionResult(False, f"Campaigning needs {CAMPAIGN_COST} influence.")
+        person.influence_points -= CAMPAIGN_COST
+        politics.balance = max(-100.0, min(100.0, politics.balance + CAMPAIGN_SHIFT * politics.side_of(person.party)))
+        message = f"You campaign for the {self.party_name(person.party)}."
         self.add_log(person.nation, message)
         return ActionResult(True, message)
+
+    # --- Ongoing ("keep at it") actions ----------------------------------------------
+
+    def is_ongoing(self, person, action, target_id):
+        return any(o["action"] == action and o["target"] == target_id for o in getattr(person, "ongoing", []))
+
+    def set_ongoing(self, person, action, target_id, on):
+        """Keep trying an action on someone until it works (or stops making sense)."""
+        person.ongoing = [o for o in getattr(person, "ongoing", [])
+                          if not (o["action"] == action and o["target"] == target_id)]
+        if on and action in CHARACTER_ACTIONS:
+            person.ongoing.append({"action": action, "target": target_id})
+
+    def _ongoing_done(self, action, actor, target, result):
+        if action == "talk":
+            return self.knows(actor, target) and target.playerInfo >= 60
+        return result.success
+
+    def _run_ongoing(self, person):
+        for entry in list(getattr(person, "ongoing", [])):
+            action, target = entry["action"], self._person(entry["target"])
+            if target is None or not target.alive:
+                person.ongoing.remove(entry)
+                continue
+            ok, why = self.action_available(action, person, target)
+            if not ok:
+                waiting = self.action_cooldown(action, target) > 0 or "point" in why or "influence" in why
+                if not waiting:                       # no longer possible: drop it
+                    person.ongoing.remove(entry)
+                    self.add_log(person.nation, f"You stop trying to {CHARACTER_ACTIONS[action]['label'].lower()} "
+                                                f"{target.name} {target.familyName}: {why}")
+                continue
+            result = self.do_action(action, person, target)
+            if self._ongoing_done(action, person, target, result) and entry in person.ongoing:
+                person.ongoing.remove(entry)
+
+    # --- Other characters' politics --------------------------------------------------
+
+    def npc_actions(self, tag, people=None):
+        """A month of politicking by the nation's characters (not the player)."""
+        politics = self.nations.get(tag)
+        if politics is None:
+            return []
+        people = [p for p in (people if people is not None else self._people())
+                  if p.nation == tag and p.Personality != 0 and p.age >= ADULT_AGE and p.party in politics.parties]
+        if not people:
+            return []
+        leaders = {f.leader_id for f in self.factions.values()}
+        done = []
+        for actor in people:
+            is_leader = actor.id in leaders
+            if not is_leader and actor.type not in NPC_ACTOR_TYPES:
+                continue
+            if random.random() >= (FACTION_LEADER_ACT_CHANCE if is_leader else NPC_ACT_CHANCE):
+                continue
+            choice = self._npc_choose(actor, people, is_leader, politics)
+            if choice is None:
+                continue
+            action, target = choice
+            done.append((action, actor, target, self._npc_act(action, actor, target)))
+        if done:
+            self._factions_changed()
+        return done
+
+    def _npc_choose(self, actor, people, is_leader, politics):
+        """(action, target) an actor goes for this month, or None."""
+        sample = random.sample(people, min(NPC_SAMPLE, len(people)))
+        if is_leader:
+            options = [p for p in sample if p.party == actor.party and p.faction != actor.faction
+                       and not self.leaders_of(p)]
+            action = "recruit"
+        elif actor.type == 4 or actor.Personality in (1, 4):
+            options = [p for p in sample if p.party != actor.party and not self.leaders_of(p)]
+            action = "convert"
+            if politics.civil_war is not None:
+                return None                  # in a civil war people pick sides, not parties
+        else:
+            leader = self.party_leader_of(actor)
+            faction = self.factions.get(actor.faction)
+            faction_leader = self._person(faction.leader_id) if faction is not None else None
+            options = [p for p in (leader, faction_leader) if p is not None and p.id != actor.id and p.Personality != 0]
+            action = "approach"
+        if not options:
+            return None
+        best = max(options, key=lambda p: self.action_chance(action, actor, p))
+        if action != "approach" and self.action_chance(action, actor, best) < NPC_MIN_CHANCE:
+            return None
+        return action, best
+
+    def _npc_act(self, action, actor, target):
+        """Characters use the same chances and effects as the player, without points or cooldowns."""
+        success = random.randint(1, 100) <= self.action_chance(action, actor, target)
+        name = f"{target.name} {target.familyName}"
+        result = getattr(self, f"_action_{action}")(actor, target, success, name)
+        notable = target.influence >= 60 or actor.influence >= 80
+        if success and action in ("convert", "recruit") and notable:
+            self.add_log(target.nation, f"{actor.name} {actor.familyName}: {result.message}")
+        return result
 
     # --- Character actions (the People window) --------------------------------
 
@@ -721,10 +890,6 @@ class PoliticsManager:
                 return False, "Already in your faction."
             if self.leaders_of(target):
                 return False, "They lead their own faction."
-        if action == "serve":
-            party = self.parties.get(actor.party)
-            if party is None or party.leader_id != target.id:
-                return False, "Only for your party's leader."
         wait = self.action_cooldown(action, target)
         if wait:
             return False, f"Tried recently: {wait} more days."
@@ -739,8 +904,6 @@ class PoliticsManager:
         """Percent chance the action works (talk always does)."""
         if action == "talk":
             return 100
-        if action == "serve":
-            return int(max(50, min(95, 80 + self.opinion(target, actor) / 5)))
         opinion = self.opinion(target, actor)
         receptive = PERSONALITY_RECEPTIVENESS.get(target.Personality, 0)
         charm = actor.skill_politics / 4
@@ -780,18 +943,21 @@ class PoliticsManager:
         return result
 
     def _action_talk(self, actor, target, success, name):
-        target.playerInfo = min(100, target.playerInfo + random.randint(20, 35))
+        if actor.Personality == 0:
+            target.playerInfo = min(100, target.playerInfo + random.randint(20, 35))
         if self.opinion(target, actor) >= 0:
             self.add_opinion_modifier(target, actor.id, "Good conversation", 5, months=6)
         return ActionResult(True, f"You talk with {name}. {self.read_person(target)}")
 
     def _action_approach(self, actor, target, success, name):
-        target.playerInfo = min(100, target.playerInfo + 10)
+        if actor.Personality == 0:
+            target.playerInfo = min(100, target.playerInfo + 10)
+        you = "you" if actor.Personality == 0 else f"{actor.name} {actor.familyName}"
         if success:
             self.add_opinion_modifier(target, actor.id, "Befriended", 20, months=24)
-            return ActionResult(True, f"{name} warms to you.")
+            return ActionResult(True, f"{name} warms to {you}.")
         self.add_opinion_modifier(target, actor.id, "Rebuffed advances", -5, months=6)
-        return ActionResult(False, f"{name} keeps you at a distance.")
+        return ActionResult(False, f"{name} keeps {you} at a distance.")
 
     def _action_convert(self, actor, target, success, name):
         if not success:
@@ -817,16 +983,20 @@ class PoliticsManager:
         self.add_opinion_modifier(target, actor.id, "Brought into the faction", 10, months=24)
         return ActionResult(True, f"{name} joins the {self.faction_name(actor.faction)}.")
 
-    def _action_serve(self, actor, target, success, name):
-        if not success:
-            return ActionResult(False, f"{name} hardly noticed your efforts.")
-        favours = [m for m in target.opinion_modifiers.get(actor.id, []) if m[0] == "Loyal service"]
-        if len(favours) >= SERVICE_STACK:
-            oldest = min(favours, key=lambda m: m[2])
-            oldest[2] = 12                       # refresh instead of stacking further
-        else:
-            self.add_opinion_modifier(target, actor.id, "Loyal service", SERVICE_OPINION, months=12)
-        return ActionResult(True, f"{name} appreciates your service.")
+    def dismissal_backlash(self, dismissed, by):
+        """by relieved dismissed of a command. If they're of another faction, that faction resents it
+        and tension rises."""
+        if by is None or not dismissed.faction or dismissed.faction == by.faction:
+            return False
+        for person in self._people():
+            if person.faction == dismissed.faction and person.id != by.id:
+                self.add_opinion_modifier(person, by.id, "Dismissed one of ours", DISMISSAL_OPINION, months=12)
+        politics = self.nations.get(dismissed.nation)
+        if politics is not None:
+            politics.tension = min(100.0, politics.tension + DISMISSAL_TENSION)
+        self.add_log(dismissed.nation, f"The {self.faction_name(dismissed.faction)} resent the dismissal of "
+                                       f"{dismissed.name} {dismissed.familyName}.")
+        return True
 
     def read_person(self, person):
         """What a conversation reveals about where someone stands."""

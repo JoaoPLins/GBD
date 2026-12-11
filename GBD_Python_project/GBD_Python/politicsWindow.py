@@ -6,7 +6,7 @@ import pygame
 
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
-from politics import LOBBY_COST, LOBBY_SHIFT, PERSONALITY_NAMES
+from politics import CAMPAIGN_COST, CAMPAIGN_SHIFT, PERSONALITY_NAMES
 
 PERSON_TYPES = {0: "Spy", 1: "Army", 2: "Engineer", 3: "Politician", 4: "Agitator", 5: "Notable"}
 SWITCH_ACCENT = (92, 76, 120)
@@ -62,7 +62,7 @@ class PoliticsWindow(LogisticsWindow):
     def lobby(self):
         sim = self.game.simulation
         with sim.state_lock:
-            self.politics().lobby(sim.people_manager.get_person(1))
+            self.politics().campaign(sim.people_manager.get_person(1))
 
     # --- Sections -----------------------------------------------------------
 
@@ -161,11 +161,11 @@ class PoliticsWindow(LogisticsWindow):
                              accent=SWITCH_ACCENT, enabled=politics.civil_war is None)
                 x += width + 6
             y += line_h + 4
-            label = f"Lobby ({LOBBY_COST} influence)"
+            label = f"Campaign ({CAMPAIGN_COST} influence)"
             button = pygame.Rect(area.left + 120, y - 2, font.size(label)[0] + 20, line_h)
             self._button(button, label, self.lobby, accent=SWITCH_ACCENT,
-                         enabled=politics.civil_war is None and player.influence_points >= LOBBY_COST)
-            self._text(f"Have {int(player.influence_points)}; +{LOBBY_SHIFT} for your party",
+                         enabled=politics.civil_war is None and player.influence_points >= CAMPAIGN_COST)
+            self._text(f"Have {int(player.influence_points)}; +{CAMPAIGN_SHIFT} for your party",
                        (button.right + 8, y), theme.PANEL_TEXT_DIM, width=area.right - button.right - 8)
 
     def _draw_parties(self, area, manager, politics):

@@ -356,6 +356,8 @@ class Game:
                 if self.graphics.unit_creation_window.open:
                     continue
                 if event.y != 0:
+                    if self.graphics.event_window.handle_wheel(*pygame.mouse.get_pos(), event.y):
+                        continue
                     if self.graphics.logistics_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     if self.graphics.industry_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
@@ -368,6 +370,10 @@ class Game:
                         continue
                     self.graphics.scroll_people_overlay(event.y * -3)
             elif event.type == pygame.MOUSEBUTTONDOWN:
+                if event.button == 1 and self.graphics.event_window.handle_click(*event.pos):
+                    continue
+                if self.graphics.event_window.active:
+                    continue
                 creation_window = self.graphics.unit_creation_window
                 if creation_window.open:
                     if event.button == 1:
@@ -566,6 +572,9 @@ class Game:
                             self.graphics._unit_status_dropdown_open = False
                             self.graphics.end_unit_target_size_input()
             elif event.type == pygame.MOUSEBUTTONUP:
+                if self.graphics.event_window.active:
+                    self._drag_select_active = False
+                    continue
                 if self.graphics.unit_creation_window.open:
                     self._drag_select_active = False
                     continue
@@ -676,6 +685,8 @@ class Game:
                         print("Select a unit first with left click.")
                     
             elif event.type == pygame.KEYDOWN:
+                if self.graphics.event_window.active:
+                    continue                     # an event waits for its answer
                 if self.graphics.unit_creation_window.handle_key(event):
                     continue
                 selected_unit = self.graphics.get_unit_by_id(self.unit_selected) if self.unit_selected else None

@@ -11,14 +11,15 @@ import pygame
 
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
-from politics import AP_MAX, CHARACTER_ACTIONS, FACTION_DOMINANCE, PERSONALITY_NAMES
+from politics import (AP_MAX, CHARACTER_ACTIONS, FACTION_DOMINANCE, LOBBY_LEADER_AP_PER_DAY,
+                      PERSONALITY_NAMES)
 
 PERSON_TYPES = {0: "Spy", 1: "Army", 2: "Engineer", 3: "Politician", 4: "Agitator", 5: "Notable"}
 FILTER_ACCENT = (70, 84, 104)
 FILTER_ON = (126, 104, 52)
 ACTION_ACCENT = (74, 98, 70)
 SELECTED_ROW = (126, 104, 52)
-ACTION_ORDER = ("talk", "approach", "convert", "recruit", "serve")
+ACTION_ORDER = ("talk", "approach", "convert", "recruit")
 PIE_GAP = 2          # px of panel showing between slices
 
 
@@ -79,13 +80,20 @@ class PeopleWindow(LogisticsWindow):
         with sim.state_lock:
             self.last_result = self.politics().do_action(action, self.player(), target)
 
-    def serve_leader(self) -> None:
-        politics = self.politics()
+    def toggle_keep_at_it(self, action, target) -> None:
+        """Repeat an action on someone each time it's possible, until it works or you stop it."""
+        politics, player = self.politics(), self.player()
+        with self.game.simulation.state_lock:
+            politics.set_ongoing(player, action, target.id, not politics.is_ongoing(player, action, target.id))
+
+    def stop_ongoing(self, action, target_id) -> None:
+        with self.game.simulation.state_lock:
+            self.politics().set_ongoing(self.player(), action, target_id, False)
+
+    def toggle_lobby_leader(self) -> None:
         player = self.player()
-        party = politics.party(player.party)
-        leader = self.people_manager().get_person(party.leader_id) if party is not None else None
-        if leader is not None:
-            self.do_action("serve", leader)
+        with self.game.simulation.state_lock:
+            self.politics().set_lobbying_leader(player, not player.lobbying_leader)
 
     def listed_people(self):
         manager = self.people_manager()
@@ -262,6 +270,14 @@ class PeopleWindow(LogisticsWindow):
             button = pygame.Rect(area.left, y, 150, button_h - 4)
             self._button(button, spec["label"], lambda a=action: self.do_action(a, person),
                          accent=ACTION_ACCENT, enabled=available)
+            # Keep at it: repeat when off cooldown and you have the points, until it works.
+            keeping = politics.is_ongoing(player, action, person.id)
+            waiting = politics.action_cooldown(action, person) > 0 or "point" in why or "influence" in why
+            keep = pygame.Rect(button.right + 6, y, 92, button_h - 4)
+            self._button(keep, "Stop trying" if keeping else "Keep at it",
+                         lambda a=action: self.toggle_keep_at_it(a, person),
+                         accent=FILTER_ON if keeping else FILTER_ACCENT, enabled=keeping or available or waiting)
+            button = keep
             if available:
                 cost = f"{spec['ap']} AP" + (f", {spec['ip']} IP" if spec["ip"] else "")
                 detail = f"{cost}.  {spec['text']}" if action == "talk" else f"{chance}%, {cost}.  {spec['text']}"
@@ -345,24 +361,46 @@ class PeopleWindow(LogisticsWindow):
         # Points and where they come from.
         nation_politics = politics.nation_politics(player.nation)
         head = pm.get_person(nation_politics.head_of_state) if nation_politics is not None else None
-        regard = politics.opinion(head, player) if head is not None and head.id != player.id else 0
+        skill_ip, size_ip, regard = politics.ip_breakdown(player)
         self._text(f"Action points  {int(player.action_points)} / {AP_MAX}   (+{politics.ap_per_day(player):.1f} a day "
                    f"from your politics skill {player.skill_politics})", (area.left, y), theme.PANEL_TEXT, width=area.width)
         y += line_h
-        self._text(f"Influence  {int(player.influence_points)}   (+{politics.ip_per_day(player):.1f} a day: "
-                   f"faction strength x the President's opinion of you, {regard:+d})",
+        self._text(f"Influence  {int(player.influence_points)}   (+{skill_ip + size_ip:.1f} a day)",
                    (area.left, y), theme.PANEL_TEXT, width=area.width)
+        y += line_h
+        self._text(f"    {skill_ip:.1f} from members' politics,  {size_ip:.1f} from strength x party leader's "
+                   f"opinion ({regard:+d})",
+                   (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
         y += line_h + 4
-        leader_of_party = pm.get_person(party.leader_id) if party is not None else None
-        available, why = politics.action_available("serve", player, leader_of_party) if leader_of_party else (False, "")
-        spec = CHARACTER_ACTIONS["serve"]
+        leader_of_party = politics.party_leader_of(player)
+        lobbying = bool(player.lobbying_leader)
         button = pygame.Rect(area.left, y, 190, line_h + 2)
-        self._button(button, "Serve the party leader", self.serve_leader, accent=ACTION_ACCENT, enabled=available)
-        detail = (f"{spec['ap']} AP. {self._name(leader_of_party)} thinks better of you (+10, up to 3 favours)."
-                  if available else why)
-        self._text(detail, (button.right + 10, y + 2), theme.PANEL_TEXT if available else theme.PANEL_TEXT_DIM,
-                   width=area.right - button.right - 10)
+        self._button(button, "Stop lobbying" if lobbying else "Lobby the party leader", self.toggle_lobby_leader,
+                     accent=FILTER_ON if lobbying else ACTION_ACCENT, enabled=leader_of_party is not None)
+        if leader_of_party is None:
+            detail, color = "Your party has no leader to lobby.", theme.PANEL_TEXT_DIM
+        else:
+            gain = politics.lobby_leader_ip(player)
+            stalled = lobbying and player.action_points < LOBBY_LEADER_AP_PER_DAY
+            detail = (f"-{LOBBY_LEADER_AP_PER_DAY:g} AP, +{gain:.1f} IP a day; "
+                      f"{leader_of_party.familyName.split()[0]} likes you more."
+                      + ("  Waiting for action points." if stalled else ""))
+            color = WARN if stalled else theme.PANEL_TEXT
+        self._text(detail, (button.right + 10, y + 2), color, width=area.right - button.right - 10)
         y += line_h + 8
+        # Actions you keep trying.
+        for entry in list(player.ongoing):
+            target = pm.get_person(entry["target"])
+            stop = pygame.Rect(area.left, y, 60, line_h)
+            self._button(stop, "Stop", lambda e=entry: self.stop_ongoing(e["action"], e["target"]),
+                         accent=CANCEL_ACCENT)
+            wait = politics.action_cooldown(entry["action"], target) if target is not None else 0
+            note = f"next try in {wait} days" if wait > 0 else "trying when you have the points"
+            self._text(f"Keep trying: {CHARACTER_ACTIONS[entry['action']]['label']} {self._name(target)}  ({note})",
+                       (stop.right + 10, y + 1), theme.PANEL_TEXT, width=area.right - stop.right - 10)
+            y += line_h + 2
+        if player.ongoing:
+            y += 4
         if self.last_result is not None:
             self._text(self.last_result.message, (area.left, y), GOOD if self.last_result.success else WARN,
                        width=area.width)

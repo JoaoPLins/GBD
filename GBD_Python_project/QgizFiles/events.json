@@ -1,0 +1,76 @@
+{
+  "_comment": "Placeholder events. Each month every event whose conditions hold fires with its chance. Conditions: nation, min_tension, max_tension, min_balance, max_balance (-100 Colorados .. +100 Blancos), civil_war (true/false), player_party. Effects: tension, balance (signed), toward_player_party (moves the balance toward the player's party), ip, ap (player), faction_opinion {faction ('player' or an id), value, months, reason} (that faction's members toward the player), leader_opinion {value, months, reason} (the player's party leader toward the player), log. The first option is what the AI picks.",
+  "events": [
+    {
+      "id": "gaucho_unrest", "nation": "URU", "chance": 0.10, "cooldown_months": 6,
+      "title": "Unrest in the Campaña",
+      "text": "Gauchos in the northern departments refuse the new cattle tax. Blanco caudillos are said to be riding between the estancias.",
+      "conditions": {"civil_war": false, "min_tension": 30},
+      "options": [
+        {"label": "Send a patrol to show the flag", "effects": {"tension": 3, "ap": -1, "leader_opinion": {"value": 5, "months": 6, "reason": "Kept order in the north"}}},
+        {"label": "Let the jefes políticos handle it", "effects": {"tension": 1}},
+        {"label": "Ask for the tax to be eased", "effects": {"tension": -3, "ip": -15, "leader_opinion": {"value": -5, "months": 6, "reason": "Soft on the gauchos"}}}
+      ]
+    },
+    {
+      "id": "batlle_speech", "nation": "URU", "chance": 0.08, "cooldown_months": 12,
+      "title": "Batlle speaks for a united Republic",
+      "text": "In a speech at the Cabildo the President insists that one government must rule all nineteen departments. The Blanco press calls it a declaration of war.",
+      "conditions": {"civil_war": false},
+      "options": [
+        {"label": "Applaud the President", "effects": {"tension": 4, "balance": -2, "leader_opinion": {"value": 10, "months": 12, "reason": "Stood by my speech"}}},
+        {"label": "Keep the army out of it", "effects": {"tension": 2}}
+      ]
+    },
+    {
+      "id": "arms_smuggling", "nation": "URU", "chance": 0.08, "cooldown_months": 6,
+      "title": "Rifles across the border",
+      "text": "Customs officers at Rivera report crates of Mausers coming over from Rio Grande do Sul, addressed to estancias known to back Saravia.",
+      "conditions": {"min_tension": 45},
+      "options": [
+        {"label": "Seize the crates", "effects": {"tension": 2, "ap": -1, "faction_opinion": {"faction": 4, "value": -10, "months": 12, "reason": "Seized our rifles"}}},
+        {"label": "Report it to Montevideo", "effects": {"ip": 5}},
+        {"label": "Look the other way", "effects": {"tension": 5, "leader_opinion": {"value": -10, "months": 12, "reason": "Let the rifles through"}}}
+      ]
+    },
+    {
+      "id": "newspaper_attack", "nation": "URU", "chance": 0.10, "cooldown_months": 4,
+      "title": "El Día attacks the army",
+      "text": "An editorial accuses the officer corps of living off the budget while the country waits for roads and schools.",
+      "conditions": {},
+      "options": [
+        {"label": "Answer in La Nación", "effects": {"ip": -10, "faction_opinion": {"faction": "player", "value": 5, "months": 6, "reason": "Defended the army"}}},
+        {"label": "Ignore it", "effects": {"faction_opinion": {"faction": "player", "value": -5, "months": 6, "reason": "Let the press insult us"}}}
+      ]
+    },
+    {
+      "id": "pact_talks", "nation": "URU", "chance": 0.06, "cooldown_months": 12,
+      "title": "Talks on the Pact of 1897",
+      "text": "Envoys of both parties meet to renew the division of the departments agreed after the last rising. Each side accuses the other of bad faith.",
+      "conditions": {"civil_war": false, "min_tension": 40},
+      "options": [
+        {"label": "Back a firm line", "effects": {"tension": 5, "toward_player_party": 2}},
+        {"label": "Urge compromise", "effects": {"tension": -6, "leader_opinion": {"value": -5, "months": 6, "reason": "Urged concessions"}}}
+      ]
+    },
+    {
+      "id": "harvest_festival", "nation": "URU", "chance": 0.08, "cooldown_months": 12,
+      "title": "A good year in the countryside",
+      "text": "The wool clip and the wheat harvest are the best in years. In the pueblos people dance in the plazas and talk less about politics.",
+      "conditions": {"civil_war": false},
+      "options": [
+        {"label": "Good news for everyone", "effects": {"tension": -4, "ip": 5}}
+      ]
+    },
+    {
+      "id": "war_volunteers", "nation": "URU", "chance": 0.12, "cooldown_months": 3,
+      "title": "Volunteers at the barracks",
+      "text": "Young men from the barrios crowd the barracks gates asking for rifles. Your officers ask whether to take them.",
+      "conditions": {"civil_war": true},
+      "options": [
+        {"label": "Take them in", "effects": {"ap": -1, "faction_opinion": {"faction": "player", "value": 5, "months": 6, "reason": "Filled our ranks"}}},
+        {"label": "Send them home", "effects": {"ip": 5}}
+      ]
+    }
+  ]
+}

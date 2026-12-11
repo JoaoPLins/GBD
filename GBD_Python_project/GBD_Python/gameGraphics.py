@@ -6,11 +6,13 @@ from shapely.geometry import Polygon as ShapelyPolygon
 from shapely.ops import unary_union
 
 import uiTheme as theme
+from politics import AP_MAX
 from logisticsWindow import LogisticsWindow
 from industryWindow import IndustryWindow
 from politicsWindow import PoliticsWindow
 from peopleWindow import PeopleWindow
 from oobWindow import OOBWindow
+from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
 
 
@@ -73,6 +75,7 @@ class Graphics:
         self.industry_window = IndustryWindow(self)
         self.politics_window = PoliticsWindow(self)
         self.people_window = PeopleWindow(self)
+        self.event_window = EventWindow(self)
         self.oob_window = OOBWindow(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
@@ -1542,6 +1545,30 @@ class Graphics:
         if state_text:
             label = font.render(state_text, True, (226, 96, 72))
             self.screen.blit(label, label.get_rect(midleft=(x, rect.centery)))
+        self._draw_points_hud(rect)
+
+    def _draw_points_hud(self, date_rect) -> None:
+        """The player's action and influence points, just left of the date."""
+        sim = getattr(self.game, "simulation", None)
+        politics = getattr(sim, "politics", None)
+        player = sim.people_manager.get_person(1) if sim is not None else None
+        if politics is None or player is None:
+            return
+        font = self.ui_font
+        ip_day = politics.ip_per_day(player)
+        if getattr(player, "lobbying_leader", False):
+            ip_day += politics.lobby_leader_ip(player)
+        text = (f"AP {player.action_points:.1f}/{AP_MAX}   "
+                f"IP {int(player.influence_points)} (+{ip_day:.1f}/day)")
+        rect = pygame.Rect(0, 0, font.size(text)[0] + 24, date_rect.height)
+        rect.topright = (date_rect.left - 4, 0)
+        cache = self._top_bar_panels
+        if rect.size not in cache:
+            cache[rect.size] = theme.make_steel_panel(rect.size)
+        self.screen.blit(cache[rect.size], rect)
+        label = font.render(text, True, theme.PANEL_TEXT)
+        self.screen.blit(label, label.get_rect(midleft=(rect.left + 12, rect.centery)))
+        self.points_hud_rect = rect
 
     def _draw_ui_overlay(self) -> None:
         """Draw top UI bar and simulation time text above map layers."""
@@ -2161,6 +2188,7 @@ class Graphics:
         # Draw UI on top of all world elements
         self._draw_ui_overlay()
         self.unit_creation_window.draw()
+        self.event_window.draw()
 
         if getattr(self.game, "_drag_select_active", False):
             start = getattr(self.game, "_drag_select_start", None)
