@@ -677,3 +677,77 @@ def test_units_fighting_at_home_shoot_better_and_hold_their_nerve(sim, monkeypat
     sim.combat._resolve_hour(battle, close=True)
     fire = {e[3].split(":")[0]: e[3] for e in battle.log if e[2] == "Fire" and "DD" in e[3]}
     assert "home ground" in fire[a.name] and "home ground" not in fire[b.name]
+
+
+# --- Wiped out ------------------------------------------------------------------------------------
+
+def test_a_unit_with_no_soldiers_left_is_struck_off_and_its_commander_dies(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    a = raise_unit(sim, "URU", here, soldiers=100)
+    b = raise_unit(sim, "ARG", here)
+    battle = open_battle(sim, a, b)
+    army_people = [p for p in sim.people_manager.people_list[1:]
+                   if p is not None and p.alive and p.type == 1 and p.Personality != 0]
+    leader, officer = army_people[0], army_people[1]
+    a.set_unit_leader(leader.id)
+    leader.Unit = a.id
+    a.officers.append(officer.id)
+    officer.Unit = a.id
+    sim.combat._apply(battle, {a.id: 500.0}, set())
+    assert sim._find_unit_by_id(a.id) is None
+    assert not leader.alive
+    assert officer.alive and officer.Unit != a.id
+    assert sim.combat.war_stats[battle.war_id]["destroyed"]["URU"] == 1
+
+
+def test_the_player_survives_the_loss_of_their_unit(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    a = raise_unit(sim, "URU", here, soldiers=100)
+    b = raise_unit(sim, "ARG", here)
+    battle = open_battle(sim, a, b)
+    player = sim.people_manager.get_person(1)
+    a.set_unit_leader(player.id)
+    player.Unit = a.id
+    sim.combat._apply(battle, {a.id: 500.0}, set())
+    assert sim._find_unit_by_id(a.id) is None
+    assert player.alive
+
+
+# --- War statistics ------------------------------------------------------------------------------
+
+def test_war_statistics_add_up(sim):
+    from warWindow import WarWindow
+    at_war(sim)
+    war = sim.wars[-1]
+    here, _ = empty_pair(sim)
+    sim.game_map.get_province_object_by_id(here).controller = "URU"
+    a = raise_unit(sim, "URU", here, soldiers=3000)
+    b = raise_unit(sim, "ARG", here, soldiers=300)
+    a.status = ATTACK
+    for _ in range(120):
+        tick(sim, 1)
+        if here not in sim.combat.battles:
+            break
+    battles = sim.combat.battles_of_war(war.id)
+    assert battles and all(bt.war_id == war.id for bt in battles)
+    window = SimpleNamespace(simulation=lambda: sim)
+    ours = WarWindow.side_stats(window, war, ["URU"], ["ARG"])
+    theirs = WarWindow.side_stats(window, war, ["ARG"], ["URU"])
+    assert ours["killed"] == sum(bt.killed["a" if bt.tags["a"] == "URU" else "b"] for bt in battles) > 0
+    assert theirs["killed"] + theirs["captured"] == sum(
+        bt.side_losses["a" if bt.tags["a"] == "ARG" else "b"] for bt in battles)
+    assert ours["won"] == 1 and theirs["won"] == 0
+    assert ours["soldiers"] >= a.soldiers
+
+
+def test_a_battle_broken_off_has_no_winner(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    a = raise_unit(sim, "URU", here)
+    b = raise_unit(sim, "ARG", here)
+    battle = open_battle(sim, a, b)
+    a.location = -5                           # marched off on its own
+    sim.combat._fight_hour(battle)
+    assert not battle.active and battle.winner is None

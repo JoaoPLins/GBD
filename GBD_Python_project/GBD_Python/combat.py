@@ -33,6 +33,8 @@ mobilizing, fighting or out of supply.
 import random
 from collections import defaultdict
 
+import lifecycle
+
 ATTACK, DEFEND, GUERRILLA, SECURE = 10, 5, 9, 7
 RETREAT = -1              # a decision, not a unit status: the unit leaves the battle
 STANCES = (ATTACK, DEFEND, GUERRILLA, SECURE)
@@ -150,6 +152,11 @@ class Battle:
         self.winner = None
         self.log = []                         # (battle hour, clock hour, phase, text, unit ids), newest last
         self.name = f"Battle of {province_id}"
+        self.war_id = None
+        self.started = ""                     # "day month/year"
+        self.ended = ""
+        self.killed = {"a": 0, "b": 0}        # deaths only (side_losses also counts prisoners)
+        self.forced = {"a": 0, "b": 0}        # units driven off: retreated, broke, withdrew, wiped out, surrendered
 
     def side_of(self, unit_id):
         for key, ids in self.sides.items():
@@ -182,6 +189,9 @@ class CombatManager:
         self.retreating = {}      # unit id -> province it falls back to; can't be caught meanwhile
         self.prisoners = defaultdict(lambda: defaultdict(int))   # captor root tag -> {origin root tag: soldiers}
         self.captured_people = defaultdict(list)                 # captor root tag -> person ids held
+        # Per war (war id): {"killed": {root tag: n}, "captured": {root tag: n}, "destroyed": {root tag: units}}
+        self.war_stats = defaultdict(lambda: {"killed": defaultdict(int), "captured": defaultdict(int),
+                                              "destroyed": defaultdict(int), "surrendered": defaultdict(int)})
         self.damaged = set()      # province ids with buildings to repair
         self._next_id = 1
 
@@ -207,6 +217,26 @@ class CombatManager:
         del self.reports[:-200]
         if public and getattr(sim, "politics", None) is not None:
             sim.politics.add_log(tag, text)
+
+    def _date(self):
+        sim = self.sim
+        return f"{sim.current_day} {sim.current_month}/{sim.current_year}"
+
+    def _war_for(self, tag_a, tag_b):
+        """Id of the active war that sets these two nations against each other."""
+        a, b = self._root(tag_a), self._root(tag_b)
+        for war in getattr(self.sim, "wars", []):
+            if not war.active:
+                continue
+            sides = war.sides_of(a)
+            if sides is not None and b in sides[1]:
+                return war.id
+        return None
+
+    def battles_of_war(self, war_id):
+        """Finished and ongoing battles of a war, oldest first."""
+        return [b for b in self.finished if b.war_id == war_id] + \
+               [b for b in self.battles.values() if b.war_id == war_id]
 
     def _note(self, battle, phase, text, *units):
         battle.note(self.sim.current_hour, phase, text, *(getattr(u, "id", u) for u in units))
@@ -324,6 +354,8 @@ class CombatManager:
         if battle is None:
             battle = Battle(self._next_id, province_id, self._root(defender.nation), self._root(newcomer.nation))
             battle.name = f"Battle of {self._province_name(province_id)}"
+            battle.war_id = self._war_for(battle.tags["a"], battle.tags["b"])
+            battle.started = self._date()
             self._next_id += 1
             self.battles[province_id] = battle
             for tag in battle.tags.values():
@@ -924,6 +956,7 @@ class CombatManager:
         if side is not None:
             battle.sides[side].remove(unit.id)
             battle.side_losses[side] += men
+            battle.forced[side] += 1
         battle.approaching.discard(unit.id)
         battle.cornered.discard(unit.id)
         battle.losses[unit.id] += men
@@ -931,6 +964,8 @@ class CombatManager:
         self.war_losses[origin] += men
         if captor is not None:
             self.prisoners[captor][origin] += men
+        self.war_stats[battle.war_id]["captured"][origin] += men
+        self.war_stats[battle.war_id]["surrendered"][origin] += 1
         unit.soldiers = 0
 
         taken = []
@@ -972,6 +1007,49 @@ class CombatManager:
             self.report(captor, f"{battle.name}: {text}.", public=True)
         self.unit_battle.pop(unit.id, None)
         self.retreating.pop(unit.id, None)
+        sim.remove_unit(unit)
+
+    def destroy(self, battle, unit):
+        """A unit with no soldiers left is struck off and its commander dies with it (the player,
+        wounded, is carried back to the Main HQ staff). Its officers return to the staff."""
+        sim = self.sim
+        side = battle.side_of(unit.id)
+        if side is not None:
+            battle.sides[side].remove(unit.id)
+            battle.forced[side] += 1
+        battle.approaching.discard(unit.id)
+        battle.cornered.discard(unit.id)
+        self.unit_battle.pop(unit.id, None)
+        self.retreating.pop(unit.id, None)
+        self.war_stats[battle.war_id]["destroyed"][self._root(unit.nation)] += 1
+
+        people = sim.people_manager
+        main = sim.main_hq_for(unit.nation) if hasattr(sim, "main_hq_for") else None
+        fate = ""
+        commander = people.get_person(getattr(unit, "leader_id", 0) or 0)
+        if commander is not None:
+            if commander.Personality == 0:
+                unit.set_unit_leader(0)
+                commander.Unit = 0
+                if main is not None and main.id != unit.id:
+                    sim._post_officer(main, commander)
+                fate = "; you are wounded and carried back to headquarters"
+            else:
+                fate = f"; {sim._person_name(commander)} falls with it"
+                lifecycle._bury(sim, commander)
+                unit.set_unit_leader(0)
+        for person_id in list(getattr(unit, "officers", [])):
+            person = people.get_person(person_id)
+            unit.officers.remove(person_id)
+            if person is None:
+                continue
+            person.Unit = 0
+            if main is not None and main.id != unit.id:
+                sim._post_officer(main, person)
+
+        text = f"{self._name(unit)} is wiped out{fate}."
+        self._note(battle, "Losses", text, unit)
+        self.report(unit.nation, f"{battle.name}: {text}", public=True)
         sim.remove_unit(unit)
 
     def prisoners_held(self, tag):
@@ -1070,7 +1148,9 @@ class CombatManager:
                     unit.losses = getattr(unit, "losses", 0) + lost
                     battle.losses[unit.id] += lost
                     battle.side_losses[side] += lost
+                    battle.killed[side] += lost
                     self.war_losses[self._root(unit.nation)] += lost
+                    self.war_stats[battle.war_id]["killed"][self._root(unit.nation)] += lost
                     unit.calculate_visibility()
                 share = lost / before
                 morale_hit = int(round(share * MORALE_PER_LOSS * (HOME_MORALE if self.at_home(battle, unit) else 1)))
@@ -1082,7 +1162,7 @@ class CombatManager:
                     self._note(battle, "Losses", f"{self._name(unit)}: {lost} killed ({share:.1%}), morale -{morale_hit} "
                                                  f"to {unit.morale}, org -{hit} to {unit.organization}", unit)
                 if unit.soldiers <= 0:
-                    self.report(unit.nation, f"{battle.name}: {self._name(unit)} is wiped out.", public=True)
+                    self.destroy(battle, unit)
                 elif unit.morale < BREAK_MORALE or unit.organization < BREAK_ORGANIZATION:
                     self._break(battle, unit)
 
@@ -1096,6 +1176,8 @@ class CombatManager:
     def _withdraw(self, battle, unit, verb):
         sim = self.sim
         battle_side = battle.side_of(unit.id)
+        if battle_side is not None:
+            battle.forced[battle_side] += 1
         if battle_side is not None:
             battle.sides[battle_side].remove(unit.id)
         battle.approaching.discard(unit.id)
@@ -1164,8 +1246,11 @@ class CombatManager:
     def _end(self, battle):
         sim = self.sim
         battle.active = False
+        battle.ended = self._date()
         alive = [s for s in ("a", "b") if battle.sides[s]]
-        battle.winner = alive[0] if len(alive) == 1 else None
+        # A win needs the other side driven off; units that just marched away or halted short
+        # leave the battle broken off.
+        battle.winner = alive[0] if len(alive) == 1 and battle.forced[battle.other(alive[0])] else None
         for side in ("a", "b"):
             for unit in self._units(battle, side):
                 self.unit_battle.pop(unit.id, None)

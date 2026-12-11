@@ -393,6 +393,8 @@ class Game:
                         continue
                     if self.graphics.hq_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.war_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     if self.graphics.battle_panel.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     self.graphics.scroll_people_overlay(event.y * -3)
@@ -430,6 +432,11 @@ class Game:
                 if event.button == 1 and hq_window.handle_click(*event.pos):
                     continue
                 if hq_window.rect is not None and hq_window.rect.collidepoint(event.pos):
+                    continue
+                war_window = self.graphics.war_window
+                if event.button == 1 and war_window.handle_click(*event.pos):
+                    continue
+                if war_window.rect is not None and war_window.rect.collidepoint(event.pos):
                     continue
                 if self.graphics.battle_panel.blocks(event.pos):
                     continue
@@ -627,6 +634,10 @@ class Game:
                 if hq_rect is not None and hq_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
+                war_rect = self.graphics.war_window.rect
+                if war_rect is not None and war_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
                 if event.button == 1 and self._drag_select_active:
                     self._drag_select_current = event.pos
                     if self._drag_select_moved:
@@ -777,6 +788,10 @@ class Game:
                     self.graphics.hq_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.hq_window.open:
                     self.graphics.hq_window.close()
+                elif event.key == pygame.K_w:
+                    self.graphics.war_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.war_window.open:
+                    self.graphics.war_window.close()
                 elif event.key == pygame.K_TAB:
                     self.graphics.cycle_map_mode()
                 elif event.key == pygame.K_F3:

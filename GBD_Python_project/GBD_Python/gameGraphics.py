@@ -15,6 +15,7 @@ from politicsWindow import PoliticsWindow
 from peopleWindow import PeopleWindow
 from hqWindow import HQWindow
 from battlePanel import BattlePanel
+from warWindow import WarWindow
 from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
 
@@ -81,6 +82,7 @@ class Graphics:
         self.event_window = EventWindow(self)
         self.hq_window = HQWindow(self)
         self.battle_panel = BattlePanel(self)
+        self.war_window = WarWindow(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
         # Load base map if available
@@ -2195,7 +2197,7 @@ class Graphics:
         self.draw_units()
 
         # Map mode buttons and legend (hidden under the logistics window).
-        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open:
+        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open:
             self._map_mode_button_rects = []
         else:
             self._draw_map_mode_bar()
@@ -2209,11 +2211,13 @@ class Graphics:
         self.politics_window.draw_open_button()
         self.people_window.draw_open_button()
         self.hq_window.draw_open_button()
+        self.war_window.draw_open_button()
         self.logistics_window.draw()
         self.industry_window.draw()
         self.politics_window.draw()
         self.people_window.draw()
         self.hq_window.draw()
+        self.war_window.draw()
 
         # Draw UI on top of all world elements
         self._draw_ui_overlay()
