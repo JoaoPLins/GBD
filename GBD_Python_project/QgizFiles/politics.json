@@ -1,5 +1,5 @@
 {
-  "_comment": "Politics data. Parties sit on the two ends of a nation's balance of power bar: 'left' is -100, 'right' is +100. Ranges are checked in order; the first one that holds the balance is active. Numbers are per month.",
+  "_comment": "Politics data. Faction colours follow a colour-blind-checked order (pie chart slices sit in faction id order). Parties sit on the two ends of a nation's balance of power bar: 'left' is -100, 'right' is +100. Ranges are checked in order; the first one that holds the balance is active. Numbers are per month.",
   "parties": [
     {"id": 1, "nation": "URU", "name": "Partido Colorado", "short": "Colorados", "color": [176, 52, 46], "side": "left",
      "base_support": 50, "rebel_tag": "COL", "rebel_name": "Colorado Revolution"},
@@ -7,15 +7,15 @@
      "base_support": 50, "rebel_tag": "BLA", "rebel_name": "Blanco Revolution"}
   ],
   "factions": [
-    {"id": 1, "party": 1, "name": "Batllistas", "color": [200, 70, 60], "militancy": 0,
+    {"id": 1, "party": 1, "name": "Batllistas", "color": [51, 140, 237], "militancy": 0,
      "weights": {"3": 3, "5": 2, "2": 1}, "text": "José Batlle's reformers: a strong state from Montevideo."},
-    {"id": 2, "party": 1, "name": "Army faction", "color": [150, 60, 50], "militancy": -15,
+    {"id": 2, "party": 1, "name": "Army faction", "color": [231, 102, 36], "militancy": -15,
      "weights": {"1": 6, "5": 1}, "text": "Colorado officers: order, the army's budget, no deals with the caudillos."},
-    {"id": 3, "party": 1, "name": "Colectivistas", "color": [170, 90, 80], "militancy": 0,
+    {"id": 3, "party": 1, "name": "Colectivistas", "color": [0, 168, 136], "militancy": 0,
      "weights": {"5": 3, "3": 2, "2": 1}, "text": "The old Colorado oligarchy of Herrera y Obes, wary of Batlle."},
-    {"id": 4, "party": 2, "name": "Saravistas", "color": [225, 225, 215], "militancy": 25,
+    {"id": 4, "party": 2, "name": "Saravistas", "color": [210, 142, 5], "militancy": 25,
      "weights": {"4": 5, "1": 3, "5": 1}, "text": "Aparicio Saravia's riders: the countryside's caudillo politics, ready to fight."},
-    {"id": 5, "party": 2, "name": "Doctores", "color": [190, 195, 210], "militancy": -15,
+    {"id": 5, "party": 2, "name": "Doctores", "color": [226, 77, 139], "militancy": -15,
      "weights": {"3": 3, "2": 2, "5": 2}, "text": "Montevideo's Blanco lawyers: win by votes and pacts, not by the lance."}
   ],
   "nations": [
@@ -29,9 +29,9 @@
       "player_faction": 2,
       "leaders": [
         {"party": 1, "name": "José", "family": "Batlle y Ordóñez", "born": 1856, "month": 5, "home": 1,
-         "type": 3, "personality": 3, "loyalty": 100, "influence": 100, "role": "head_of_state", "faction": 1},
+         "type": 3, "personality": 3, "loyalty": 100, "influence": 100, "role": "head_of_state", "faction": 1, "gender": "m"},
         {"party": 2, "name": "Aparicio", "family": "Saravia", "born": 1856, "month": 8, "home": 18,
-         "type": 4, "personality": 1, "loyalty": 15, "influence": 95, "role": "party_leader", "faction": 4}
+         "type": 4, "personality": 1, "loyalty": 15, "influence": 95, "role": "party_leader", "faction": 4, "gender": "m"}
       ],
       "ranges": [
         {"name": "Colorado hegemony", "min": -100, "max": -60, "tension": 6,

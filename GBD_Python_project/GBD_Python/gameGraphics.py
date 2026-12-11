@@ -10,6 +10,7 @@ from logisticsWindow import LogisticsWindow
 from industryWindow import IndustryWindow
 from politicsWindow import PoliticsWindow
 from peopleWindow import PeopleWindow
+from oobWindow import OOBWindow
 from unitCreationWindow import UnitCreationWindow
 
 
@@ -72,6 +73,7 @@ class Graphics:
         self.industry_window = IndustryWindow(self)
         self.politics_window = PoliticsWindow(self)
         self.people_window = PeopleWindow(self)
+        self.oob_window = OOBWindow(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
         # Load base map if available
@@ -1460,6 +1462,14 @@ class Graphics:
 
         return f"{trimmed}{ellipsis}"
 
+    def _unit_leader_name(self, unit) -> str:
+        sim = getattr(self.game, "simulation", None)
+        person = sim.people_manager.get_person(getattr(unit, "leader_id", 0) or 0) if sim is not None else None
+        if person is None:
+            return "none"
+        title = f"{person.title} " if getattr(person, "title", "") else ""
+        return f"{title}{person.name} {person.familyName}"
+
     def close_people_overlay(self) -> None:
         """Kept for the map's click handlers; the People window closes itself."""
         return None
@@ -1498,7 +1508,7 @@ class Graphics:
     SPEED_STEPS = (1.0, 2.0, 3.0, 5.0)
 
     def _draw_top_bar(self, year: int, month: int, day: int, hour: int, speed: float, paused: bool, map_right: int) -> None:
-        """Date, speed pips and pause state, centred over the map area."""
+        """Date, speed pips and pause state, in the top-right corner of the map (the window buttons fill the left)."""
         font = self.ui_font
         month_name = self.MONTH_NAMES[(month - 1) % 12] if month else "?"
         date_text = f"{day} {month_name} {year}  {hour:02d}:00"
@@ -1508,7 +1518,7 @@ class Graphics:
         state_text = "PAUSED" if paused else ""
         width = font.size(date_text)[0] + pips_w + font.size("PAUSED")[0] + 60
         rect = pygame.Rect(0, 0, width, bar_h)
-        rect.midtop = (map_right // 2, 0)
+        rect.topright = (map_right - 6, 0)
 
         cache = getattr(self, "_top_bar_panels", None)
         if cache is None:
@@ -1647,7 +1657,7 @@ class Graphics:
 
             data_y = panel_y + preview_size + 6
             blit_fitted_text(f"Unit: {unit.id}", data_y)
-            blit_fitted_text(f"Leader ID: {getattr(unit, 'leader_id', 0)}", data_y + line_h)
+            blit_fitted_text(f"Leader: {self._unit_leader_name(unit)}", data_y + line_h)
             blit_fitted_text(f"Nation: {unit.nation}", data_y + (line_h * 2))
             blit_fitted_text(f"Prov: {unit.location}", data_y + (line_h * 3))
             blit_fitted_text(f"Home: {getattr(unit, 'home', '-')}", data_y + (line_h * 4))
@@ -2131,7 +2141,7 @@ class Graphics:
         self.draw_units()
 
         # Map mode buttons and legend (hidden under the logistics window).
-        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open:
+        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.oob_window.open:
             self._map_mode_button_rects = []
         else:
             self._draw_map_mode_bar()
@@ -2141,10 +2151,12 @@ class Graphics:
         self.industry_window.draw_open_button()
         self.politics_window.draw_open_button()
         self.people_window.draw_open_button()
+        self.oob_window.draw_open_button()
         self.logistics_window.draw()
         self.industry_window.draw()
         self.politics_window.draw()
         self.people_window.draw()
+        self.oob_window.draw()
 
         # Draw UI on top of all world elements
         self._draw_ui_overlay()

@@ -6,7 +6,7 @@ import pygame
 
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
-from politics import PERSONALITY_NAMES
+from politics import LOBBY_COST, LOBBY_SHIFT, PERSONALITY_NAMES
 
 PERSON_TYPES = {0: "Spy", 1: "Army", 2: "Engineer", 3: "Politician", 4: "Agitator", 5: "Notable"}
 SWITCH_ACCENT = (92, 76, 120)
@@ -56,7 +56,13 @@ class PoliticsWindow(LogisticsWindow):
                     manager.add_opinion_modifier(person, player.id, "Turncoat", TURNCOAT_OPINION, TURNCOAT_MONTHS)
             player.party = party_id
             player.faction = manager.pick_faction(player)
+            manager._factions_changed()
             manager.add_log(player.nation, f"You join the {manager.party_name(party_id)}.")
+
+    def lobby(self):
+        sim = self.game.simulation
+        with sim.state_lock:
+            self.politics().lobby(sim.people_manager.get_person(1))
 
     # --- Sections -----------------------------------------------------------
 
@@ -154,13 +160,20 @@ class PoliticsWindow(LogisticsWindow):
                 self._button(button, label, lambda pid=party_id: self.switch_player_party(pid),
                              accent=SWITCH_ACCENT, enabled=politics.civil_war is None)
                 x += width + 6
+            y += line_h + 4
+            label = f"Lobby ({LOBBY_COST} influence)"
+            button = pygame.Rect(area.left + 120, y - 2, font.size(label)[0] + 20, line_h)
+            self._button(button, label, self.lobby, accent=SWITCH_ACCENT,
+                         enabled=politics.civil_war is None and player.influence_points >= LOBBY_COST)
+            self._text(f"Have {int(player.influence_points)}; +{LOBBY_SHIFT} for your party",
+                       (button.right + 8, y), theme.PANEL_TEXT_DIM, width=area.right - button.right - 8)
 
     def _draw_parties(self, area, manager, politics):
         sim = self.game.simulation
         popular = manager.popular_support(politics.tag)
         elite = manager.elite_support(politics.tag)
         font_w = self.graphics.ui_font.size("0")[0]
-        widths = [font_w * 12, font_w * 8, font_w * 9, font_w * 8]
+        widths = [font_w * 16, font_w * 7, font_w * 8, font_w * 7]
         widths.append(area.width - sum(widths) - 14)
         members = {}
         for person in sim.people_manager.people_list[1:]:
@@ -175,9 +188,9 @@ class PoliticsWindow(LogisticsWindow):
                          [party.color, theme.PANEL_HEADER, theme.PANEL_TEXT, theme.PANEL_TEXT, theme.PANEL_TEXT], None))
             for faction in manager.party_factions(party_id):
                 faction_leader = sim.people_manager.get_person(faction.leader_id)
-                rows.append((["  " + faction.name, f"{members.get(faction.id, 0)}", None, None,
-                              self._person_name(faction_leader)],
-                             [faction.color, theme.PANEL_TEXT_DIM, None, None, theme.PANEL_TEXT_DIM], None))
+                rows.append((["  " + faction.name, f"{manager.faction_share(faction.id) * 100:.0f}%", None,
+                              None, self._person_name(faction_leader)],
+                             [faction.color, theme.PANEL_TEXT_DIM, None, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT_DIM], None))
         self._list(area, "parties", ["Party / faction", "Power", "Popular", "Elites", "Leader"], widths, rows,
                    ["left", "right", "right", "right", "left"])
 
@@ -291,7 +304,7 @@ class PoliticsWindow(LogisticsWindow):
         rest_top = balance_rect.bottom + pad
         col_w = (inner.width - 2 * pad) // 3
         rest_h = inner.bottom - rest_top
-        state_rect = pygame.Rect(inner.left, rest_top, col_w, line_h * 7 + 40)
+        state_rect = pygame.Rect(inner.left, rest_top, col_w, line_h * 8 + 52)
         rows = len(politics.parties) + sum(len(manager.party_factions(p)) for p in politics.parties)
         parties_rect = pygame.Rect(inner.left, state_rect.bottom + pad, col_w, (line_h + 8) * (rows + 1) + 46)
         log_rect = pygame.Rect(inner.left, parties_rect.bottom + pad, col_w, inner.bottom - parties_rect.bottom - pad)

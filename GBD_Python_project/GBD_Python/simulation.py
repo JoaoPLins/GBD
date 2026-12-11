@@ -1,5 +1,7 @@
+import json
 import threading
 import time
+from pathlib import Path
 import heapq
 import random
 
@@ -9,6 +11,13 @@ from equipment import load_equipment
 from nations import Nation
 from politics import PoliticsManager, War
 from units import UnitGroup, create_unit
+
+# Appointing or relieving a commander is something your character does: it costs action points.
+COMMAND_CHANGE_AP = 1
+APPOINTED_OPINION = 10
+RELIEVED_OPINION = -20
+
+PLAYER_CHARACTERS_JSON = Path(__file__).resolve().parent.parent / "QgizFiles" / "player_characters.json"
 
 # A civil war rising: the smallest volunteer unit a rebel province raises.
 RISING_MIN_SOLDIERS = 100
@@ -22,7 +31,7 @@ REBEL_SUPPORT_TO_FLIP = 60
 class Simulation(threading.Thread):
 	"""Background simulation loop running independently from render framerate."""
 
-	def __init__(self, nation_manager, game_map, armies, trains=None, tick_seconds: float = 1.0, speed_multiplier: float = 1.0, equipment_types=None):
+	def __init__(self, nation_manager, game_map, armies, trains=None, tick_seconds: float = 1.0, speed_multiplier: float = 1.0, equipment_types=None, player_nation="URU"):
 		super().__init__(daemon=True)
 		# {equipment_id: EquipmentType} from equipment.csv; loaded here if the caller didn't.
 		self.equipment_types = equipment_types if equipment_types is not None else load_equipment()
@@ -54,15 +63,14 @@ class Simulation(threading.Thread):
 		self.suply_list = []
 
 		#load player
-		self.player_nation = "URU"
+		self.player_nation = player_nation or "URU"
 		self.player_home = 1 #this will be relevant after.  
 
 		self.people_manager = PeopleManager()
 		self.people_manager.nation_languages = {
 			nation.tag: nation.extra.get("language", "es") for nation in self.nation_manager.get_all_nations()
 		}
-		first_name, family_name = self.people_manager.random_name(self.player_nation)
-		self.people_manager.create_player(first_name, family_name, 1886, 12, self.player_nation, self.player_home, 1, 100, 100, 1, 0)
+		self.create_player_character()
 		self._people_generated = False
 		self.generate_people()
 		self.wars = []
@@ -147,6 +155,7 @@ class Simulation(threading.Thread):
 
 		if run_daily_province_tick:
 			self.game_map.run_daily_province_simulation(self.equipment_types)
+			self.politics.daily_tick()
 
 		self._process_mobilization()
 		self._process_movements()
@@ -205,6 +214,36 @@ class Simulation(threading.Thread):
 				return owner
 
 		return None
+
+	def create_player_character(self, json_path=None):
+		"""The player's person (always person 1): a placeholder from player_characters.json for their
+		nation, or a random officer, until character creation exists."""
+		path = Path(json_path) if json_path else PLAYER_CHARACTERS_JSON
+		spec = {}
+		if path.exists():
+			with open(path, encoding="utf-8") as handle:
+				spec = (json.load(handle).get("characters") or {}).get(self.player_nation) or {}
+		gender = str(spec.get("gender", "m"))
+		first_name, family_name = self.people_manager.random_name(self.player_nation, gender)
+		home = int(spec.get("home", self.player_home) or self.player_home)
+		self.player_home = home
+		person = self.people_manager.create_player(
+			spec.get("name", first_name), spec.get("family", family_name),
+			int(spec.get("born", 1866)), int(spec.get("month", 1)), self.player_nation, home,
+			int(spec.get("party", 0) or 0), int(spec.get("loyalty", 100)), int(spec.get("influence", 50)), 1, 0)
+		person.gender = gender
+		person.title = str(spec.get("title", ""))
+		person.bio = str(spec.get("bio", ""))
+		person.faction = int(spec.get("faction", 0) or 0)
+		person.party_loyalty = int(spec.get("party_loyalty", 80))
+		person.action_points = float(spec.get("action_points", 3))
+		person.influence_points = float(spec.get("influence_points", 25))
+		skills = spec.get("skills") or {}
+		for key, attr in (("army", "skill_army"), ("politics", "skill_politics"),
+						  ("admin", "skill_admin"), ("engineer", "skill_engineer")):
+			if key in skills:
+				setattr(person, attr, int(skills[key]))
+		return person
 
 	def generate_people(self):
 		"""Startup seeding: 100 in capitals, then 1% of each province population."""
@@ -801,6 +840,161 @@ class Simulation(threading.Thread):
 				
 		
 		
+
+	# --- Order of battle -------------------------------------------------------
+
+	def oob_parent(self, unit_id):
+		"""The unit this one is under, or None."""
+		for unit in self._all_units():
+			if unit_id in (getattr(unit, "subordinate_units_ids", None) or []):
+				return unit
+		return None
+
+	def oob_children(self, unit):
+		children = []
+		for child_id in getattr(unit, "subordinate_units_ids", None) or []:
+			child = self._find_unit_by_id(child_id)
+			if child is not None:
+				children.append(child)
+		return children
+
+	def oob_tree(self, nation_tag):
+		"""[(unit, depth)] for a nation, parents before their units; units under nobody are roots."""
+		units = [u for u in self._all_units() if u.nation == nation_tag]
+		ids = {u.id for u in units}
+		has_parent = set()
+		for unit in units:
+			has_parent.update(c for c in (unit.subordinate_units_ids or []) if c in ids)
+		roots = [u for u in units if u.id not in has_parent]
+		roots.sort(key=lambda u: (str(u.name).strip().lower() != "main hq", str(u.name)))
+		rows, seen = [], set()
+
+		def walk(unit, depth):
+			if unit.id in seen:
+				return
+			seen.add(unit.id)
+			rows.append((unit, depth))
+			for child in self.oob_children(unit):
+				if child.nation == nation_tag:
+					walk(child, depth + 1)
+
+		for root in roots:
+			walk(root, 0)
+		return rows
+
+	def _oob_descendant_ids(self, unit):
+		found, stack = set(), list(self.oob_children(unit))
+		while stack:
+			child = stack.pop()
+			if child.id in found:
+				continue
+			found.add(child.id)
+			stack.extend(self.oob_children(child))
+		return found
+
+	def attach_unit(self, unit_id, parent_id):
+		"""Put a unit under another unit of its nation. Returns (ok, message)."""
+		unit = self._find_unit_by_id(unit_id)
+		parent = self._find_unit_by_id(parent_id) if parent_id else None
+		if unit is None:
+			return False, "No such unit."
+		if parent_id and parent is None:
+			return False, "No such unit to attach to."
+		if parent is not None:
+			if parent.id == unit.id:
+				return False, "A unit can't command itself."
+			if parent.nation != unit.nation:
+				return False, "Units of another nation."
+			if parent.id in self._oob_descendant_ids(unit):
+				return False, f"{parent.name} is already under {unit.name}."
+		with self._state_lock:
+			old = self.oob_parent(unit.id)
+			if old is not None:
+				old.subordinate_units_ids.remove(unit.id)
+			if parent is not None:
+				parent.subordinate_units_ids.append(unit.id)
+		if parent is None:
+			return True, f"{unit.name} now answers to nobody."
+		return True, f"{unit.name} placed under {parent.name}."
+
+	def _nation_people_tags(self, nation_tag):
+		"""People keep their nation in a civil war: a rebel nation draws on the nation it broke from."""
+		nation = self.nation_manager.get_nation(nation_tag) if self.nation_manager is not None else None
+		rebel_of = nation.extra.get("rebel_of") if nation is not None else None
+		party_id = nation.extra.get("party_id") if nation is not None else None
+		return {rebel_of or nation_tag}, party_id
+
+	def commander_candidates(self, unit):
+		"""Army people of the unit's side who could lead it: free, or already an officer of this unit."""
+		tags, party_id = self._nation_people_tags(unit.nation)
+		candidates = []
+		for person in self.people_manager.people_list[1:]:
+			if person is None or not person.alive or person.Personality == 0 or person.type != 1:
+				continue
+			if person.nation not in tags or person.age < 18 or person.id == getattr(unit, "leader_id", 0):
+				continue
+			if party_id and person.party != party_id:
+				continue
+			if getattr(person, "Unit", 0) not in (0, None, "", unit.id):
+				continue
+			candidates.append(person)
+		candidates.sort(key=lambda p: (-p.skill_army, -p.loyalty))
+		return candidates
+
+	def _pay_for_command_change(self, by):
+		if by is None:
+			return True, ""
+		if by.action_points < COMMAND_CHANGE_AP:
+			return False, f"Needs {COMMAND_CHANGE_AP} action point."
+		by.action_points -= COMMAND_CHANGE_AP
+		return True, ""
+
+	def appoint_commander(self, unit_id, person_id, by=None):
+		"""Give a unit a new commander. by: the person doing it (the player pays action points)."""
+		unit = self._find_unit_by_id(unit_id)
+		person = self.people_manager.get_person(person_id)
+		if unit is None or person is None:
+			return False, "No such unit or person."
+		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+		if current is not None and current.Personality == 0:
+			return False, "You command this unit yourself."
+		if person not in self.commander_candidates(unit):
+			return False, f"{person.name} {person.familyName} can't take this command."
+		with self._state_lock:
+			ok, why = self._pay_for_command_change(by)
+			if not ok:
+				return False, why
+			if current is not None:
+				current.Unit = 0
+				current.give_job(0)
+				if by is not None:
+					self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+			unit.set_unit_leader(person.id)
+			person.Unit = unit.id
+			person.give_job(1)
+			if by is not None:
+				self.politics.add_opinion_modifier(person, by.id, "Gave me a command", APPOINTED_OPINION, months=12)
+		return True, f"{person.name} {person.familyName} takes command of {unit.name}."
+
+	def relieve_commander(self, unit_id, by=None):
+		unit = self._find_unit_by_id(unit_id)
+		if unit is None:
+			return False, "No such unit."
+		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+		if current is None:
+			return False, "The unit has no commander."
+		if current.Personality == 0:
+			return False, "You command this unit yourself."
+		with self._state_lock:
+			ok, why = self._pay_for_command_change(by)
+			if not ok:
+				return False, why
+			current.Unit = 0
+			current.give_job(0)
+			unit.set_unit_leader(0)
+			if by is not None:
+				self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+		return True, f"{current.name} {current.familyName} is relieved of command."
 
 	# --- Wars ---------------------------------------------------------------
 

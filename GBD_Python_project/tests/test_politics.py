@@ -126,6 +126,7 @@ def test_defection_weighs_loyalty_against_opinion(sim):
     batlle = people.get_person(politics.head_of_state)
     saravia = people.get_person(sim.politics.party(2).leader_id)
     blanco = next(p for p in people.people_list[1:] if p.party == 2 and p.Personality not in (0,) and p.id != saravia.id)
+    blanco.faction = 0                       # no faction militancy: loyalty against opinion only
     blanco.loyalty = 95
     assert not sim.politics.joins_rising(blanco, saravia, batlle)
     blanco.loyalty = 40

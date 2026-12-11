@@ -3,10 +3,14 @@ import random
 from pathlib import Path
 
 DEFAULT_NAMES_CSV = Path(__file__).resolve().parent.parent / "QgizFiles" / "names.csv"
+# Share of generated people who are women. Not historical accuracy, just some variety.
+WOMEN_SHARE = 0.25
 
 
 def load_names(csv_path=DEFAULT_NAMES_CSV):
-    """{language: {"first": [...], "family": [...]}} from names.csv (columns language, kind, name)."""
+    """{language: {"first": [...], "first_f": [...], "family": [...]}} from names.csv.
+
+    Columns language, kind, name; kind is first (men), first_f (women) or family."""
     names = {}
     path = Path(csv_path)
     if not path.exists():
@@ -17,8 +21,8 @@ def load_names(csv_path=DEFAULT_NAMES_CSV):
             language = (row.get("language") or "").strip()
             kind = (row.get("kind") or "").strip().lower()
             name = (row.get("name") or "").strip()
-            if language and kind in ("first", "family") and name:
-                names.setdefault(language, {"first": [], "family": []})[kind].append(name)
+            if language and kind in ("first", "first_f", "family") and name:
+                names.setdefault(language, {"first": [], "first_f": [], "family": []})[kind].append(name)
     return names
 
 class PeopleManager:
@@ -49,19 +53,21 @@ class PeopleManager:
         self.names = load_names()
         self.nation_languages = {}   # nation tag -> language in names.csv (set by the simulation)
 
-    def random_name(self, nation):
+    def random_name(self, nation, gender="m"):
         """(first name, family name) in the nation's language; numbers if there is no names list."""
         language = self.nation_languages.get(nation, "es")
         names = self.names.get(language) or next(iter(self.names.values()), None)
-        if not names or not names["first"] or not names["family"]:
+        first_names = (names.get("first_f") if gender == "f" else None) or (names.get("first") if names else None)
+        if not names or not first_names or not names["family"]:
             return self.counter, self.counter
-        return random.choice(names["first"]), random.choice(names["family"])
+        return random.choice(first_names), random.choice(names["family"])
 
     def generate_people(self, location, ammount, nation=None):
         for i in range(ammount):
             person_id = self.counter
             person_nation = nation if nation is not None else location
-            name, familyName = self.random_name(person_nation)
+            gender = "f" if random.random() < WOMEN_SHARE else "m"
+            name, familyName = self.random_name(person_nation, gender)
             birthday = random.randint(1860, 1903)
             month = random.randint(1, 12) # for now just use a random month, it will depend on the starting date
             alive = True
@@ -91,6 +97,7 @@ class PeopleManager:
             
             person = People(person_id,name,familyName,birthday,month,alive,person_nation,home,party,loyalty,influence,type,Personality)
             person.party_loyalty = random.randint(30, 90)
+            person.gender = gender
             self.people_list.append(person)
             
             
@@ -103,10 +110,12 @@ class PeopleManager:
         # this will load important people from a file, for now it's just a placeholder, but we can add more complex logic later.
         pass
     
-    def create_person(self, name, familyName, birthday, month, nation, home, party, loyalty, influence, type, Personality):
+    def create_person(self, name, familyName, birthday, month, nation, home, party, loyalty, influence, type, Personality,
+                      gender="m"):
         """Add one named person (a party leader, for example) and return them."""
         person = People(self.counter, name, familyName, birthday, month, True, nation, home, party,
                         loyalty, influence, type, Personality)
+        person.gender = gender
         self.people_list.append(person)
         getattr(self, f"people_{month}").append(person)
         self.counter += 1
@@ -125,6 +134,7 @@ class PeopleManager:
         self.people_alive += 1
         person.calculate_age_start(self.current_year) 
         person.give_job(1) #for now this is the only option 
+        return person
 
     def give_player_job(self,unit_id,job):
         
@@ -294,6 +304,13 @@ class People:
         self.faction = 0          # faction id inside the party (see politics.json)
         self.party_loyalty = 60   # attachment to their party (0-100): how hard they are to convert
         self.last_action_day = {} # {action name: game day the player last tried it on this person}
+        self.gender = "m"
+        self.title = ""           # rank or office shown before the name (the player's "Colonel")
+        self.bio = ""
+        # The player's political currencies (see politics.py): action points refill daily,
+        # influence points come from their faction's size and the president's opinion of them.
+        self.action_points = 0.0
+        self.influence_points = 0.0
 
         self.calculate_skills()
     

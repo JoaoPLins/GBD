@@ -56,16 +56,35 @@ PERSONALITY_NAMES = {0: "Player", 1: "Aggressive", 2: "Defensive", 3: "Balanced"
 # What the player can do with a person. cooldown is in days; chances are percent.
 # How each personality takes being approached or courted: opportunists are easy, hotheads aren't.
 PERSONALITY_RECEPTIVENESS = {1: -10, 2: -5, 3: 5, 4: 15}
+# ap: action points spent; ip: influence points spent.
 CHARACTER_ACTIONS = {
-    "talk": {"label": "Talk", "cooldown": 7,
+    "talk": {"label": "Talk", "cooldown": 7, "ap": 1, "ip": 0,
              "text": "Learn what they think. Raises what you know about them."},
-    "approach": {"label": "Approach", "cooldown": 30,
+    "approach": {"label": "Approach", "cooldown": 30, "ap": 1, "ip": 0,
                  "text": "Try to win their friendship: a lasting boost to their opinion of you."},
-    "convert": {"label": "Convert party", "cooldown": 90,
+    "convert": {"label": "Convert party", "cooldown": 90, "ap": 1, "ip": 25,
                 "text": "Ask them to join your party. Depends on their opinion of you, party loyalty and personality."},
-    "recruit": {"label": "Invite to faction", "cooldown": 60,
+    "recruit": {"label": "Invite to faction", "cooldown": 60, "ap": 1, "ip": 10,
                 "text": "Ask a member of your party to join your faction."},
+    "serve": {"label": "Serve the leader", "cooldown": 7, "ap": 2, "ip": 0,
+              "text": "Run errands, speeches and favours for your party's leader. They think better of you."},
 }
+SERVICE_OPINION = 10          # per favour, for 12 months
+SERVICE_STACK = 3             # favours that count at once
+
+# Action points: refill daily with political skill, up to a cap.
+AP_BASE_PER_DAY = 0.5
+AP_PER_POLITICS = 1 / 50      # politics 50 -> +1 a day
+AP_MAX = 10
+# Influence points a day: your faction's share of the nation's influence (0-1) x IP_SCALE,
+# times the head of government's regard for you: (their opinion of you + 100) / 100, so 0x to 2x.
+IP_SCALE = 10
+# A faction holding more than this share of the nation's influence is resented by the others:
+# -1 opinion per point of share above it, from members of every other faction.
+FACTION_DOMINANCE = 0.35
+# Lobbying: spend influence to move the balance of power toward your party.
+LOBBY_COST = 50
+LOBBY_SHIFT = 4
 # Below this much knowledge, a person's loyalties are hidden (faction mates and public figures are known).
 KNOWN_INFO = 25
 
@@ -196,6 +215,7 @@ class PoliticsManager:
         self.nations = {}            # tag -> NationPolitics
         self.log = []                # (date text, nation tag, message), newest last
         self._leader_specs = {}      # tag -> leader rows from politics.json
+        self._faction_shares = None  # {faction id: share of its nation's influence}, rebuilt on demand
 
     # --- Loading ------------------------------------------------------------
 
@@ -323,6 +343,7 @@ class PoliticsManager:
                     _to_int(spec.get("home"), 1), party_id, _to_int(spec.get("loyalty"), 50),
                     _to_int(spec.get("influence"), 50), _to_int(spec.get("type"), 3),
                     _to_int(spec.get("personality"), 3),
+                    gender=str(spec.get("gender", "m")),
                 )
                 people_manager.important_people.append(person.id)
                 person.party_loyalty = 100
@@ -348,8 +369,14 @@ class PoliticsManager:
             if person.Personality == 0:      # the player picks their own party
                 if person.party not in politics.parties:
                     person.party = politics.ruling_party
+                own = self.factions.get(person.faction)
                 start = self.factions.get(self._player_factions.get(tag, 0))
-                person.faction = start.id if start and start.party == person.party else self.pick_faction(person)
+                if own is not None and own.party == person.party:
+                    pass                     # set by player_characters.json
+                elif start is not None and start.party == person.party:
+                    person.faction = start.id
+                else:
+                    person.faction = self.pick_faction(person)
                 continue
             support = getattr(provinces.get(person.home), "party_support", {}) or {}
             weights = [max(0.1, support.get(pid, 100 / len(politics.parties))) for pid in politics.parties]
@@ -471,6 +498,10 @@ class PoliticsManager:
                 reasons.append(("Our president", 10))
             else:
                 reasons.append(("Rival president", -10))
+        if target.faction and person.faction != target.faction:
+            share = self.faction_share(target.faction)
+            if share > FACTION_DOMINANCE:
+                reasons.append(("Their faction grows too strong", -int(round((share - FACTION_DOMINANCE) * 100))))
         a, b = person.Personality, target.Personality
         if a and b:
             if a == b:
@@ -528,6 +559,7 @@ class PoliticsManager:
         return max(0, 50 - politics.tension * 0.4)
 
     def monthly_tick(self):
+        self._faction_shares = None
         people = self._people()
         for tag, politics in self.nations.items():
             target = self.balance_target(tag)
@@ -567,6 +599,73 @@ class PoliticsManager:
                 if self.simulation is not None:
                     self.simulation.start_civil_war(tag, party_id)
                 return
+
+    # --- Faction strength -------------------------------------------------------
+
+    def faction_strengths(self, tag):
+        """{faction id: summed influence of its adult members} for one nation."""
+        strengths = {f.id: 0 for f in self.factions.values()
+                     if self.parties[f.party].nation == tag}
+        for person in self._people():
+            if person.nation == tag and person.faction in strengths and person.age >= ADULT_AGE:
+                strengths[person.faction] += max(0, person.influence)
+        return strengths
+
+    def faction_share(self, faction_id):
+        """A faction's share (0-1) of its nation's faction influence."""
+        if self._faction_shares is None:
+            shares = {}
+            for tag in self.nations:
+                strengths = self.faction_strengths(tag)
+                total = sum(strengths.values())
+                for fid, value in strengths.items():
+                    shares[fid] = value / total if total else 0.0
+            self._faction_shares = shares
+        return self._faction_shares.get(faction_id, 0.0)
+
+    def _factions_changed(self):
+        self._faction_shares = None
+
+    # --- Action and influence points ---------------------------------------------
+
+    @staticmethod
+    def ap_per_day(person):
+        return AP_BASE_PER_DAY + person.skill_politics * AP_PER_POLITICS
+
+    def ip_per_day(self, person):
+        """Influence a day: faction share x IP_SCALE x the head of government's regard for you."""
+        politics = self.nations.get(person.nation)
+        if politics is None or not person.faction:
+            return 0.0
+        head = self._person(politics.head_of_state)
+        regard = 1.0
+        if head is not None and head.id != person.id:
+            regard = max(0.0, min(2.0, (self.opinion(head, person) + 100) / 100))
+        return self.faction_share(person.faction) * IP_SCALE * regard
+
+    def daily_tick(self):
+        """The player's points refill."""
+        sim = self.simulation
+        player = sim.people_manager.get_person(1) if sim is not None else None
+        if player is None or not player.alive:
+            return
+        player.action_points = min(AP_MAX, player.action_points + self.ap_per_day(player))
+        player.influence_points += self.ip_per_day(player)
+
+    def lobby(self, person):
+        """Spend LOBBY_COST influence to push the balance of power LOBBY_SHIFT toward your party."""
+        politics = self.nations.get(person.nation)
+        if politics is None or politics.side_of(person.party) == 0:
+            return ActionResult(False, "You have no party to lobby for.")
+        if politics.civil_war is not None:
+            return ActionResult(False, "Nobody lobbies in a civil war.")
+        if person.influence_points < LOBBY_COST:
+            return ActionResult(False, f"Lobbying needs {LOBBY_COST} influence.")
+        person.influence_points -= LOBBY_COST
+        politics.balance = max(-100.0, min(100.0, politics.balance + LOBBY_SHIFT * politics.side_of(person.party)))
+        message = f"You lobby for the {self.party_name(person.party)}."
+        self.add_log(person.nation, message)
+        return ActionResult(True, message)
 
     # --- Character actions (the People window) --------------------------------
 
@@ -622,15 +721,26 @@ class PoliticsManager:
                 return False, "Already in your faction."
             if self.leaders_of(target):
                 return False, "They lead their own faction."
+        if action == "serve":
+            party = self.parties.get(actor.party)
+            if party is None or party.leader_id != target.id:
+                return False, "Only for your party's leader."
         wait = self.action_cooldown(action, target)
         if wait:
             return False, f"Tried recently: {wait} more days."
+        spec = CHARACTER_ACTIONS[action]
+        if actor.action_points < spec["ap"]:
+            return False, f"Needs {spec['ap']} action point{'s' if spec['ap'] > 1 else ''}."
+        if actor.influence_points < spec["ip"]:
+            return False, f"Needs {spec['ip']} influence."
         return True, ""
 
     def action_chance(self, action, actor, target):
         """Percent chance the action works (talk always does)."""
         if action == "talk":
             return 100
+        if action == "serve":
+            return int(max(50, min(95, 80 + self.opinion(target, actor) / 5)))
         opinion = self.opinion(target, actor)
         receptive = PERSONALITY_RECEPTIVENESS.get(target.Personality, 0)
         charm = actor.skill_politics / 4
@@ -654,12 +764,17 @@ class PoliticsManager:
         if not ok:
             return ActionResult(False, why)
         target.last_action_day[action] = self._today()
+        spec = CHARACTER_ACTIONS[action]
+        actor.action_points -= spec["ap"]
+        actor.influence_points -= spec["ip"]
         chance = self.action_chance(action, actor, target)
         roll = random.randint(1, 100) if roll is None else roll
         success = roll <= chance
         name = f"{target.name} {target.familyName}"
         handler = getattr(self, f"_action_{action}")
         result = handler(actor, target, success, name)
+        if action in ("convert", "recruit") and success:
+            self._factions_changed()
         if action != "talk":
             self.add_log(target.nation, result.message)
         return result
@@ -701,6 +816,17 @@ class PoliticsManager:
         target.faction = actor.faction
         self.add_opinion_modifier(target, actor.id, "Brought into the faction", 10, months=24)
         return ActionResult(True, f"{name} joins the {self.faction_name(actor.faction)}.")
+
+    def _action_serve(self, actor, target, success, name):
+        if not success:
+            return ActionResult(False, f"{name} hardly noticed your efforts.")
+        favours = [m for m in target.opinion_modifiers.get(actor.id, []) if m[0] == "Loyal service"]
+        if len(favours) >= SERVICE_STACK:
+            oldest = min(favours, key=lambda m: m[2])
+            oldest[2] = 12                       # refresh instead of stacking further
+        else:
+            self.add_opinion_modifier(target, actor.id, "Loyal service", SERVICE_OPINION, months=12)
+        return ActionResult(True, f"{name} appreciates your service.")
 
     def read_person(self, person):
         """What a conversation reveals about where someone stands."""

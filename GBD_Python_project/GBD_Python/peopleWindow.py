@@ -5,18 +5,21 @@ Opened from the top bar (People, C) or from a province's People button, which
 filters the list to that province.
 """
 
+import math
+
 import pygame
 
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
-from politics import CHARACTER_ACTIONS, PERSONALITY_NAMES
+from politics import AP_MAX, CHARACTER_ACTIONS, FACTION_DOMINANCE, PERSONALITY_NAMES
 
 PERSON_TYPES = {0: "Spy", 1: "Army", 2: "Engineer", 3: "Politician", 4: "Agitator", 5: "Notable"}
 FILTER_ACCENT = (70, 84, 104)
 FILTER_ON = (126, 104, 52)
 ACTION_ACCENT = (74, 98, 70)
 SELECTED_ROW = (126, 104, 52)
-ACTION_ORDER = ("talk", "approach", "convert", "recruit")
+ACTION_ORDER = ("talk", "approach", "convert", "recruit", "serve")
+PIE_GAP = 2          # px of panel showing between slices
 
 
 class PeopleWindow(LogisticsWindow):
@@ -28,6 +31,7 @@ class PeopleWindow(LogisticsWindow):
         self.province_id = 0
         self.selected_id = None
         self.last_result = None          # ActionResult of the last action, shown on the sheet
+        self.sheet_mode = "person"       # person | faction (the My faction overview)
 
     # --- State --------------------------------------------------------------
 
@@ -58,16 +62,30 @@ class PeopleWindow(LogisticsWindow):
     def set_filter(self, name) -> None:
         self.filter = name
         self._scroll["people_list"] = 0
+        self.sheet_mode = "faction" if name == "faction" else "person"
 
     def select(self, person_id) -> None:
         if person_id != self.selected_id:
             self.last_result = None
         self.selected_id = person_id
+        self.sheet_mode = "person"
+
+    def show_faction(self) -> None:
+        self.sheet_mode = "faction"
+        self.last_result = None
 
     def do_action(self, action, target) -> None:
         sim = self.game.simulation
         with sim.state_lock:
             self.last_result = self.politics().do_action(action, self.player(), target)
+
+    def serve_leader(self) -> None:
+        politics = self.politics()
+        player = self.player()
+        party = politics.party(player.party)
+        leader = self.people_manager().get_person(party.leader_id) if party is not None else None
+        if leader is not None:
+            self.do_action("serve", leader)
 
     def listed_people(self):
         manager = self.people_manager()
@@ -95,7 +113,10 @@ class PeopleWindow(LogisticsWindow):
     # --- Helpers ------------------------------------------------------------
 
     def _name(self, person):
-        return f"{person.name} {person.familyName}".strip() if person is not None else "-"
+        if person is None:
+            return "-"
+        title = f"{person.title} " if getattr(person, "title", "") else ""
+        return f"{title}{person.name} {person.familyName}".strip()
 
     def _province_name(self, province_id) -> str:
         province = self.game.map.get_province_by_id(province_id)
@@ -169,7 +190,8 @@ class PeopleWindow(LogisticsWindow):
         title = self.title_font.render(self._name(person), True, theme.PANEL_HEADER)
         screen.blit(title, (area.left, area.top))
         y = area.top + title.get_height() + 4
-        self._text(f"{PERSON_TYPES.get(person.type, '?')}, {PERSONALITY_NAMES.get(person.Personality, '?').lower()}, "
+        gender = "woman" if getattr(person, "gender", "m") == "f" else "man"
+        self._text(f"{PERSON_TYPES.get(person.type, '?')}, {PERSONALITY_NAMES.get(person.Personality, '?').lower()} {gender}, "
                    f"age {person.age}, from {self._province_name(person.home)}",
                    (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
         y += line_h
@@ -241,7 +263,8 @@ class PeopleWindow(LogisticsWindow):
             self._button(button, spec["label"], lambda a=action: self.do_action(a, person),
                          accent=ACTION_ACCENT, enabled=available)
             if available:
-                detail = spec["text"] if action == "talk" else f"{chance}% chance.  {spec['text']}"
+                cost = f"{spec['ap']} AP" + (f", {spec['ip']} IP" if spec["ip"] else "")
+                detail = f"{cost}.  {spec['text']}" if action == "talk" else f"{chance}%, {cost}.  {spec['text']}"
                 color = theme.PANEL_TEXT
             else:
                 detail, color = why, theme.PANEL_TEXT_DIM
@@ -264,6 +287,113 @@ class PeopleWindow(LogisticsWindow):
                 y += 2
                 self._text(text, (area.left, y), color, width=area.width)
                 y += line_h - 2
+
+    def _draw_pie(self, center, radius, slices):
+        """slices: [(value, color)]. Drawn clockwise from 12 o'clock with a PIE_GAP gap between slices."""
+        screen = self.graphics.screen
+        total = sum(value for value, _ in slices)
+        if total <= 0:
+            pygame.draw.circle(screen, theme.PANEL_EDGE_DARK, center, radius, 2)
+            return
+        angle = -math.pi / 2
+        cx, cy = center
+        for value, color in slices:
+            sweep = 2 * math.pi * value / total
+            if sweep <= 0:
+                continue
+            steps = max(2, int(sweep * radius / 4))
+            points = [center] + [(cx + radius * math.cos(angle + sweep * i / steps),
+                                  cy + radius * math.sin(angle + sweep * i / steps)) for i in range(steps + 1)]
+            pygame.draw.polygon(screen, color, points)
+            angle += sweep
+        # Gaps: panel-coloured spokes on every slice edge, so touching colours never blend.
+        if len([s for s in slices if s[0] > 0]) > 1:
+            angle = -math.pi / 2
+            for value, _ in slices:
+                end = (cx + radius * math.cos(angle), cy + radius * math.sin(angle))
+                pygame.draw.line(screen, theme.PANEL_SECTION, center, end, PIE_GAP)
+                angle += 2 * math.pi * value / total
+
+    def _draw_faction(self, area, politics, player):
+        """My faction: who leads it, how strong it is, your points, and the nation's factions as a pie."""
+        screen = self.graphics.screen
+        font = self.graphics.ui_font
+        line_h = font.get_linesize() + 4
+        faction = politics.faction(player.faction)
+        if faction is None:
+            self._text("You belong to no faction.", (area.left + 4, area.top + 4), theme.PANEL_TEXT_DIM)
+            return
+        party = politics.party(faction.party)
+        pm = self.people_manager()
+        title = self.title_font.render(faction.name, True, theme.PANEL_HEADER)
+        screen.blit(title, (area.left, area.top))
+        y = area.top + title.get_height() + 4
+        self._text(f"{party.name}.  {faction.text}", (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
+        y += line_h
+        leader = pm.get_person(faction.leader_id)
+        members = sum(1 for p in pm.people_list[1:] if p is not None and p.alive and p.faction == faction.id)
+        share = politics.faction_share(faction.id)
+        self._text(f"Leader: {self._name(leader)}    Members: {members}    Strength: {share * 100:.0f}% of the nation",
+                   (area.left, y), theme.PANEL_TEXT, width=area.width)
+        y += line_h
+        if share > FACTION_DOMINANCE:
+            self._text(f"Other factions resent your faction's size: {-(share - FACTION_DOMINANCE) * 100:+.0f} opinion.",
+                       (area.left, y), WARN, width=area.width)
+            y += line_h
+        y += 4
+
+        # Points and where they come from.
+        nation_politics = politics.nation_politics(player.nation)
+        head = pm.get_person(nation_politics.head_of_state) if nation_politics is not None else None
+        regard = politics.opinion(head, player) if head is not None and head.id != player.id else 0
+        self._text(f"Action points  {int(player.action_points)} / {AP_MAX}   (+{politics.ap_per_day(player):.1f} a day "
+                   f"from your politics skill {player.skill_politics})", (area.left, y), theme.PANEL_TEXT, width=area.width)
+        y += line_h
+        self._text(f"Influence  {int(player.influence_points)}   (+{politics.ip_per_day(player):.1f} a day: "
+                   f"faction strength x the President's opinion of you, {regard:+d})",
+                   (area.left, y), theme.PANEL_TEXT, width=area.width)
+        y += line_h + 4
+        leader_of_party = pm.get_person(party.leader_id) if party is not None else None
+        available, why = politics.action_available("serve", player, leader_of_party) if leader_of_party else (False, "")
+        spec = CHARACTER_ACTIONS["serve"]
+        button = pygame.Rect(area.left, y, 190, line_h + 2)
+        self._button(button, "Serve the party leader", self.serve_leader, accent=ACTION_ACCENT, enabled=available)
+        detail = (f"{spec['ap']} AP. {self._name(leader_of_party)} thinks better of you (+10, up to 3 favours)."
+                  if available else why)
+        self._text(detail, (button.right + 10, y + 2), theme.PANEL_TEXT if available else theme.PANEL_TEXT_DIM,
+                   width=area.right - button.right - 10)
+        y += line_h + 8
+        if self.last_result is not None:
+            self._text(self.last_result.message, (area.left, y), GOOD if self.last_result.success else WARN,
+                       width=area.width)
+            y += line_h
+        y += 4
+
+        # Pie of every faction in the nation, legend grouped by party.
+        theme.draw_header_bar(screen, pygame.Rect(area.left, y, area.width, line_h + 2), "Strength of the factions", font)
+        y += line_h + 10
+        strengths = politics.faction_strengths(player.nation)
+        factions = [politics.faction(fid) for fid in sorted(strengths)]
+        total = sum(strengths.values()) or 1
+        radius = max(30, min((area.bottom - y) // 2 - 6, area.width // 5))
+        center = (area.left + radius + 8, y + radius + 4)
+        self._draw_pie(center, radius, [(strengths[f.id], f.color) for f in factions])
+        lx = center[0] + radius + 24
+        ly = y
+        swatch = font.get_linesize() - 4
+        for party_id in (nation_politics.parties if nation_politics is not None else []):
+            self._text(politics.party(party_id).name, (lx, ly), theme.PANEL_HEADER, width=area.right - lx)
+            ly += line_h
+            for f in factions:
+                if f.party != party_id:
+                    continue
+                pygame.draw.rect(screen, f.color, (lx + 6, ly + 3, swatch, swatch), border_radius=2)
+                mine = "  (yours)" if f.id == player.faction else ""
+                self._text(f"{f.name}{mine}", (lx + swatch + 14, ly), theme.PANEL_TEXT, width=area.right - lx - swatch - 80)
+                self._text(f"{strengths[f.id] * 100 / total:.0f}%", (area.right - 60, ly), theme.PANEL_TEXT,
+                           width=56, align="right")
+                ly += line_h
+            ly += 4
 
     # --- Entry points -------------------------------------------------------
 
@@ -307,7 +437,8 @@ class PeopleWindow(LogisticsWindow):
 
         title = self.title_font.render("People", True, theme.PANEL_HEADER)
         screen.blit(title, (rect.left + 14, rect.top + 10))
-        you = f"You: {self._name(player)}, {politics.party_name(player.party)} - {politics.faction_name(player.faction)}"
+        you = (f"You: {self._name(player)}, {politics.party_name(player.party)} - {politics.faction_name(player.faction)}"
+               f"     Action points {int(player.action_points)}/{AP_MAX}     Influence {int(player.influence_points)}")
         self._text(you, (rect.left + 30 + title.get_width(), rect.top + 14), theme.PANEL_TEXT_DIM,
                    width=rect.width - title.get_width() - 140)
         quit_rect = pygame.Rect(rect.right - 74, rect.top + 8, 62, title.get_height() + 4)
@@ -328,4 +459,11 @@ class PeopleWindow(LogisticsWindow):
         list_rect = pygame.Rect(inner.left, inner.top, int(inner.width * 0.50), inner.height)
         sheet_rect = pygame.Rect(list_rect.right + pad, inner.top, inner.right - list_rect.right - pad, inner.height)
         self._draw_list(self._box(list_rect, f"Characters ({len(people)})"), people, politics, player)
-        self._draw_sheet(self._box(sheet_rect, "Character"), selected, politics, player)
+        if self.sheet_mode == "faction":
+            self._draw_faction(self._box(sheet_rect, "My faction"), politics, player)
+        else:
+            body = self._box(sheet_rect, "Character")
+            if self.filter == "faction":
+                back = pygame.Rect(body.right - 130, body.top, 130, self.graphics.ui_font.get_linesize() + 6)
+                self._button(back, "Faction overview", self.show_faction, accent=FILTER_ACCENT)
+            self._draw_sheet(body, selected, politics, player)
