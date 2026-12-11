@@ -105,7 +105,7 @@ If time runs short, cut river boats first, then the number of events _(proposed)
 
 - `__main__.py` calls `game.draw()`, which doesn't exist.
 - The simulation thread shares data with drawing without full locking.
-- Combat functions are empty.
+- Combat (combat.py) is a first pass: ammo only refills from arsenals in the same province (columns and trains carry none yet).
 - Manual assignments reject non-automatic trains.
 - Two tests fail on an outdated fake army.
 - Check that supply use during every hour of rest is intended.

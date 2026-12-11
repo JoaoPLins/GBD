@@ -11,6 +11,7 @@ from equipment import load_equipment
 from nations import Nation
 from politics import PoliticsManager, War
 from events import EventManager
+from combat import CombatManager
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -126,6 +127,8 @@ class Simulation(threading.Thread):
 			if hasattr(unit, "officers"):         # tests may use stand-in units
 				self.update_leadership(unit)
 		self.start_logistics()
+		self.combat = CombatManager(self)
+		self.combat.issue_basic_load(self._all_units())
 		self.nation_ais = create_nation_ais(self)
 
 		self.debug_logistics()
@@ -212,11 +215,11 @@ class Simulation(threading.Thread):
 		self._process_movements()
 		self._process_train_movements()
 		self.Unit_spotting()
+		with self._state_lock:
+			self.combat.tick()
 		self.Unit_tick()
 		self.train_tick()
 		self.Autonumous_logi()
-
-		#self.combat()
 
 	#this might require a name change
 	def _process_mobilization(self) -> None:
@@ -508,6 +511,13 @@ class Simulation(threading.Thread):
 				return False
 
 			next_province_id = movement[1]
+			if getattr(unit, "type", None) == 4 and next_province_id in self.blocked_for(unit.nation):
+				# A supply column won't march into enemy-held land: stop; its order finds another way.
+				del self.moviment_list[movement_idx]
+				del self.moviment_time[timer_idx]
+				unit.status = 1
+				unit.counter = 0
+				return False
 			if unit.is_spotted():
 				for spotter_id in list(unit.return_spoted_by()):
 					unit_looking = self._find_unit_by_id(spotter_id)
@@ -516,8 +526,7 @@ class Simulation(threading.Thread):
 							unit.spoted_by.remove(spotter_id)
 						continue
 					if unit_looking.location == next_province_id:
-						#maybe fire battle, lets see for now 
-						print("hi, battle may occur to be implemented")
+						pass   # marching into the spotter: combat.CombatManager.find_battles opens the battle
 					elif unit.location == unit_looking.location:
 						print("unit see the other unit running away")
 					else:
@@ -527,8 +536,10 @@ class Simulation(threading.Thread):
 						print(f"{unit_looking.name} no longer spots {unit.name} after it moved to province {next_province_id}.")
 				for aspoted in unit.units_spoted:
 					theUnit = self._find_unit_by_id(aspoted)
+					if theUnit is None:
+						continue
 					if theUnit.location == next_province_id:
-						print("wow a battle might start! cool.")
+						pass   # combat.CombatManager.find_battles opens the battle
 					elif theUnit.location == unit.location:
 						print(f"{unit.name} is still spotting {theUnit.name} after it moved to province {next_province_id} running away.")
 					else:
@@ -581,6 +592,13 @@ class Simulation(threading.Thread):
 				return False
 
 			next_province_id = movement[1]
+			if next_province_id in self.blocked_for(getattr(train, "nation", None)):
+				# The line ahead fell to the enemy: stop here; its order finds another way or fails.
+				del self.train_moviment_list[movement_idx]
+				del self.train_moviment_time[timer_idx]
+				train.status = 0
+				train.route = []
+				return False
 			train.location = next_province_id
 			del movement[1]
 
@@ -1886,6 +1904,20 @@ class Simulation(threading.Thread):
 				return True
 		return False
 
+	def blocked_for(self, nation_tag):
+		"""Province ids held by nations at war with nation_tag: supply never goes through them."""
+		wars = tuple(w.id for w in self.wars if w.active)
+		if not wars or not nation_tag:
+			return frozenset()
+		key = (self._get_root_nation_tag(nation_tag), wars, getattr(self.game_map, "control_version", 0))
+		cache = self.__dict__.setdefault("_blocked_cache", {})
+		if key not in cache:
+			if len(cache) > 32:
+				cache.clear()
+			cache[key] = frozenset(p.province_id for p in self.game_map.provinceObjects
+								   if not p.iswater and self.at_war(p.controller, nation_tag))
+		return cache[key]
+
 	def _all_units(self):
 		units = []
 		for army in self.armies.values():
@@ -1900,6 +1932,32 @@ class Simulation(threading.Thread):
 		group_id = (max(numeric) + 1) if numeric else f"{nation_tag}_army"
 		self.armies[group_id] = UnitGroup(group_id, nation_tag)
 		return self.armies[group_id]
+
+	def remove_unit(self, unit):
+		"""Strike a unit off (it surrendered or was disbanded): out of its army, the order of
+		battle (its own units go to its parent), movement queues and supply orders."""
+		with self._state_lock:
+			parent = self.oob_parent(unit.id)
+			children = list(getattr(unit, "subordinate_units_ids", None) or [])
+			for group in self.armies.values():
+				if unit.id in group.units:
+					group.remove_unit(unit.id)
+			for other in self._all_units():
+				subordinates = getattr(other, "subordinate_units_ids", None)
+				if subordinates and unit.id in subordinates:
+					subordinates.remove(unit.id)
+			if parent is not None:
+				parent.subordinate_units_ids.extend(c for c in children if c not in parent.subordinate_units_ids)
+			for lst in (self.moviment_list, self.moviment_time, self.mobilization_queue):
+				lst[:] = [entry for entry in lst if not entry or entry[0] != unit.id]
+			for other in self._all_units():
+				if unit.id in getattr(other, "units_spoted", []):
+					other.pop_the_unit_from_unit_spoted(unit.id)
+				if unit.id in getattr(other, "spoted_by", []):
+					other.spoted_by.remove(unit.id)
+			for manager in self.logistic_man:
+				for key in ("logistics_unit_id", "destination_unit_id"):
+					manager._cancel_open_assignments_for(manager.manual_logistics_assignments, key, unit.id, "unit-gone")
 
 	def transfer_unit(self, unit, nation_tag):
 		"""Hand a unit to another nation (a defection or a rising)."""
@@ -2121,6 +2179,10 @@ class Simulation(threading.Thread):
 			destination_province = self.game_map.get_province_by_id(destination_province_id)
 			if destination_province is None or self._is_water_province(destination_province):
 				return []
+			# Supply columns keep out of enemy-held provinces.
+			blocked = self.blocked_for(unit.nation) if getattr(unit, "type", None) == 4 else frozenset()
+			if destination_province_id in blocked:
+				return []
 
 			open_heap = []
 			heapq.heappush(open_heap, (0, start_province_id))
@@ -2140,7 +2202,7 @@ class Simulation(threading.Thread):
 
 				for neighbor in province.get("nearby_provinces", []):
 					neighbor_province = self.game_map.get_province_by_id(neighbor)
-					if neighbor_province is None or self._is_water_province(neighbor_province):
+					if neighbor_province is None or self._is_water_province(neighbor_province) or neighbor in blocked:
 						continue
 
 					tentative_cost = g_cost[current] + 1
@@ -2210,7 +2272,8 @@ class Simulation(threading.Thread):
 			if destination_province is None:
 				return []
 
-			path = self.game_map.find_rail_path(start_province_id, destination_province_id)
+			path = self.game_map.find_rail_path(start_province_id, destination_province_id,
+												blocked=self.blocked_for(getattr(train, "nation", None)))
 			if len(path) < 2:
 				return []
 
@@ -2620,10 +2683,20 @@ class logisticsManager:
 		self._logistics_assignment_counter += 1
 		return f"{self.nation}-LOGI-{self._logistics_assignment_counter}"
 
+	def _blocked(self):
+		"""Enemy-held provinces supply must avoid (none for stand-in simulations)."""
+		blocked_for = getattr(self.simulation, "blocked_for", None)
+		return blocked_for(self.nation) if blocked_for is not None else frozenset()
+
 	def _rail_path_exists(self, source_province_id, destination_province_id):
 		if self.simulation is None:
 			return False
-		path = self.simulation.game_map.find_rail_path(source_province_id, destination_province_id)
+		blocked = self._blocked()
+		game_map = self.simulation.game_map
+		if blocked:
+			path = game_map.find_rail_path(source_province_id, destination_province_id, blocked=blocked)
+		else:
+			path = game_map.find_rail_path(source_province_id, destination_province_id)
 		return len(path) > 1
 
 	def _is_train_automatic(self, train):
@@ -3662,7 +3735,11 @@ class logisticsManager:
 		if assignment["phase"] == "to_source":
 			if int(getattr(logistics_unit, "location", 0) or 0) != source:
 				if self.simulation._find_movement_index(logistics_unit.id) is None:
-					self.simulation.pathing(logistics_unit.id, source)
+					if not self.simulation.pathing(logistics_unit.id, source):
+						assignment["status"] = "failed"
+						assignment["reason"] = "no-safe-route"
+						self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: no route to source {source} clear of the enemy")
+						return
 					self._debug(f"Logistics assignment {assignment.get('assignment_id')} pathing unit {logistics_unit.id} to source {source}")
 				assignment["status"] = "active"
 				return
@@ -3726,7 +3803,11 @@ class logisticsManager:
 			current_location = int(getattr(logistics_unit, "location", 0) or 0)
 			if current_location != destination:
 				if self.simulation._find_movement_index(logistics_unit.id) is None:
-					self.simulation.pathing(logistics_unit.id, destination)
+					if not self.simulation.pathing(logistics_unit.id, destination):
+						assignment["status"] = "failed"
+						assignment["reason"] = "no-safe-route"
+						self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: no route to destination {destination} clear of the enemy")
+						return
 					self._debug(f"Logistics assignment {assignment.get('assignment_id')} pathing unit {logistics_unit.id} to destination {destination}")
 				assignment["status"] = "active"
 				return

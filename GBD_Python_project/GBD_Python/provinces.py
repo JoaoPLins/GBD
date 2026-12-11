@@ -19,6 +19,7 @@ class building:
         self.building_type = building_type
         self.province_id = province_id
         self.health = 100
+        self.repair_wait = 0      # days before repairs start after a battle (combat.py)
         self.production = random.randint(50,100) #this is the production effitiency of the building, it will be used to calculate productionlevel of the buidling will depend on the charcter but for now it is not implemented.
         self.charcter_id = 0 #this will be the id of the one managing this building, they will influence the production of the building and the province,and the loyalty as well. but for now it is not implemented.
         self.building_level = 1 #this is the level of the building, it will influence the production of the building and the province, but for now it is not implemented.
@@ -50,7 +51,8 @@ class building:
         return BUILDING_NAMES.get(self.building_type, f"Building {self.building_type}")
 
     def production_factor(self):
-        return self.building_level * (self.production / 100)
+        # A shelled building makes less until it is repaired (combat.CombatManager.repair_buildings).
+        return self.building_level * (self.production / 100) * (getattr(self, "health", 100) / 100)
 
     def military_output_points(self):
         """Military industry output per day, shared between ammo and equipment."""
@@ -373,6 +375,20 @@ class Province:
     def kill_soldiers(self, soldiers):
         self.province_soldiers -= soldiers
     
+    def take_ammo(self, amount):
+        """Take up to amount of ammo from the buildings' stores; returns what was taken."""
+        taken = 0
+        for building in self.buildings:
+            if taken >= amount:
+                break
+            stored = int(getattr(building, "ammo_storage", 0) or 0)
+            take = min(stored, amount - taken)
+            if take > 0:
+                building.ammo_storage = stored - take
+                taken += take
+        self.ammo = sum(int(getattr(b, "ammo_storage", 0) or 0) for b in self.buildings)
+        return taken
+
     def transfer_suply(self, suply):
         self.suply -= suply        
 

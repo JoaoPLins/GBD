@@ -6,6 +6,7 @@ from shapely.geometry import Polygon as ShapelyPolygon
 from shapely.ops import unary_union
 
 import uiTheme as theme
+import combat
 from politics import AP_MAX
 from ranks import rank_name
 from logisticsWindow import LogisticsWindow
@@ -13,6 +14,8 @@ from industryWindow import IndustryWindow
 from politicsWindow import PoliticsWindow
 from peopleWindow import PeopleWindow
 from hqWindow import HQWindow
+from battlePanel import BattlePanel
+from warWindow import WarWindow
 from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
 
@@ -78,6 +81,8 @@ class Graphics:
         self.people_window = PeopleWindow(self)
         self.event_window = EventWindow(self)
         self.hq_window = HQWindow(self)
+        self.battle_panel = BattlePanel(self)
+        self.war_window = WarWindow(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
         # Load base map if available
@@ -1233,6 +1238,15 @@ class Graphics:
             corner = max(6, counter_h // 5)
             pygame.draw.polygon(self.screen, (200, 46, 36), [(rect.right - corner, rect.top), (rect.right - 1, rect.top), (rect.right - 1, rect.top + corner)])
 
+        # In battle: crossed swords in the top-right corner.
+        sim = getattr(self.game, "simulation", None)
+        if sim is not None and getattr(sim, "combat", None) is not None and sim.combat.in_battle(unit.id):
+            size = max(6, counter_h // 4)
+            x0, y0 = rect.right - size - pad, rect.top + pad + (max(6, counter_h // 5) if getattr(unit, "out_of_supply", False) else 0)
+            for start, end in (((x0, y0), (x0 + size, y0 + size)), ((x0 + size, y0), (x0, y0 + size))):
+                pygame.draw.line(self.screen, (24, 22, 20), start, end, 4)
+                pygame.draw.line(self.screen, (236, 196, 72), start, end, 2)
+
         # Organisation bar along the bottom.
         bar_rect = pygame.Rect(rect.left + pad, rect.bottom - pad - bar_h, rect.width - pad * 2, bar_h)
         pygame.draw.rect(self.screen, (24, 22, 20), bar_rect)
@@ -1703,7 +1717,12 @@ class Graphics:
             blit_fitted_text(f"Fuel: {getattr(unit, 'fuel', 0)}", data_y + (line_h * 12))
             blit_fitted_text(f"Sup Rate: {getattr(unit, 'suply_consumption', 0)}/day", data_y + (line_h * 13))
             blit_fitted_text(f"Ammo Rate: {getattr(unit, 'ammo_consumption', 0)}", data_y + (line_h * 14))
-            blit_fitted_text(f"Fuel Rate: {getattr(unit, 'suply_fuel_consumption', 0)}", data_y + (line_h * 15))
+            battle_text = f"Losses: {getattr(unit, 'losses', 0)}"
+            battle = sim.combat.battle_of(unit.id) if getattr(sim, "combat", None) is not None else None
+            if battle is not None:
+                stance = combat.STANCE_NAMES.get(battle.stance.get(unit.id), "deciding")
+                battle_text += f"  |  In battle: {stance} at {battle.distance}"
+            blit_fitted_text(battle_text, data_y + (line_h * 15))
             blit_fitted_text(f"Vehicles: {getattr(unit, 'transport_V', 0)}", data_y + (line_h * 16))
             blit_fitted_text(f"Horse Wagons: {getattr(unit, 'transport_H', 0)}", data_y + (line_h * 17))
             blit_fitted_text(f"Logistic value: {getattr(unit, 'logistics_value', 0)}", data_y + (line_h * 18))
@@ -2178,10 +2197,13 @@ class Graphics:
         self.draw_units()
 
         # Map mode buttons and legend (hidden under the logistics window).
-        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open:
+        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open:
             self._map_mode_button_rects = []
         else:
             self._draw_map_mode_bar()
+
+        # Battle panel on the left while the selected unit is fighting (under the windows).
+        self.battle_panel.draw()
 
         # Logistics window (over the map, beside the side panel) and its button.
         self.logistics_window.draw_open_button()
@@ -2189,11 +2211,13 @@ class Graphics:
         self.politics_window.draw_open_button()
         self.people_window.draw_open_button()
         self.hq_window.draw_open_button()
+        self.war_window.draw_open_button()
         self.logistics_window.draw()
         self.industry_window.draw()
         self.politics_window.draw()
         self.people_window.draw()
         self.hq_window.draw()
+        self.war_window.draw()
 
         # Draw UI on top of all world elements
         self._draw_ui_overlay()
