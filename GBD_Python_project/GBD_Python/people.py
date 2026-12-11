@@ -293,7 +293,7 @@ class People:
         self.skill_politics = 0 # calculates base on the type of class.
         self.skill_admin = 0 # calculates base on the type of class.
         self.Personality = Personality # 1 for aggressive, 2 for defensive, 3 for balanced, 4 for opportunistic 0 for player
-        self.workethic = 0 #1-100 it defines if whenever the person is in power they will recruit good people or firends, if the value low friends, if the value is lower and the charver is opportnisitic it will put people that will setrenghten their position, if the work ethic is high it will find the best person to the job. 
+        self.workethic = random.randint(1, 100) #1-100 it defines if whenever the person is in power they will recruit good people or firends, if the value low friends, if the value is lower and the charver is opportnisitic it will put people that will setrenghten their position, if the work ethic is high it will find the best person to the job. 
         self.playerInfo = 0 #starts at 0 goes up to 100
         self.AIinfo = 0 #starts at 0 goes up to 100(TBI)
         self.location = home # current location of the person, starts at home province

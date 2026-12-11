@@ -253,6 +253,10 @@ class Province:
     def military_output_points(self):
         return sum(b.military_output_points() for b in self.buildings)
 
+    def daily_food_estimate(self):
+        """Food the province's farms make in a day (what feeds militia at home)."""
+        return sum(int(50 * b.production_factor()) for b in self.buildings if b.building_type == 4)
+
     def daily_production_estimate(self, equipment_types):
         """What this province makes in a day: supply, ammo, and pieces per equipment id."""
         points = self.military_output_points()

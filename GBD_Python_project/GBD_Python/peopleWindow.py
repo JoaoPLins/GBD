@@ -11,6 +11,7 @@ import pygame
 
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
+from ranks import rank_name
 from politics import (AP_MAX, CHARACTER_ACTIONS, FACTION_DOMINANCE, LOBBY_LEADER_AP_PER_DAY,
                       PERSONALITY_NAMES)
 
@@ -20,7 +21,6 @@ FILTER_ON = (126, 104, 52)
 ACTION_ACCENT = (74, 98, 70)
 SELECTED_ROW = (126, 104, 52)
 ACTION_ORDER = ("talk", "approach", "convert", "recruit")
-PIE_GAP = 2          # px of panel showing between slices
 
 
 class PeopleWindow(LogisticsWindow):
@@ -225,11 +225,13 @@ class PeopleWindow(LogisticsWindow):
                 ("Loyalty to state", str(person.loyalty) if known else "?",
                  (GOOD if person.loyalty >= 60 else WARN if person.loyalty >= 35 else BAD) if known else theme.PANEL_TEXT_DIM),
                 ("Party loyalty", str(person.party_loyalty) if known else "?", theme.PANEL_TEXT if known else theme.PANEL_TEXT_DIM),
-                ("You know", f"{min(100, person.playerInfo)}%", theme.PANEL_TEXT)]
+                ("You know", f"{min(100, person.playerInfo)}%", theme.PANEL_TEXT),
+                ("Work ethic", str(person.workethic) if known else "?", theme.PANEL_TEXT if known else theme.PANEL_TEXT_DIM)]
         right = [("Army", str(person.skill_army), theme.PANEL_TEXT),
                  ("Politics", str(person.skill_politics), theme.PANEL_TEXT),
                  ("Administration", str(person.skill_admin), theme.PANEL_TEXT),
-                 ("Engineering", str(person.skill_engineer), theme.PANEL_TEXT)]
+                 ("Engineering", str(person.skill_engineer), theme.PANEL_TEXT),
+                 ("Rank", rank_name(person.rank) or ("Cadet" if person.type == 1 else "-"), theme.PANEL_TEXT)]
         for i, ((l_label, l_value, l_color), (r_label, r_value, r_color)) in enumerate(zip(left, right)):
             self._stat(l_label, l_value, (area.left, y + i * line_h), col_w, l_color)
             self._stat(r_label, r_value, (area.left + col_w + 12, y + i * line_h), col_w, r_color)
@@ -303,32 +305,6 @@ class PeopleWindow(LogisticsWindow):
                 y += 2
                 self._text(text, (area.left, y), color, width=area.width)
                 y += line_h - 2
-
-    def _draw_pie(self, center, radius, slices):
-        """slices: [(value, color)]. Drawn clockwise from 12 o'clock with a PIE_GAP gap between slices."""
-        screen = self.graphics.screen
-        total = sum(value for value, _ in slices)
-        if total <= 0:
-            pygame.draw.circle(screen, theme.PANEL_EDGE_DARK, center, radius, 2)
-            return
-        angle = -math.pi / 2
-        cx, cy = center
-        for value, color in slices:
-            sweep = 2 * math.pi * value / total
-            if sweep <= 0:
-                continue
-            steps = max(2, int(sweep * radius / 4))
-            points = [center] + [(cx + radius * math.cos(angle + sweep * i / steps),
-                                  cy + radius * math.sin(angle + sweep * i / steps)) for i in range(steps + 1)]
-            pygame.draw.polygon(screen, color, points)
-            angle += sweep
-        # Gaps: panel-coloured spokes on every slice edge, so touching colours never blend.
-        if len([s for s in slices if s[0] > 0]) > 1:
-            angle = -math.pi / 2
-            for value, _ in slices:
-                end = (cx + radius * math.cos(angle), cy + radius * math.sin(angle))
-                pygame.draw.line(screen, theme.PANEL_SECTION, center, end, PIE_GAP)
-                angle += 2 * math.pi * value / total
 
     def _draw_faction(self, area, politics, player):
         """My faction: who leads it, how strong it is, your points, and the nation's factions as a pie."""

@@ -53,7 +53,8 @@ class Unit:
         self.unit_full_suply = False
         self.unit_full_ammo = False
         self.ammo = 0
-        self.officers = []
+        self.officers = []         # ids of the people serving as officers under the commander (Simulation.add_officer)
+        self.leadership = 0        # 0-100 from the commander and officers (Simulation.update_leadership)
         self.guns = 0 #arty cannon 
         self.fuel_horse = 0
         self.fuel = 0

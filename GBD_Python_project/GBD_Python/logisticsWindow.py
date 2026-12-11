@@ -6,6 +6,7 @@ down; the planner serves rows nearer the top first when trains, logistics
 companies or hub stock run short.
 """
 
+import math
 from typing import Callable, Optional
 
 import pygame
@@ -13,6 +14,7 @@ import pygame
 import uiTheme as theme
 
 TARGET_STEP = 500
+PIE_GAP = 2          # px of panel showing between pie slices
 ROW_ACCENT_UP = (74, 98, 70)
 ROW_ACCENT_DOWN = (104, 90, 62)
 CANCEL_ACCENT = (128, 58, 48)
@@ -55,7 +57,7 @@ class LogisticsWindow:
         """Open or close; only one of the big windows is open at a time."""
         self.open = not self.open
         if self.open:
-            for name in ("logistics_window", "industry_window", "politics_window", "people_window", "oob_window"):
+            for name in ("logistics_window", "industry_window", "politics_window", "people_window", "hq_window"):
                 other = getattr(self.graphics, name, None)
                 if other is not None and other is not self:
                     other.close()
@@ -188,6 +190,32 @@ class LogisticsWindow:
             thumb_h = max(16, track.height * visible // len(rows))
             thumb_y = track.top + (track.height - thumb_h) * offset // max_offset
             pygame.draw.rect(screen, theme.PANEL_HEADER, (track.left, thumb_y, 6, thumb_h))
+
+    def _draw_pie(self, center, radius, slices):
+        """slices: [(value, color)]. Drawn clockwise from 12 o'clock with a PIE_GAP gap between slices."""
+        screen = self.graphics.screen
+        total = sum(value for value, _ in slices)
+        if total <= 0:
+            pygame.draw.circle(screen, theme.PANEL_EDGE_DARK, center, radius, 2)
+            return
+        angle = -math.pi / 2
+        cx, cy = center
+        for value, color in slices:
+            sweep = 2 * math.pi * value / total
+            if sweep <= 0:
+                continue
+            steps = max(2, int(sweep * radius / 4))
+            points = [center] + [(cx + radius * math.cos(angle + sweep * i / steps),
+                                  cy + radius * math.sin(angle + sweep * i / steps)) for i in range(steps + 1)]
+            pygame.draw.polygon(screen, color, points)
+            angle += sweep
+        # Gaps: panel-coloured spokes on every slice edge, so touching colours never blend.
+        if len([s for s in slices if s[0] > 0]) > 1:
+            angle = -math.pi / 2
+            for value, _ in slices:
+                end = (cx + radius * math.cos(angle), cy + radius * math.sin(angle))
+                pygame.draw.line(screen, theme.PANEL_SECTION, center, end, PIE_GAP)
+                angle += 2 * math.pi * value / total
 
     def _arrow_hook(self, manager, kind, item_id, all_ids, rank, total):
         def hook(row_rect, cols):

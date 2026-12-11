@@ -373,7 +373,7 @@ class Game:
                         continue
                     if self.graphics.people_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
-                    if self.graphics.oob_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                    if self.graphics.hq_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     self.graphics.scroll_people_overlay(event.y * -3)
             elif event.type == pygame.MOUSEBUTTONDOWN:
@@ -406,10 +406,10 @@ class Game:
                     continue
                 if people_window.rect is not None and people_window.rect.collidepoint(event.pos):
                     continue
-                oob_window = self.graphics.oob_window
-                if event.button == 1 and oob_window.handle_click(*event.pos):
+                hq_window = self.graphics.hq_window
+                if event.button == 1 and hq_window.handle_click(*event.pos):
                     continue
-                if oob_window.rect is not None and oob_window.rect.collidepoint(event.pos):
+                if hq_window.rect is not None and hq_window.rect.collidepoint(event.pos):
                     continue
                 if event.button == 1 and self.graphics.handle_map_mode_click(*event.pos):
                     continue
@@ -601,8 +601,8 @@ class Game:
                 if people_rect is not None and people_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
-                oob_rect = self.graphics.oob_window.rect
-                if oob_rect is not None and oob_rect.collidepoint(event.pos) and not self._drag_select_active:
+                hq_rect = self.graphics.hq_window.rect
+                if hq_rect is not None and hq_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
                 if event.button == 1 and self._drag_select_active:
@@ -749,10 +749,10 @@ class Game:
                     self.graphics.people_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.people_window.open:
                     self.graphics.people_window.close()
-                elif event.key == pygame.K_o:
-                    self.graphics.oob_window.toggle()
-                elif event.key == pygame.K_ESCAPE and self.graphics.oob_window.open:
-                    self.graphics.oob_window.close()
+                elif event.key == pygame.K_h:
+                    self.graphics.hq_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.hq_window.open:
+                    self.graphics.hq_window.close()
                 elif event.key == pygame.K_TAB:
                     self.graphics.cycle_map_mode()
                 elif event.key == pygame.K_F3:

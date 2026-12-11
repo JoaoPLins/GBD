@@ -51,7 +51,7 @@ def test_under_ranked_officers_need_promoting(sim):
     player.action_points, player.influence_points = 10, 500
     unit = sim._find_unit_by_id("unit5")
     needed = sim.required_rank(unit)
-    officer = next(p for p in sim.commander_candidates(unit) if p.Unit in (0, None, ""))
+    officer = next(p for p in sim.commander_candidates(unit) if p.Unit == "unit1")       # Main HQ staff
     ranks.set_rank(officer, max(0, needed - 1))
     if needed > 0:
         ok, why = quiet(sim.appoint_commander, unit.id, officer.id, by=player)

@@ -14,7 +14,13 @@ def quiet(fn, *args, **kwargs):
 def test_tree_starts_at_main_hq(sim):
     rows = sim.oob_tree("URU")
     assert rows[0][0].name == "Main HQ" and rows[0][1] == 0
-    assert all(depth == 1 for _, depth in rows[1:])
+    home = next(u for u, _ in rows if u.name == "Home Army HQ")
+    assert sim.oob_parent(home.id).name == "Main HQ"
+    for unit, depth in rows[1:]:
+        if unit.type == 6:
+            assert sim.oob_parent(unit.id) is home and depth == 2       # militia under the Home Army
+        elif unit.id != home.id:
+            assert depth == 1
     assert {u.id for u, _ in rows} == {u.id for u in sim._all_units() if u.nation == "URU"}
 
 
@@ -46,11 +52,11 @@ def test_appoint_and_relieve_commanders(sim):
     ok, _ = quiet(sim.appoint_commander, unit.id, candidate.id, by=player)
     assert ok and unit.leader_id == candidate.id and candidate.Unit == unit.id
     assert player.action_points == 4 and player.influence_points == 200 - cost
-    assert old.Unit == 0
+    assert old.Unit == "unit1" and old.id in sim._find_unit_by_id("unit1").officers    # back to the staff
     assert ("Relieved me of command", -20) in sim.politics.opinion_breakdown(old, player)
     assert ("Gave me a command", 10) in sim.politics.opinion_breakdown(candidate, player)
     ok, _ = quiet(sim.relieve_commander, unit.id, by=player)
-    assert ok and unit.leader_id == 0 and candidate.Unit == 0
+    assert ok and unit.leader_id == 0 and candidate.Unit == "unit1"
     assert player.influence_points == 200 - 2 * cost
     # The player's own HQ can't be handed to someone else.
     assert not quiet(sim.appoint_commander, "unit1", sim.commander_candidates(sim._find_unit_by_id("unit1"))[0].id,

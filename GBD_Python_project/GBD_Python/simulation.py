@@ -11,6 +11,7 @@ from equipment import load_equipment
 from nations import Nation
 from politics import PoliticsManager, War
 from events import EventManager
+from guards import place_guard_units
 import ranks
 from units import UnitGroup, create_unit
 
@@ -19,6 +20,13 @@ COMMAND_CHANGE_AP = 1
 APPOINTED_OPINION = 10
 RELIEVED_OPINION = -20
 # Raising a unit costs influence: UNIT_IP_BASE + target size / UNIT_IP_PER_MEN, x1.5 for artillery.
+# Officers: one per OFFICER_MEN men in a unit (HQs: per HQ_OFFICER_MEN men commanded).
+OFFICER_MEN = 100
+HQ_OFFICER_MEN = 200
+OFFICER_INFLUENCE = 1         # a commander's influence per officer under him
+OFFICER_OPINION = 5           # an officer's opinion of his commander
+OFFICER_REQUEST_CHANCE = 0.5  # a month, for a commander short of officers
+HOME_ARMY_HQ_NAME = "Home Army HQ"
 UNIT_IP_BASE = 5
 UNIT_IP_PER_MEN = 50
 UNIT_IP_TYPE_FACTOR = {3: 1.5}
@@ -87,8 +95,14 @@ class Simulation(threading.Thread):
 		self.politics.setup_people(self.people_manager, self.game_map)
 		self.events = EventManager(self)
 		self.set_player_job()
+		self.guards = place_guard_units(self.armies, self.game_map, self.nation_manager)
 		self.starting_oob()
+		self._build_home_army()
 		self.starter_jobs()
+		self.fill_officer_pool()
+		for unit in self._all_units():
+			if hasattr(unit, "officers"):         # tests may use stand-in units
+				self.update_leadership(unit)
 		self.start_logistics()
 		self.nation_ais = create_nation_ais(self)
 
@@ -149,6 +163,7 @@ class Simulation(threading.Thread):
 					self.people_manager.update_month()
 					self.politics.monthly_tick()
 					self._monthly_ranks()
+					self._monthly_officers()
 					self.events.monthly_tick()
 					self.current_day = 1
 					self.current_month += 1
@@ -250,6 +265,7 @@ class Simulation(threading.Thread):
 		person.action_points = float(spec.get("action_points", 3))
 		person.influence_points = float(spec.get("influence_points", 25))
 		person.leads_faction = bool(spec.get("leads_faction", False))
+		person.workethic = int(spec.get("workethic", person.workethic))
 		skills = spec.get("skills") or {}
 		for key, attr in (("army", "skill_army"), ("politics", "skill_politics"),
 						  ("admin", "skill_admin"), ("engineer", "skill_engineer")):
@@ -939,6 +955,8 @@ class Simulation(threading.Thread):
 	def commander_candidates(self, unit):
 		"""Army people of the unit's side who could lead it: free, or already an officer of this unit."""
 		tags, party_id = self._nation_people_tags(unit.nation)
+		main = self.main_hq_for(unit.nation)
+		free_postings = {0, None, "", unit.id} | ({main.id} if main is not None else set())   # staff officers too
 		candidates = []
 		for person in self.people_manager.people_list[1:]:
 			if person is None or not person.alive or person.Personality == 0 or person.type != 1:
@@ -947,7 +965,7 @@ class Simulation(threading.Thread):
 				continue
 			if party_id and person.party != party_id:
 				continue
-			if getattr(person, "Unit", 0) not in (0, None, "", unit.id):
+			if getattr(person, "Unit", 0) not in free_postings:
 				continue
 			candidates.append(person)
 		needed = self.required_rank(unit)
@@ -1015,6 +1033,191 @@ class Simulation(threading.Thread):
 			ranks.set_rank(person, new)
 		return True, f"{person.name} {person.familyName} is promoted to {ranks.rank_name(new)}."
 
+	# --- Officers --------------------------------------------------------------
+	# A unit's commander can have officers under him: one per OFFICER_MEN men (HQs: per
+	# HQ_OFFICER_MEN men commanded). They raise the unit's leadership and the commander's
+	# influence. Officers without a posting serve on the Main HQ staff, which has no cap.
+
+	def main_hq_for(self, nation_tag):
+		return self._find_main_hq_unit_for_nation(nation_tag)
+
+	def officer_cap(self, unit):
+		"""Most officers the unit can have; None for a Main HQ (the staff takes everyone)."""
+		main = self.main_hq_for(unit.nation)
+		if main is not None and main.id == unit.id:
+			return None
+		if getattr(unit, "type", None) == 5:
+			return max(1, self.command_men(unit) // HQ_OFFICER_MEN)
+		return max(1, int(getattr(unit, "soldiers", 0) or 0) // OFFICER_MEN)
+
+	def officers_of(self, unit):
+		people = self.people_manager
+		return [p for p in (people.get_person(i) for i in getattr(unit, "officers", None) or []) if p is not None]
+
+	def _effective_skill(self, person):
+		return person.skill_army
+
+	def pick_person(self, chooser, candidates):
+		"""Whom someone in power picks for a post, by their work ethic (People.workethic):
+		high picks the best for the job, low picks friends, low and opportunistic picks whoever
+		strengthens their position. In between it's a blend."""
+		candidates = list(candidates)
+		if not candidates:
+			return None
+		if chooser is None:
+			return max(candidates, key=self._effective_skill)
+		ethic = max(0, min(100, getattr(chooser, "workethic", 50))) / 100
+		opportunist = chooser.Personality == 4
+
+		def personal(person):
+			if opportunist:     # loyal allies of weight: their own faction, influential people
+				return min(100, person.influence * 0.7 + (30 if person.faction == chooser.faction else 0))
+			return (self.politics.opinion(person, chooser) + 100) / 2      # friends: who likes them
+
+		return max(candidates, key=lambda p: ethic * self._effective_skill(p) + (1 - ethic) * personal(p))
+
+	def update_leadership(self, unit):
+		"""Leadership 0-100: half from the commander, half from the officers (their average,
+		scaled by how full the officer posts are). Both weighted by work ethic."""
+		leader = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+		command = self._effective_skill(leader) if leader is not None else 0
+		officers = self.officers_of(unit)
+		cap = self.officer_cap(unit) or max(1, len(officers))
+		staff = (sum(self._effective_skill(p) for p in officers) / len(officers)) if officers else 0
+		fill = min(1.0, len(officers) / cap)
+		unit.leadership = int(round(0.5 * command + 0.5 * staff * fill))
+		return unit.leadership
+
+	def _detach_person(self, person):
+		"""Take someone off whatever unit they serve in (as officer or commander)."""
+		unit = self._find_unit_by_id(person.Unit) if getattr(person, "Unit", 0) else None
+		if unit is not None:
+			if person.id in unit.officers:
+				unit.officers.remove(person.id)
+				commander = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+				if commander is not None and commander.Personality != 0:
+					commander.influence = max(0, commander.influence - OFFICER_INFLUENCE)
+				self.update_leadership(unit)
+			if getattr(unit, "leader_id", 0) == person.id:
+				unit.set_unit_leader(0)
+				self.update_leadership(unit)
+		person.Unit = 0
+		person.give_job(0)
+
+	def _post_officer(self, unit, person):
+		self._detach_person(person)
+		unit.officers.append(person.id)
+		person.Unit = unit.id
+		person.give_job(1)
+		commander = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+		if commander is not None and commander.Personality != 0:
+			commander.influence = min(100, commander.influence + OFFICER_INFLUENCE)
+		if commander is not None and commander.id != person.id:
+			self.politics.add_opinion_modifier(person, commander.id, "My commander", OFFICER_OPINION, months=12)
+		self.update_leadership(unit)
+
+	def can_be_officer(self, person, unit):
+		if person.type != 1 or person.Personality == 0 or not person.alive:
+			return False, "Only army officers."
+		if person.age < ranks.ADULT_AGE or person.rank is None:
+			return False, f"{person.name} {person.familyName} is still at the academy."
+		tags, party_id = self._nation_people_tags(unit.nation)
+		if person.nation not in tags or (party_id and person.party != party_id):
+			return False, f"{person.name} {person.familyName} serves another army."
+		posted = self._find_unit_by_id(person.Unit) if getattr(person, "Unit", 0) else None
+		if posted is not None and getattr(posted, "leader_id", 0) == person.id:
+			return False, f"{person.name} {person.familyName} commands {posted.name}."
+		if person.id in unit.officers:
+			return False, "Already serves there."
+		cap = self.officer_cap(unit)
+		if cap is not None and len(unit.officers) >= cap:
+			return False, f"{unit.name} has all the officers its size allows ({cap})."
+		return True, ""
+
+	def add_officer(self, unit_id, person_id, by=None):
+		unit = self._find_unit_by_id(unit_id)
+		person = self.people_manager.get_person(person_id)
+		if unit is None or person is None:
+			return False, "No such unit or person."
+		ok, why = self.can_be_officer(person, unit)
+		if not ok:
+			return False, why
+		with self._state_lock:
+			self._post_officer(unit, person)
+		return True, f"{person.name} {person.familyName} joins {unit.name} as an officer."
+
+	def remove_officer(self, unit_id, person_id, by=None):
+		"""Send an officer back to the Main HQ staff."""
+		unit = self._find_unit_by_id(unit_id)
+		person = self.people_manager.get_person(person_id)
+		if unit is None or person is None or person.id not in unit.officers:
+			return False, "Not an officer of this unit."
+		main = self.main_hq_for(unit.nation)
+		if main is None or main.id == unit.id:
+			return False, "The Main HQ staff is where free officers serve."
+		with self._state_lock:
+			self._post_officer(main, person)
+		return True, f"{person.name} {person.familyName} returns to the Main HQ staff."
+
+	def officer_pool(self, nation_tag):
+		main = self.main_hq_for(nation_tag)
+		return self.officers_of(main) if main is not None else []
+
+	def fill_officer_pool(self):
+		"""Adult officers with no posting join their nation's Main HQ staff."""
+		for person in self.people_manager.people_list[1:]:
+			if person is None or not person.alive or person.type != 1 or person.Personality == 0:
+				continue
+			if person.age < ranks.ADULT_AGE or person.rank is None or getattr(person, "Unit", 0) not in (0, None, ""):
+				continue
+			main = self.main_hq_for(person.nation)
+			if main is not None:
+				self._post_officer(main, person)
+
+	def _monthly_officers(self):
+		"""Commanders ask the Main HQ for officers (more often the harder they work)."""
+		self.fill_officer_pool()
+		for unit in self._all_units():
+			leader = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+			cap = self.officer_cap(unit)
+			if leader is None or leader.Personality == 0 or cap is None or len(unit.officers) >= cap:
+				continue
+			if random.random() >= OFFICER_REQUEST_CHANCE:
+				continue
+			pool = [p for p in self.officer_pool(unit.nation) if self.can_be_officer(p, unit)[0]]
+			pick = self.pick_person(leader, pool)
+			if pick is not None:
+				self._post_officer(unit, pick)
+		for unit in self._all_units():
+			self.update_leadership(unit)
+
+	# --- Home Army --------------------------------------------------------------
+
+	def _build_home_army(self):
+		"""A Home Army HQ per nation with militia, under its Main HQ, with every militia under it."""
+		by_nation = {}
+		for unit in self._all_units():
+			if getattr(unit, "type", None) == 6:
+				by_nation.setdefault(unit.nation, []).append(unit)
+		for nation_tag, militia in sorted(by_nation.items()):
+			main = self.main_hq_for(nation_tag)
+			if any(u.nation == nation_tag and u.name == HOME_ARMY_HQ_NAME for u in self._all_units()):
+				continue
+			location = main.location if main is not None else militia[0].home
+			hq = create_unit(self.armies, name=HOME_ARMY_HQ_NAME, nation=nation_tag, location=location, home=location,
+							 army=main.army if main is not None else militia[0].army, soldiers=50, type_of_unit=5,
+							 leader_id=0, reserve=0, logistics=20, suply=200, status=1)
+			militia_ids = {u.id for u in militia}
+			for unit in self._all_units():
+				unit.subordinate_units_ids = [i for i in (unit.subordinate_units_ids or []) if i not in militia_ids]
+			hq.subordinate_units_ids = sorted(militia_ids, key=str)
+			if main is not None:
+				main.subordinate_units_ids.append(hq.id)
+			province = self.game_map.get_province_object_by_id(location)
+			if province is not None:
+				province.units_in_here.append(hq.id)
+				province.units_from_here.append(hq.id)
+
 	def _monthly_ranks(self):
 		"""Cadets who came of age become lieutenants; nobody under age keeps a command."""
 		for person in self.people_manager.people_list[1:]:
@@ -1022,6 +1225,8 @@ class Simulation(threading.Thread):
 				continue
 			if person.rank is None and person.age >= ranks.ADULT_AGE:
 				ranks.set_rank(person, 0)
+			elif person.age < ranks.ADULT_AGE and getattr(person, "Unit", 0):
+				self._detach_person(person)
 		for unit in self._all_units():
 			leader = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 			if leader is not None and leader.Personality != 0 and leader.age < ranks.ADULT_AGE:
@@ -1064,14 +1269,15 @@ class Simulation(threading.Thread):
 			if not ok:
 				return False, why
 			if current is not None:
-				current.Unit = 0
-				current.give_job(0)
+				self._relieved_to_staff(unit, current)
 				if by is not None:
 					self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
 					self.politics.dismissal_backlash(current, by)
+			self._detach_person(person)
 			unit.set_unit_leader(person.id)
 			person.Unit = unit.id
 			person.give_job(1)
+			self.update_leadership(unit)
 			if by is not None:
 				self.politics.add_opinion_modifier(person, by.id, "Gave me a command", APPOINTED_OPINION, months=12)
 		return True, f"{person.name} {person.familyName} takes command of {unit.name}."
@@ -1089,13 +1295,21 @@ class Simulation(threading.Thread):
 			ok, why = self._pay_for_command_change(by, self.dismissal_cost(unit))
 			if not ok:
 				return False, why
-			current.Unit = 0
-			current.give_job(0)
-			unit.set_unit_leader(0)
+			self._relieved_to_staff(unit, current)
 			if by is not None:
 				self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
 				self.politics.dismissal_backlash(current, by)
 		return True, f"{current.name} {current.familyName} is relieved of command."
+
+	def _relieved_to_staff(self, unit, person):
+		"""A relieved commander joins the Main HQ staff (or has no posting if there's none)."""
+		unit.set_unit_leader(0)
+		person.Unit = 0
+		person.give_job(0)
+		main = self.main_hq_for(unit.nation)
+		if main is not None and main.id != unit.id and person.type == 1 and person.rank is not None:
+			self._post_officer(main, person)
+		self.update_leadership(unit)
 
 	# --- Wars ---------------------------------------------------------------
 
@@ -1241,6 +1455,7 @@ class Simulation(threading.Thread):
 							 leader_id=rebel_leader.id if rebel_leader is not None else 0,
 							 reserve=0, logistics=150, suply=300, status=1)
 			if rebel_leader is not None:
+				self._detach_person(rebel_leader)
 				rebel_leader.Unit = hq.id
 				rebel_leader.give_job(1)
 			hq_units.append(hq)
@@ -1258,6 +1473,7 @@ class Simulation(threading.Thread):
 							   reserve=0, logistics=50, suply=soldiers * RISING_SUPPLY_DAYS, status=1)
 			if commander is not None:
 				taken.add(commander.id)
+				self._detach_person(commander)
 				commander.Unit = unit.id
 				commander.give_job(1)
 				if (commander.rank or 0) < self.required_rank(unit):
@@ -1523,28 +1739,16 @@ class Simulation(threading.Thread):
 			leader.Unit = unit.id
 			leaders_assigned += 1
 
-			# Keep officers at least 1 when a leader exists.
-			current_officers = int(getattr(unit, "officers", 0) or 0)
-			if current_officers < 1:
-				unit.officers = 1
-				current_officers = 1
-
-			# Fill additional officers from remaining local Army candidates.
-			# Baseline target: 1 officer per 500 soldiers (minimum 1 total).
-			soldiers = int(getattr(unit, "soldiers", 0) or 0)
-			desired_officers_total = max(1, soldiers // 500)
-			needed = max(0, desired_officers_total - current_officers)
-
-			if needed > 0:
-				remaining_candidates = _province_army_candidates(home_province)
-				for person in remaining_candidates:
-					if needed <= 0:
-						break
-					person.give_job(1)
-					person.Unit = unit.id
-					unit.officers = int(getattr(unit, "officers", 0) or 0) + 1
-					officers_assigned += 1
-					needed -= 1
+			# The commander picks officers from the local army people, up to what the unit allows
+			# (who he picks depends on his work ethic). The rest join the Main HQ staff later.
+			cap = self.officer_cap(unit) or 0
+			while len(unit.officers) < cap:
+				pool = [p for p in _province_army_candidates(home_province) if self.can_be_officer(p, unit)[0]]
+				pick = self.pick_person(leader, pool)
+				if pick is None:
+					break
+				self._post_officer(unit, pick)
+				officers_assigned += 1
 
 		print(f"Starter jobs complete: leaders assigned={leaders_assigned}, officers assigned={officers_assigned}")
 
