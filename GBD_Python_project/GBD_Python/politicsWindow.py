@@ -6,7 +6,7 @@ import pygame
 
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
-from politics import CAMPAIGN_COST, CAMPAIGN_SHIFT, PERSONALITY_NAMES
+from politics import CAMPAIGN_COST, CAMPAIGN_SHIFT, CAMPAIGN_TENSION, CAMPAIGN_TENSION_CHANCE, PERSONALITY_NAMES
 
 PERSON_TYPES = {0: "Spy", 1: "Army", 2: "Engineer", 3: "Politician", 4: "Agitator", 5: "Notable"}
 SWITCH_ACCENT = (92, 76, 120)
@@ -165,7 +165,8 @@ class PoliticsWindow(LogisticsWindow):
             button = pygame.Rect(area.left + 120, y - 2, font.size(label)[0] + 20, line_h)
             self._button(button, label, self.lobby, accent=SWITCH_ACCENT,
                          enabled=politics.civil_war is None and player.influence_points >= CAMPAIGN_COST)
-            self._text(f"Have {int(player.influence_points)}; +{CAMPAIGN_SHIFT} for your party",
+            self._text(f"Have {int(player.influence_points)}; +{CAMPAIGN_SHIFT} for your party, "
+                       f"{CAMPAIGN_TENSION_CHANCE:.0%} chance of +{CAMPAIGN_TENSION} tension",
                        (button.right + 8, y), theme.PANEL_TEXT_DIM, width=area.right - button.right - 8)
 
     def _draw_parties(self, area, manager, politics):

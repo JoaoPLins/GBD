@@ -37,18 +37,21 @@ def test_attach_moves_a_unit_and_refuses_loops(sim):
 def test_appoint_and_relieve_commanders(sim):
     player = sim.people_manager.get_person(1)
     player.action_points = 5
+    player.influence_points = 200
     unit = sim._find_unit_by_id("unit5")
+    cost = sim.dismissal_cost(unit)
     old = sim.people_manager.get_person(unit.leader_id)
     candidate = sim.commander_candidates(unit)[0]
     assert candidate.type == 1 and candidate.nation == "URU"
     ok, _ = quiet(sim.appoint_commander, unit.id, candidate.id, by=player)
     assert ok and unit.leader_id == candidate.id and candidate.Unit == unit.id
-    assert player.action_points == 4
+    assert player.action_points == 4 and player.influence_points == 200 - cost
     assert old.Unit == 0
     assert ("Relieved me of command", -20) in sim.politics.opinion_breakdown(old, player)
     assert ("Gave me a command", 10) in sim.politics.opinion_breakdown(candidate, player)
     ok, _ = quiet(sim.relieve_commander, unit.id, by=player)
     assert ok and unit.leader_id == 0 and candidate.Unit == 0
+    assert player.influence_points == 200 - 2 * cost
     # The player's own HQ can't be handed to someone else.
     assert not quiet(sim.appoint_commander, "unit1", sim.commander_candidates(sim._find_unit_by_id("unit1"))[0].id,
                      by=player)[0]

@@ -11,12 +11,17 @@ from equipment import load_equipment
 from nations import Nation
 from politics import PoliticsManager, War
 from events import EventManager
+import ranks
 from units import UnitGroup, create_unit
 
 # Appointing or relieving a commander is something your character does: it costs action points.
 COMMAND_CHANGE_AP = 1
 APPOINTED_OPINION = 10
 RELIEVED_OPINION = -20
+# Raising a unit costs influence: UNIT_IP_BASE + target size / UNIT_IP_PER_MEN, x1.5 for artillery.
+UNIT_IP_BASE = 5
+UNIT_IP_PER_MEN = 50
+UNIT_IP_TYPE_FACTOR = {3: 1.5}
 
 PLAYER_CHARACTERS_JSON = Path(__file__).resolve().parent.parent / "QgizFiles" / "player_characters.json"
 
@@ -74,6 +79,7 @@ class Simulation(threading.Thread):
 		self.create_player_character()
 		self._people_generated = False
 		self.generate_people()
+		self.assign_ranks()
 		self.wars = []
 		self.on_player_nation_changed = None   # set by Game: called with the new tag
 		self.politics = PoliticsManager(self).load()
@@ -81,8 +87,8 @@ class Simulation(threading.Thread):
 		self.politics.setup_people(self.people_manager, self.game_map)
 		self.events = EventManager(self)
 		self.set_player_job()
-		self.starter_jobs()
 		self.starting_oob()
+		self.starter_jobs()
 		self.start_logistics()
 		self.nation_ais = create_nation_ais(self)
 
@@ -142,6 +148,7 @@ class Simulation(threading.Thread):
 				if self.current_day > 30:
 					self.people_manager.update_month()
 					self.politics.monthly_tick()
+					self._monthly_ranks()
 					self.events.monthly_tick()
 					self.current_day = 1
 					self.current_month += 1
@@ -236,6 +243,7 @@ class Simulation(threading.Thread):
 			int(spec.get("party", 0) or 0), int(spec.get("loyalty", 100)), int(spec.get("influence", 50)), 1, 0)
 		person.gender = gender
 		person.title = str(spec.get("title", ""))
+		person.rank = ranks.rank_from_title(person.title)
 		person.bio = str(spec.get("bio", ""))
 		person.faction = int(spec.get("faction", 0) or 0)
 		person.party_loyalty = int(spec.get("party_loyalty", 80))
@@ -935,22 +943,106 @@ class Simulation(threading.Thread):
 		for person in self.people_manager.people_list[1:]:
 			if person is None or not person.alive or person.Personality == 0 or person.type != 1:
 				continue
-			if person.nation not in tags or person.age < 18 or person.id == getattr(unit, "leader_id", 0):
+			if person.nation not in tags or person.age < ranks.ADULT_AGE or person.id == getattr(unit, "leader_id", 0):
 				continue
 			if party_id and person.party != party_id:
 				continue
 			if getattr(person, "Unit", 0) not in (0, None, "", unit.id):
 				continue
 			candidates.append(person)
-		candidates.sort(key=lambda p: (-p.skill_army, -p.loyalty))
+		needed = self.required_rank(unit)
+		candidates.sort(key=lambda p: ((p.rank or 0) < needed, -p.skill_army, -p.loyalty))
 		return candidates
 
-	def _pay_for_command_change(self, by):
+	# --- Ranks -------------------------------------------------------------
+
+	def assign_ranks(self):
+		"""Starting ranks for army people (the player's comes from their title)."""
+		for person in self.people_manager.people_list[1:]:
+			if person is None or person.Personality == 0 or person.type != 1:
+				continue
+			ranks.set_rank(person, ranks.starting_rank(person))
+
+	def command_men(self, unit):
+		"""Men under a unit's commander: its own and all its subordinate units'."""
+		total = int(getattr(unit, "soldiers", 0) or 0)
+		for unit_id in self._oob_descendant_ids(unit):
+			child = self._find_unit_by_id(unit_id)
+			if child is not None:
+				total += int(getattr(child, "soldiers", 0) or 0)
+		return total
+
+	def required_rank(self, unit):
+		return ranks.required_rank(self.command_men(unit))
+
+	def dismissal_cost(self, unit):
+		"""Influence it costs to remove a unit's commander: more for bigger commands."""
+		return ranks.dismiss_cost(self.required_rank(unit))
+
+	def can_command(self, person, unit):
+		if person.age < ranks.ADULT_AGE or person.rank is None:
+			return False, f"{person.name} {person.familyName} is too young to command."
+		needed = self.required_rank(unit)
+		if person.rank < needed:
+			return False, f"{unit.name} needs a {ranks.rank_name(needed)}; promote them first."
+		return True, ""
+
+	def promotion(self, person, by):
+		"""(new rank, influence cost, ok, why) for promoting person one rank."""
+		if person.rank is None:
+			return None, 0, False, "Only officers can be promoted."
+		new = person.rank + 1
+		cost = ranks.promote_cost(new)
+		if new >= len(ranks.RANKS):
+			return new, cost, False, "Already a General."
+		if by is not None and by.rank is not None and new >= by.rank:
+			return new, cost, False, f"You can promote up to {ranks.rank_name(by.rank - 1)}."
+		if by is not None and by.influence_points < cost:
+			return new, cost, False, f"Needs {cost} influence."
+		return new, cost, True, ""
+
+	def promote(self, person_id, by=None):
+		person = self.people_manager.get_person(person_id)
+		if person is None:
+			return False, "No such person."
+		new, cost, ok, why = self.promotion(person, by)
+		if not ok:
+			return False, why
+		with self._state_lock:
+			if by is not None:
+				by.influence_points -= cost
+				self.politics.add_opinion_modifier(person, by.id, "Promoted me", ranks.PROMOTED_OPINION, months=24)
+			ranks.set_rank(person, new)
+		return True, f"{person.name} {person.familyName} is promoted to {ranks.rank_name(new)}."
+
+	def _monthly_ranks(self):
+		"""Cadets who came of age become lieutenants; nobody under age keeps a command."""
+		for person in self.people_manager.people_list[1:]:
+			if person is None or person.Personality == 0 or person.type != 1:
+				continue
+			if person.rank is None and person.age >= ranks.ADULT_AGE:
+				ranks.set_rank(person, 0)
+		for unit in self._all_units():
+			leader = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+			if leader is not None and leader.Personality != 0 and leader.age < ranks.ADULT_AGE:
+				unit.set_unit_leader(0)
+				leader.Unit = 0
+				leader.give_job(0)
+
+	def unit_creation_cost(self, target_size, type_of_unit):
+		"""Influence it costs to raise a unit."""
+		factor = UNIT_IP_TYPE_FACTOR.get(int(type_of_unit), 1.0)
+		return int(round((UNIT_IP_BASE + max(0, int(target_size)) / UNIT_IP_PER_MEN) * factor))
+
+	def _pay_for_command_change(self, by, ip=0):
 		if by is None:
 			return True, ""
 		if by.action_points < COMMAND_CHANGE_AP:
 			return False, f"Needs {COMMAND_CHANGE_AP} action point."
+		if by.influence_points < ip:
+			return False, f"Needs {ip} influence to remove the current commander."
 		by.action_points -= COMMAND_CHANGE_AP
+		by.influence_points -= ip
 		return True, ""
 
 	def appoint_commander(self, unit_id, person_id, by=None):
@@ -964,8 +1056,11 @@ class Simulation(threading.Thread):
 			return False, "You command this unit yourself."
 		if person not in self.commander_candidates(unit):
 			return False, f"{person.name} {person.familyName} can't take this command."
+		ok, why = self.can_command(person, unit)
+		if not ok:
+			return False, why
 		with self._state_lock:
-			ok, why = self._pay_for_command_change(by)
+			ok, why = self._pay_for_command_change(by, self.dismissal_cost(unit) if current is not None else 0)
 			if not ok:
 				return False, why
 			if current is not None:
@@ -991,7 +1086,7 @@ class Simulation(threading.Thread):
 		if current.Personality == 0:
 			return False, "You command this unit yourself."
 		with self._state_lock:
-			ok, why = self._pay_for_command_change(by)
+			ok, why = self._pay_for_command_change(by, self.dismissal_cost(unit))
 			if not ok:
 				return False, why
 			current.Unit = 0
@@ -1165,6 +1260,8 @@ class Simulation(threading.Thread):
 				taken.add(commander.id)
 				commander.Unit = unit.id
 				commander.give_job(1)
+				if (commander.rank or 0) < self.required_rank(unit):
+					ranks.set_rank(commander, self.required_rank(unit))
 			raised += soldiers
 
 		hq = self._find_main_hq_unit_for_nation(rebel_tag)
@@ -1382,12 +1479,12 @@ class Simulation(threading.Thread):
 		def _province_army_candidates(province_id):
 			candidates = []
 			for person in self.people_manager.get_people_in_province(province_id):
-				if getattr(person, "type", 0) != 1:
+				if getattr(person, "type", 0) != 1 or person.age < ranks.ADULT_AGE:
 					continue
-				if not _is_unassigned(person):
+				if not _is_unassigned(person) or person.Personality == 0:
 					continue
 				candidates.append(person)
-			candidates.sort(key=lambda p: getattr(p, "id", 0))
+			candidates.sort(key=lambda p: (-(p.rank or 0), getattr(p, "id", 0)))
 			return candidates
 
 		all_units = []
@@ -1413,7 +1510,14 @@ class Simulation(threading.Thread):
 			if not candidates:
 				continue
 
+			# The officer whose rank fits the command best: the lowest rank that's enough,
+			# else the most senior (who is then promoted to it).
+			needed = self.required_rank(unit)
+			candidates.sort(key=lambda p: (0, p.rank or 0, -p.skill_army) if (p.rank or 0) >= needed
+							else (1, -(p.rank or 0), -p.skill_army))
 			leader = candidates[0]
+			if (leader.rank or 0) < needed:
+				ranks.set_rank(leader, needed)      # they hold the rank of the command they start with
 			unit.set_unit_leader(leader.id)
 			leader.give_job(1)
 			leader.Unit = unit.id

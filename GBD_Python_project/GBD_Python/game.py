@@ -183,6 +183,13 @@ class Game:
         recruit_count = min(100, target_size, int(getattr(province_obj, "province_recruits", 0)))
         if recruit_count <= 0:
             return None, "No recruits available in this province."
+        sim = getattr(self, "simulation", None)
+        player = sim.people_manager.get_person(1) if sim is not None else None
+        cost = sim.unit_creation_cost(target_size, type_of_unit) if sim is not None else 0
+        if player is not None and player.influence_points < cost:
+            return None, f"Raising this unit needs {cost} influence; you have {int(player.influence_points)}."
+        if player is not None:
+            player.influence_points -= cost
 
         base_name = str(name).strip() or f"{province.get('name', province_id)} Unit"
         number = self._take_unit_number(self.nation)

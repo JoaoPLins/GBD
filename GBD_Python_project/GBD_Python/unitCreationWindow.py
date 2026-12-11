@@ -212,7 +212,7 @@ class UnitCreationWindow:
         line_h = font.get_linesize()
         field_h = line_h + 14
 
-        rect = pygame.Rect(0, 0, 560, 360)
+        rect = pygame.Rect(0, 0, 560, 390)
         rect.center = (map_w // 2, screen_h // 2)
         self.rect = rect
 
@@ -265,13 +265,22 @@ class UnitCreationWindow:
         except ValueError:
             target = 0
         starting = min(100, recruits, target)
+        sim = self.game.simulation
+        player = sim.people_manager.get_person(1)
+        cost = sim.unit_creation_cost(target, self.type_code())
+        have = int(player.influence_points) if player is not None else 0
+        affordable = have >= cost
         hint = f"Starts with {starting:,}, fills to {target:,} while quartered at home."
         hint_surface = font.render(self.graphics._fit_text_with_font(font, hint, rect.right - 40 - label_x), True, theme.PANEL_TEXT_DIM)
         screen.blit(hint_surface, (label_x, target_rect.bottom + 8))
+        cost_text = f"Costs {cost} influence (you have {have})."
+        cost_surface = font.render(cost_text, True, theme.PANEL_TEXT if affordable else ERROR)
+        screen.blit(cost_surface, (label_x, target_rect.bottom + 8 + line_h + 2))
 
         create_rect = pygame.Rect(0, 0, 200, field_h + 4)
         create_rect.midbottom = (rect.centerx, rect.bottom - 18)
-        self._button(create_rect, "Create", self.submit, accent=CREATE_ACCENT, enabled=recruits > 0)
+        self._button(create_rect, f"Create ({cost} IP)", self.submit, accent=CREATE_ACCENT,
+                     enabled=recruits > 0 and affordable)
         if self.message:
             message = font.render(self.graphics._fit_text_with_font(font, self.message, rect.width - 40), True, ERROR)
             screen.blit(message, message.get_rect(midbottom=(rect.centerx, create_rect.top - 6)))

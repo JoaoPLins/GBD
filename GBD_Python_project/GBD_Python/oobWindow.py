@@ -13,6 +13,7 @@ from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
 from politics import PERSONALITY_NAMES
 from simulation import COMMAND_CHANGE_AP
 from unitCreationWindow import UNIT_TYPES
+from ranks import RANKS, rank_name, rank_short
 
 UNIT_TYPE_NAMES = dict(UNIT_TYPES)
 UNIT_TYPE_NAMES.update({5: "Headquarters"})
@@ -84,6 +85,9 @@ class OOBWindow(LogisticsWindow):
         if self.message[0]:
             self.choosing_commander = False
 
+    def promote(self, person_id) -> None:
+        self.message = self.simulation().promote(person_id, by=self.player())
+
     def relieve(self) -> None:
         self.message = self.simulation().relieve_commander(self.selected_id, by=self.player())
 
@@ -138,6 +142,10 @@ class OOBWindow(LogisticsWindow):
         self._text(f"{UNIT_TYPE_NAMES.get(unit.type, 'Unit')}, {int(unit.soldiers):,} men, at "
                    f"{self._province_name(unit.location)}", (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
         y += line_h
+        needed = sim.required_rank(unit)
+        self._text(f"Command: {sim.command_men(unit):,} men in all, needs a {rank_name(needed)}", (area.left, y),
+                   theme.PANEL_TEXT, width=area.width)
+        y += line_h
         self._text(f"Answers to: {parent.name if parent is not None else 'nobody'}", (area.left, y),
                    theme.PANEL_TEXT, width=area.width)
         y += line_h
@@ -172,15 +180,26 @@ class OOBWindow(LogisticsWindow):
                 self._text(f"Army skill {leader.skill_army}   Loyalty {loyalty}   Opinion of you {opinion:+d}",
                            (area.left, y), theme.PANEL_TEXT, width=area.width)
                 y += line_h
+                new_rank, cost, can, why = sim.promotion(leader, player)
+                if new_rank is not None and new_rank < len(RANKS):
+                    label = f"Promote to {rank_name(new_rank)} ({cost} IP)"
+                    button = pygame.Rect(area.left, y + 2, font.size(label)[0] + 20, line_h + 2)
+                    self._button(button, label, lambda: self.promote(leader.id), accent=ACTION_ACCENT, enabled=can)
+                    if not can:
+                        self._text(why, (button.right + 8, y + 4), theme.PANEL_TEXT_DIM,
+                                   width=area.right - button.right - 8)
+                    y += line_h + 6
         y += 6
 
         # Buttons.
         is_you = leader is not None and leader.Personality == 0
         bx = area.left
-        cost = f" ({COMMAND_CHANGE_AP} AP)"
+        dismiss_ip = sim.dismissal_cost(unit) if leader is not None and not is_you else 0
+        cost = f" ({COMMAND_CHANGE_AP} AP" + (f", {dismiss_ip} IP)" if dismiss_ip else ")")
+        affordable = player is None or player.influence_points >= dismiss_ip
         for label, action, accent, enabled in (
             ("Change commander" + cost, self.toggle_commander_list, ACTION_ACCENT, not is_you),
-            ("Relieve" + cost, self.relieve, CANCEL_ACCENT, leader is not None and not is_you),
+            ("Relieve" + cost, self.relieve, CANCEL_ACCENT, leader is not None and not is_you and affordable),
             ("Cancel move" if self.picking_parent else "Move under...", self.start_move, MOVE_ACCENT, True),
             ("Detach", self.detach, MOVE_ACCENT, parent is not None),
         ):
@@ -209,28 +228,43 @@ class OOBWindow(LogisticsWindow):
         player = self.player()
         font_w = self.graphics.ui_font.size("0")[0]
         line_h = self.graphics.ui_font.get_linesize()
-        widths = [font_w * 9, area.width - font_w * 9 - font_w * 33 - 14, font_w * 14, font_w * 6, font_w * 6, font_w * 7]
+        widths = [font_w * 11, area.width - font_w * 11 - font_w * 43 - 14, font_w * 12, font_w * 12, font_w * 6,
+                  font_w * 6, font_w * 7]
         rows = []
+        needed = sim.required_rank(unit)
+        dismiss_ip = sim.dismissal_cost(unit) if getattr(unit, "leader_id", 0) else 0
         for person in sim.commander_candidates(unit)[:200]:
+            ranked = (person.rank or 0) >= needed
             faction = politics.faction(person.faction)
             known = politics.knows(player, person)
             opinion = politics.opinion(person, player)
 
-            def hook(row_rect, cols, person=person):
+            def hook(row_rect, cols, person=person, ranked=ranked):
                 x, w = cols[0]
-                self._button(pygame.Rect(x, row_rect.top + 1, w - 6, row_rect.height - 2), "Appoint",
-                             lambda: self.appoint(person.id), accent=ACTION_ACCENT,
-                             enabled=player.action_points >= COMMAND_CHANGE_AP)
+                button = pygame.Rect(x, row_rect.top + 1, w - 6, row_rect.height - 2)
+                if ranked:
+                    self._button(button, "Appoint", lambda: self.appoint(person.id), accent=ACTION_ACCENT,
+                                 enabled=player.action_points >= COMMAND_CHANGE_AP
+                                 and player.influence_points >= dismiss_ip)
+                else:
+                    _, cost, can, _ = sim.promotion(person, player)
+                    self._button(button, f"Promote {cost}", lambda: self.promote(person.id), accent=MOVE_ACCENT,
+                                 enabled=can)
 
             officer = " (officer here)" if person.Unit == unit.id else ""
-            rows.append(([None, f"{person.name} {person.familyName}{officer}", faction.name if faction else "-",
+            rows.append(([None, f"{person.name} {person.familyName}{officer}", rank_short(person.rank),
+                          faction.name if faction else "-",
                           str(person.skill_army), str(person.loyalty) if known else "?", f"{opinion:+d}"],
-                         [None, theme.PANEL_TEXT, faction.color if faction else theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
+                         [None, theme.PANEL_TEXT, theme.PANEL_TEXT if ranked else WARN,
+                          faction.color if faction else theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
                           theme.PANEL_TEXT, GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT], hook))
-        self._text("Available officers, best first", (area.left, area.top), theme.PANEL_HEADER, width=area.width)
+        note = f"Needs a {rank_name(needed)}: promote lower ranks first."
+        if dismiss_ip:
+            note += f"  Replacing costs {dismiss_ip} IP."
+        self._text(note, (area.left, area.top), theme.PANEL_HEADER, width=area.width)
         list_area = pygame.Rect(area.left, area.top + line_h + 4, area.width, area.height - line_h - 4)
-        self._list(list_area, "candidates", ["", "Officer", "Faction", "Army", "Loyal", "You"], widths, rows,
-                   ["left", "left", "left", "right", "right", "right"])
+        self._list(list_area, "candidates", ["", "Officer", "Rank", "Faction", "Army", "Loyal", "You"], widths, rows,
+                   ["left", "left", "left", "left", "right", "right", "right"])
 
     # --- Entry points -------------------------------------------------------
 

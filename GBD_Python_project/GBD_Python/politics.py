@@ -102,6 +102,11 @@ FACTION_DOMINANCE = 0.35
 # Campaigning: spend influence to move the balance of power toward your party.
 CAMPAIGN_COST = 50
 CAMPAIGN_SHIFT = 4
+# Party leaders campaign on their own (free for them), each month with LEADER_CAMPAIGN_CHANCE.
+# Any campaign may stir things up: CAMPAIGN_TENSION_CHANCE of +CAMPAIGN_TENSION tension.
+LEADER_CAMPAIGN_CHANCE = 0.3
+CAMPAIGN_TENSION_CHANCE = 0.4
+CAMPAIGN_TENSION = 3
 # Below this much knowledge, a person's loyalties are hidden (faction mates and public figures are known).
 KNOWN_INFO = 25
 
@@ -607,6 +612,7 @@ class PoliticsManager:
             if politics.civil_war is None:
                 self._check_revolt(tag, politics)
             self.npc_actions(tag, people)
+            self.leader_campaigns(tag)
         self._decay_opinion_modifiers(people)
 
     def _check_revolt(self, tag, politics):
@@ -723,20 +729,42 @@ class PoliticsManager:
             self._lobby_leader_day(player)
         self._run_ongoing(player)
 
-    def campaign(self, person):
-        """Spend CAMPAIGN_COST influence to push the balance of power CAMPAIGN_SHIFT toward your party."""
+    def campaign(self, person, roll=None):
+        """Push the balance of power CAMPAIGN_SHIFT toward the person's party. The player pays
+        CAMPAIGN_COST influence; party leaders campaign for free. Tension may rise."""
         politics = self.nations.get(person.nation)
+        is_player = person.Personality == 0
         if politics is None or politics.side_of(person.party) == 0:
             return ActionResult(False, "You have no party to campaign for.")
         if politics.civil_war is not None:
             return ActionResult(False, "Nobody campaigns in a civil war.")
-        if person.influence_points < CAMPAIGN_COST:
+        if is_player and person.influence_points < CAMPAIGN_COST:
             return ActionResult(False, f"Campaigning needs {CAMPAIGN_COST} influence.")
-        person.influence_points -= CAMPAIGN_COST
+        if is_player:
+            person.influence_points -= CAMPAIGN_COST
         politics.balance = max(-100.0, min(100.0, politics.balance + CAMPAIGN_SHIFT * politics.side_of(person.party)))
-        message = f"You campaign for the {self.party_name(person.party)}."
+        who = "You campaign" if is_player else f"{person.name} {person.familyName} campaigns"
+        message = f"{who} for the {self.party_name(person.party)}."
+        if (roll if roll is not None else random.random()) < CAMPAIGN_TENSION_CHANCE:
+            politics.tension = min(100.0, politics.tension + CAMPAIGN_TENSION)
+            message += f" Tempers flare: tension +{CAMPAIGN_TENSION}."
         self.add_log(person.nation, message)
         return ActionResult(True, message)
+
+    def leader_campaigns(self, tag):
+        """Each party leader may campaign this month. Returns the results."""
+        politics = self.nations.get(tag)
+        if politics is None or politics.civil_war is not None:
+            return []
+        results = []
+        for party_id in politics.parties:
+            party = self.parties.get(party_id)
+            leader = self._person(party.leader_id) if party is not None else None
+            if leader is None or not leader.alive or leader.Personality == 0:
+                continue
+            if random.random() < LEADER_CAMPAIGN_CHANCE:
+                results.append(self.campaign(leader))
+        return results
 
     # --- Ongoing ("keep at it") actions ----------------------------------------------
 
