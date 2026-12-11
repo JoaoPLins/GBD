@@ -53,7 +53,7 @@ class Unit:
         self.unit_full_suply = False
         self.unit_full_ammo = False
         self.ammo = 0
-        self.officers = 0
+        self.officers = []
         self.guns = 0 #arty cannon 
         self.fuel_horse = 0
         self.fuel = 0
