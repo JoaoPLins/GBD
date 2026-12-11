@@ -75,6 +75,15 @@ Crusader Kings style characters with a Hearts of Iron IV balance of power betwee
 - Past the revolt threshold the opposition leader may rise: a rebel nation is created, commanders choose sides by opinion and loyalty, provinces the party holds go over, volunteers rise. The player follows their party.
 - People window: the player approaches, talks to, converts and recruits characters.
 
+### Diplomacy
+
+Built in `diplomacy.py`, shown in the Diplomacy window (D). Data in `QgizFiles/nations.json` ("class") and `QgizFiles/politics.json` ("foreign_influence").
+
+- Nations are major (Argentina, Brazil) or small (Uruguay, and the provinces and states).
+- In a small nation, majors back factions (Brazil the Batllistas, Argentina the Saravistas). Their influence drifts monthly toward a base plus the power those factions hold.
+- In a war, a major's pressure is its influence plus the crisis (the war, its side losing, the other major going in). At its threshold it joins on its factions' side.
+- Sue for peace, then negotiate: release prisoners, surrender (either side), amnesty, power sharing. The enemy accepts a deal worth no more to you than your war score plus their weariness, minus the rebels' resolve.
+
 ### Government _(proposed for the demo)_
 
 - Gives a monthly budget and sets goals.

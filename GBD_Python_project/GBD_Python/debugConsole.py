@@ -12,6 +12,9 @@ Type DEBUG on first; the other commands only work in debug mode.
     LOG [on|off]   every log message of every nation, to this console, the terminal and debug_log.txt
     EYE [on|off]   see everything about everyone: loyalty, personality, opinions, skills
     ACT [on|off]   show every action the other characters take (monthly politicking, campaigns)
+    INF <major> [nation] <value>   set a major's influence in a small nation (default: yours)
+    PEACE [terms]  end your first war now, on these terms (release_prisoners enemy_surrenders
+                   we_surrender amnesty power_sharing); none for a white peace
     CLEAR          clear the console
 """
 from pathlib import Path
@@ -57,6 +60,8 @@ class DebugConsole:
             "LOG": self.cmd_log,
             "EYE": self.cmd_eye,
             "ACT": self.cmd_act,
+            "INF": self.cmd_inf,
+            "PEACE": self.cmd_peace,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -282,6 +287,37 @@ class DebugConsole:
         self._listen()
         self.write("Act on: characters' actions show here as they happen (politics runs monthly)."
                    if self.show_act else "Act off.", GOOD)
+
+    def cmd_inf(self, args):
+        sim = self.sim
+        diplomacy = sim.diplomacy
+        if len(args) < 2:
+            self.write("INF <major> [nation] <value>", BAD)
+            return
+        major = args[0].upper()
+        nation = args[1].upper() if len(args) > 2 else diplomacy.home_of(sim.player_nation)
+        entry = diplomacy.entry(nation, major)
+        if entry is None:
+            self.write(f"{major} has no influence entry in {nation}.", BAD)
+            return
+        entry["influence"] = max(0.0, min(100.0, float(args[-1])))
+        value, _ = diplomacy.pressure(entry)
+        self.write(f"{major} influence in {nation}: {entry['influence']:.0f} (pressure {value:.0f}, "
+                   f"intervenes at {entry['threshold']:.0f}).", GOOD)
+
+    def cmd_peace(self, args):
+        sim = self.sim
+        root = sim._get_root_nation_tag(sim.player_nation)
+        war = next((w for w in sim.wars if w.active and w.sides_of(root) is not None), None)
+        if war is None:
+            self.write("You are at peace.", BAD)
+            return
+        terms = [a.lower() for a in args]
+        unknown = [t for t in terms if t not in sim.diplomacy.available_terms(war)]
+        if unknown:
+            self.write(f"Unknown terms for this war: {', '.join(unknown)}.", BAD)
+            return
+        self.write(sim.diplomacy.make_peace(war, root, terms), GOOD)
 
     # --- Drawing -------------------------------------------------------------------------
 

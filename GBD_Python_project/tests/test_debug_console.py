@@ -133,3 +133,21 @@ def test_a_failing_command_reports_instead_of_crashing(sim, monkeypatch):
     monkeypatch.setattr(sim, "start_civil_war", lambda *a: 1 / 0)
     con.execute("REV")
     assert "failed" in last(con)
+
+
+def test_inf_sets_a_majors_influence(sim):
+    con = console(sim)
+    con.execute("INF ARG 66")
+    assert sim.diplomacy.entry("URU", "ARG")["influence"] == 66
+    con.execute("INF XYZ 10")
+    assert "no influence" in last(con)
+
+
+def test_peace_ends_the_war_on_the_given_terms(sim):
+    con = console(sim)
+    con.execute("REV")
+    war = sim.politics.nation_politics("URU").civil_war
+    con.execute("PEACE enemy_surrenders amnesty")
+    assert not war.active and sim.politics.nation_politics("URU").civil_war is None
+    con.execute("PEACE")
+    assert "at peace" in last(con)

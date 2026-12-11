@@ -1,0 +1,604 @@
+"""Diplomacy: major and small nations, foreign influence, intervention and peace.
+
+* Nations are major (Argentina, Brazil) or small (Uruguay, and the provinces and states,
+  which count as small too). The class comes from nations.json ("class").
+* In a small nation with parties, majors back factions (politics.json "foreign_influence":
+  Brazil backs the Batllistas, Argentina the Saravistas). Each major has an influence there
+  (0-100) that drifts every month toward its base plus the power its factions hold.
+* In a war, a major's pressure to intervene is its influence plus the crisis: the war itself,
+  its side losing, and the other major having gone in. Once pressure reaches the major's
+  threshold it joins the war on the side of the party its factions belong to.
+* Any side can sue for peace. If the enemy agrees to talk, the two negotiate terms: release
+  prisoners, surrender (either side), amnesty, power sharing. The enemy accepts a deal worth
+  no more to you than your war score, plus their war weariness, minus their resolve.
+"""
+import json
+from pathlib import Path
+
+from politics import DEFAULT_POLITICS_JSON
+
+MAJOR, MINOR = "major", "minor"
+
+# Influence.
+INFLUENCE_DRIFT = 0.15        # share of the gap to its target influence closes each month
+BACKED_POWER_WEIGHT = 40      # influence the backed factions bring at 100% of their nation's power
+WINNER_INFLUENCE = 15         # a major on the winning side of a peace gains this much; the loser loses it
+
+# Pressure to intervene, on top of influence.
+CRISIS_WAR = 15               # a war is on in the small nation and its factions are in it
+CRISIS_LOSING_MAX = 20        # its side is losing: up to this much (war score / 5)
+CRISIS_COUNTER = 15           # the other major has gone in against its side
+
+# War score parts (each one's weight).
+SCORE_PROVINCES = 40
+SCORE_LOSSES = 25
+SCORE_BATTLES = 15
+SCORE_STRENGTH = 10
+SCORE_CAPITAL = 10
+
+# Peace.
+WEARINESS_PER_MONTH = 4       # every month of war makes the enemy readier to give ground
+WEARINESS_MAX = 30
+REBEL_RESOLVE = 20            # whoever started it (rebels, aggressor) wants something for it
+TALK_REFUSE_MARGIN = 50       # the enemy won't even talk while their score is this far ahead (less weariness)
+TALKS_COOLDOWN_DAYS = 30
+
+TERMS = {
+    "release_prisoners": {"label": "Release prisoners", "text": "Both sides free the soldiers and officers they hold."},
+    "enemy_surrenders": {"label": "Enemy surrenders", "text": "They lay down their arms."},
+    "we_surrender": {"label": "We surrender", "text": "We lay down our arms."},
+    "amnesty": {"label": "Amnesty", "text": "No reprisals against the side that surrenders: its leaders go free."},
+    "power_sharing": {"label": "Power sharing", "text": "The rebel party keeps the departments it holds and gains ground."},
+}
+CIVIL_TERMS = ("release_prisoners", "enemy_surrenders", "we_surrender", "amnesty", "power_sharing")
+WAR_TERMS = ("release_prisoners", "enemy_surrenders", "we_surrender")
+
+
+def _clip(value, low, high):
+    return max(low, min(high, value))
+
+
+class DiplomacyManager:
+    def __init__(self, simulation):
+        self.sim = simulation
+        self.influence = []          # dicts: nation, major, backs, influence, base, threshold, intervened
+        self.talks = {}              # war id -> nation tag that sued and is negotiating
+        self.cooldown = {}           # war id -> day talks open again
+        self.treaties = []           # (date, war name, terms, text)
+
+    def load(self, json_path=DEFAULT_POLITICS_JSON):
+        path = Path(json_path)
+        if not path.exists():
+            return self
+        with open(path, encoding="utf-8") as handle:
+            rows = json.load(handle).get("foreign_influence", [])
+        for row in rows:
+            self.influence.append({
+                "nation": str(row["nation"]), "major": str(row["major"]),
+                "backs": [int(f) for f in row.get("backs", [])],
+                "influence": float(row.get("influence", 0)), "base": float(row.get("base", 0)),
+                "threshold": float(row.get("threshold", 75)), "intervened": None,
+            })
+        return self
+
+    # --- Nations ------------------------------------------------------------------
+
+    def _root(self, tag):
+        return self.sim._get_root_nation_tag(tag)
+
+    def _nation(self, tag):
+        manager = getattr(self.sim, "nation_manager", None)
+        return manager.get_nation(tag) if manager is not None and tag else None
+
+    def nation_class(self, tag):
+        nation = self._nation(tag)
+        if nation is None:
+            return MINOR
+        return str((getattr(nation, "extra", {}) or {}).get("class", MINOR)).lower()
+
+    def is_major(self, tag):
+        return self.nation_class(tag) == MAJOR
+
+    def home_of(self, tag):
+        """The small nation whose politics a tag lives under: a rebel nation's is the nation it rose in."""
+        nation = self._nation(tag)
+        rebel_of = (getattr(nation, "extra", {}) or {}).get("rebel_of") if nation is not None else None
+        return rebel_of or self._root(tag)
+
+    def entries(self, nation_tag):
+        return [e for e in self.influence if e["nation"] == nation_tag]
+
+    def entry(self, nation_tag, major):
+        return next((e for e in self.influence if e["nation"] == nation_tag and e["major"] == major), None)
+
+    def backer_of(self, faction_id):
+        return next((e["major"] for e in self.influence if faction_id in e["backs"]), None)
+
+    def _today(self):
+        return getattr(self.sim, "tick_count", 0) // 24
+
+    def _date(self):
+        sim = self.sim
+        return f"{sim.current_day} {sim.current_month}/{sim.current_year}"
+
+    def _log(self, tag, text):
+        politics = getattr(self.sim, "politics", None)
+        if politics is not None and tag:
+            politics.add_log(tag, text)
+
+    # --- Influence and intervention ---------------------------------------------------
+
+    def war_in(self, nation_tag):
+        """The active war a small nation is in, its civil war first."""
+        politics = self.sim.politics.nation_politics(nation_tag)
+        if politics is not None and politics.civil_war is not None and politics.civil_war.active:
+            return politics.civil_war
+        root = self._root(nation_tag)
+        return next((w for w in self.sim.wars if w.active and w.sides_of(root) is not None), None)
+
+    def backed_side(self, entry, war):
+        """The side of the war the major's factions stand on (None if none of them is in it)."""
+        if war.kind == "civil":
+            parties = {self.sim.politics.faction(f).party for f in entry["backs"]
+                       if self.sim.politics.faction(f) is not None}
+            if war.party_id in parties:
+                return war.side_b                  # the rising
+            return war.side_a if parties else None
+        return war.side_a if self._root(entry["nation"]) in war.side_a else war.side_b
+
+    def target_influence(self, entry):
+        share = sum(self.sim.politics.faction_share(f) for f in entry["backs"])
+        return _clip(entry["base"] + BACKED_POWER_WEIGHT * share, 0, 100)
+
+    def pressure(self, entry):
+        """(pressure to intervene, [(reason, amount)])."""
+        parts = [("Influence", entry["influence"])]
+        war = self.war_in(entry["nation"])
+        side = self.backed_side(entry, war) if war is not None else None
+        if side is not None:
+            parts.append((f"War: {war.name}", CRISIS_WAR))
+            score, _ = self.war_score(war, side)
+            if score < 0:
+                parts.append(("Its side is losing", min(CRISIS_LOSING_MAX, -score / 5)))
+            other = war.side_b if side is war.side_a else war.side_a
+            if any(o["major"] in other for o in self.influence if o is not entry and o["nation"] == entry["nation"]):
+                parts.append(("The other power went in", CRISIS_COUNTER))
+        return sum(v for _, v in parts), parts
+
+    def monthly_tick(self):
+        for entry in self.influence:
+            entry["influence"] += (self.target_influence(entry) - entry["influence"]) * INFLUENCE_DRIFT
+            entry["influence"] = _clip(entry["influence"], 0, 100)
+
+    def daily_tick(self):
+        for entry in self.influence:
+            if entry["intervened"] is not None:
+                continue
+            war = self.war_in(entry["nation"])
+            if war is None or self.backed_side(entry, war) is None:
+                continue
+            value, _ = self.pressure(entry)
+            if value >= entry["threshold"]:
+                self.intervene(entry, war)
+
+    def intervene(self, entry, war):
+        side = self.backed_side(entry, war)
+        major = entry["major"]
+        if side is None or war.sides_of(major) is not None:
+            return False
+        side.append(major)
+        entry["intervened"] = war.id
+        war.interventions.append((major, side[0], self._date()))
+        major_name = getattr(self._nation(major), "name", major)
+        text = f"{major_name} intervenes in the {war.name} on the side of {side[0]}!"
+        for tag in {entry["nation"], major, war.side_a[0], war.side_b[0]}:
+            self._log(tag, text)
+        return True
+
+    # --- War score -----------------------------------------------------------------------
+
+    def _holdings(self, tags):
+        root = self._root
+        tags = set(tags)
+        return sum(1 for p in self.sim.game_map.provinceObjects
+                   if not p.iswater and root(getattr(p, "controller", None)) in tags)
+
+    def note_start(self, war):
+        """Remember how much each nation holds when the war starts (or joins it)."""
+        for tag in list(war.side_a) + list(war.side_b):
+            root = self._root(tag)
+            if root not in war.start_holdings:
+                war.start_holdings[root] = self._holdings([root])
+
+    def war_score(self, war, side_tags):
+        """(-100..100 for side_tags, [(part, points)])."""
+        self.note_start(war)
+        sim, root = self.sim, self._root
+        ours = {root(t) for t in side_tags}
+        sides = war.sides_of(next(iter(ours))) if ours else None
+        if sides is None:
+            return 0, []
+        theirs = {root(t) for t in sides[1]}
+        parts = []
+
+        gain = lambda tags: sum(self._holdings([t]) - war.start_holdings.get(t, 0) for t in tags)
+        start_total = sum(war.start_holdings.get(t, 0) for t in ours | theirs)
+        parts.append(("Ground taken", SCORE_PROVINCES * (gain(ours) - gain(theirs)) / max(10, start_total)))
+
+        combat = getattr(sim, "combat", None)
+        if combat is not None:
+            stats = combat.war_stats[war.id]
+            lost = lambda tags: sum(stats["killed"].get(t, 0) + stats["captured"].get(t, 0) for t in tags)
+            ours_lost, theirs_lost = lost(ours), lost(theirs)
+            parts.append(("Losses", SCORE_LOSSES * (theirs_lost - ours_lost) / (theirs_lost + ours_lost + 200)))
+            battles = [b for b in combat.battles_of_war(war.id) if not b.active and b.winner is not None]
+            won = sum(1 for b in battles if root(b.tags[b.winner]) in ours)
+            parts.append(("Battles", SCORE_BATTLES * (2 * won - len(battles)) / (len(battles) + 2)))
+
+        strength = lambda tags: sum(int(u.soldiers) for u in sim._all_units()
+                                    if root(u.nation) in tags and getattr(u, "soldiers", 0) > 0)
+        s_ours, s_theirs = strength(ours), strength(theirs)
+        parts.append(("Strength", SCORE_STRENGTH * (s_ours - s_theirs) / (s_ours + s_theirs + 1)))
+
+        capitals = 0
+        for tags, sign in ((theirs, 1), (ours, -1)):
+            for tag in tags:
+                capital = self._capital(tag)
+                if capital is not None and root(getattr(capital, "controller", None)) in (ours if sign > 0 else theirs):
+                    capitals += sign * SCORE_CAPITAL
+        if capitals:
+            parts.append(("Capitals", capitals))
+        score = _clip(sum(v for _, v in parts), -100, 100)
+        return round(score), [(name, round(v)) for name, v in parts]
+
+    def _capital(self, tag):
+        nation = self._nation(tag)
+        try:
+            capital_id = int(getattr(nation, "capital_id", None) or 0)
+        except (TypeError, ValueError):
+            capital_id = 0
+        return self.sim.game_map.get_province_object_by_id(capital_id) if capital_id else None
+
+    # --- Peace talks ------------------------------------------------------------------------
+
+    def _sides(self, war, tag):
+        sides = war.sides_of(self._root(tag))
+        if sides is None:
+            raise ValueError(f"{tag} is not in the {war.name}")
+        return sides
+
+    def months_at_war(self, war):
+        year, month, _ = war.started or (0, 0, 0)
+        if not year:
+            return 0
+        return max(0, (self.sim.current_year - year) * 12 + self.sim.current_month - month)
+
+    def weariness(self, war):
+        return min(WEARINESS_MAX, self.months_at_war(war) * WEARINESS_PER_MONTH)
+
+    def enemy_resolve(self, war, tag):
+        """Rebels rose for a reason: they want something before they stop."""
+        _, theirs = self._sides(war, tag)
+        return REBEL_RESOLVE if war.kind == "civil" and theirs is war.side_b else 0
+
+    def can_sue(self, war, tag):
+        if not war.active:
+            return False, "The war is over."
+        if war.id in self.talks:
+            return True, "Talks are open."
+        wait = self.cooldown.get(war.id, 0) - self._today()
+        if wait > 0:
+            return False, f"They won't talk again for {wait} days."
+        return True, ""
+
+    def sue_for_peace(self, war, tag):
+        """Ask the enemy to talk. Returns (accepted, message)."""
+        ok, why = self.can_sue(war, tag)
+        if not ok:
+            return False, why
+        if war.id in self.talks:
+            return True, why
+        ours, theirs = self._sides(war, tag)
+        score, _ = self.war_score(war, ours)
+        if -score > TALK_REFUSE_MARGIN + self.weariness(war):
+            self.cooldown[war.id] = self._today() + TALKS_COOLDOWN_DAYS
+            text = f"{theirs[0]} refuses to talk: they think they are winning (war score {score})."
+            self._log(tag, text)
+            return False, text
+        self.talks[war.id] = self._root(tag)
+        text = f"{theirs[0]} agrees to talk peace."
+        self._log(tag, text)
+        return True, text
+
+    def available_terms(self, war):
+        return CIVIL_TERMS if war.kind == "civil" else WAR_TERMS
+
+    def term_allowed(self, war, key, terms):
+        if key not in self.available_terms(war):
+            return False
+        if key == "enemy_surrenders" and "we_surrender" in terms:
+            return False
+        if key == "we_surrender" and "enemy_surrenders" in terms:
+            return False
+        if key == "amnesty" and not ({"enemy_surrenders", "we_surrender"} & set(terms)):
+            return False                           # an amnesty is for a side that surrenders
+        if key == "power_sharing" and ({"enemy_surrenders", "we_surrender"} & set(terms)):
+            return False                           # power is shared in a settlement, not a surrender
+        return True
+
+    def _prisoners_between(self, holders, origins):
+        combat = getattr(self.sim, "combat", None)
+        if combat is None:
+            return 0
+        holders, origins = set(holders), set(origins)
+        return sum(n for captor, held in combat.prisoners.items() if self._root(captor) in holders
+                   for origin, n in held.items() if self._root(origin) in origins)
+
+    def term_value(self, war, tag, key, terms=()):
+        """What a term is worth to the side of tag (positive: good for them)."""
+        ours, theirs = self._sides(war, tag)
+        civil = war.kind == "civil"
+        if key == "release_prisoners":
+            ours_held = self._prisoners_between(theirs, ours)
+            theirs_held = self._prisoners_between(ours, theirs)
+            return round(_clip((ours_held - theirs_held) / 100, -15, 15))
+        occupied = lambda holders, owners: sum(
+            1 for p in self.sim.game_map.provinceObjects
+            if not p.iswater and self._root(getattr(p, "controller", None)) in holders
+            and self._root(getattr(p, "owner", None)) in owners and p.controller != p.owner)
+        if key == "enemy_surrenders":
+            return 60 if civil else 20 + 5 * occupied({self._root(t) for t in ours}, {self._root(t) for t in theirs})
+        if key == "we_surrender":
+            return -(60 if civil else 20 + 5 * occupied({self._root(t) for t in theirs}, {self._root(t) for t in ours}))
+        if key == "amnesty":
+            return 10 if "we_surrender" in terms else -10
+        if key == "power_sharing":
+            return 25 if war.side_b[0] in ours else -25
+        return 0
+
+    def deal(self, war, tag, terms):
+        """(will they accept, what the deal is worth to us, the most they'll give)."""
+        ours, _ = self._sides(war, tag)
+        terms = [t for t in terms if t in self.available_terms(war)]
+        value = sum(self.term_value(war, tag, t, terms) for t in terms)
+        score, _ = self.war_score(war, ours)
+        limit = score + self.weariness(war) - self.enemy_resolve(war, tag)
+        return value <= limit, value, limit
+
+    def propose(self, war, tag, terms):
+        """Offer a peace on these terms. Returns (accepted, message)."""
+        if self.talks.get(war.id) != self._root(tag):
+            return False, "Sue for peace first."
+        accepted, value, limit = self.deal(war, tag, terms)
+        _, theirs = self._sides(war, tag)
+        if not accepted:
+            self.talks.pop(war.id, None)
+            self.cooldown[war.id] = self._today() + TALKS_COOLDOWN_DAYS
+            text = f"{theirs[0]} rejects the terms (worth {value} to us, they'd give {limit})."
+            self._log(tag, text)
+            return False, text
+        text = self.make_peace(war, tag, terms)
+        return True, text
+
+    # --- Peace ----------------------------------------------------------------------------
+
+    def make_peace(self, war, tag, terms):
+        sim = self.sim
+        terms = list(terms)
+        ours, theirs = self._sides(war, tag)
+        if "enemy_surrenders" in terms:
+            winners, losers = ours, theirs
+        elif "we_surrender" in terms:
+            winners, losers = theirs, ours
+        else:
+            winners = losers = None
+        with sim.state_lock:
+            self._end_battles(war)
+            if "release_prisoners" in terms:
+                self.release_prisoners(war)
+            if war.kind == "civil":
+                text = self._civil_peace(war, winners, "amnesty" in terms, "power_sharing" in terms)
+            else:
+                text = self._war_peace(war, winners, losers)
+            self._revert_occupations(war)
+            war.active = False
+            war.ended = self._date()
+            war.terms = terms
+            for entry in self.influence:
+                if entry["intervened"] == war.id:
+                    entry["intervened"] = None
+                side = war.sides_of(entry["major"])
+                if winners is not None and side is not None:
+                    gain = WINNER_INFLUENCE if side[0] is winners else -WINNER_INFLUENCE
+                    entry["influence"] = _clip(entry["influence"] + gain, 0, 100)
+            self.talks.pop(war.id, None)
+            labels = ", ".join(TERMS[t]["label"] for t in terms) or "white peace"
+            text = f"Peace in the {war.name} ({labels}). {text}"
+            self.treaties.append((self._date(), war.name, terms, text))
+            for side_tag in set(war.side_a + war.side_b):
+                self._log(side_tag, text)
+        return text
+
+    def _end_battles(self, war):
+        combat = getattr(self.sim, "combat", None)
+        if combat is None:
+            return
+        for province_id, battle in list(combat.battles.items()):
+            if battle.war_id == war.id:
+                combat._end(battle)
+                del combat.battles[province_id]
+
+    def release_prisoners(self, war):
+        """Free the soldiers and officers the two sides hold of each other. Soldiers go home
+        (to their capital's recruits); officers back to their army's staff."""
+        sim, combat = self.sim, getattr(self.sim, "combat", None)
+        if combat is None:
+            return 0
+        tags = {self._root(t) for t in war.side_a + war.side_b}
+        freed = 0
+        for captor in list(combat.prisoners):
+            if self._root(captor) not in tags:
+                continue
+            for origin in list(combat.prisoners[captor]):
+                if self._root(origin) in tags and self._root(origin) != self._root(captor):
+                    men = combat.prisoners[captor].pop(origin)
+                    freed += men
+                    home = self._capital(self.home_of(origin))
+                    if home is not None:
+                        home.province_recrutable = int(getattr(home, "province_recrutable", 0) or 0) + men
+        for captor in list(combat.captured_people):
+            if self._root(captor) not in tags:
+                continue
+            for person_id in list(combat.captured_people[captor]):
+                person = sim.people_manager.get_person(person_id)
+                combat.captured_people[captor].remove(person_id)
+                if person is not None and person.alive:
+                    self._free(person, self.home_of(captor) if war.kind == "civil" else person.nation)
+        return freed
+
+    def _free(self, person, nation_tag):
+        person.prisoner_of = None
+        person.Unit = 0
+        person.give_job(0)
+        self._to_staff(person, nation_tag)
+
+    def _to_staff(self, person, nation_tag):
+        sim = self.sim
+        main = sim.main_hq_for(nation_tag) if hasattr(sim, "main_hq_for") else None
+        if main is not None and person.type == 1 and getattr(person, "rank", None) is not None:
+            sim._post_officer(main, person)
+        else:
+            sim._detach_person(person)
+
+    def _imprison(self, person, captor):
+        import combat as combat_module
+        sim = self.sim
+        sim._detach_person(person)
+        person.Unit = combat_module.PRISONER
+        person.give_job(0)
+        person.prisoner_of = captor
+        sim.combat.captured_people[captor].append(person.id)
+
+    def _people_on(self, unit_ids):
+        unit_ids = set(unit_ids)
+        return [p for p in self.sim.people_manager.people_list[1:]
+                if p is not None and p.alive and getattr(p, "Unit", 0) in unit_ids]
+
+    def _civil_peace(self, war, winners, amnesty, power_sharing):
+        sim = self.sim
+        politics = sim.politics
+        nation, rebels = war.nation, war.side_b[0]
+        state = politics.nation_politics(nation)
+        party = politics.party(war.party_id)
+        party_name = getattr(party, "short", str(war.party_id))
+        side = state.side_of(war.party_id) if state is not None else 0
+        rebel_units = [u for u in sim._all_units() if u.nation == rebels]
+        rebel_ids = {u.id for u in rebel_units}
+        rebel_provinces = [p for p in sim.game_map.provinceObjects
+                           if not p.iswater and getattr(p, "controller", None) == rebels]
+        player = sim.people_manager.get_player()
+
+        if winners is not None and rebels in winners:            # the government gives in
+            for unit in rebel_units:
+                if str(getattr(unit, "name", "")).strip().lower() == "main hq":
+                    unit.name = f"{party_name} HQ"
+                sim.transfer_unit(unit, nation)
+            old_head = sim.people_manager.get_person(state.head_of_state) if state is not None else None
+            if state is not None:
+                state.ruling_party = war.party_id
+                if party is not None and party.leader_id:
+                    state.head_of_state = party.leader_id
+                state.balance = side * 50
+                state.tension = 30.0
+            # The rebels freed their own: the government's prisons open.
+            self._free_held_by(nation, nation, war)
+            self._free_held_by(rebels, nation, war)
+            if old_head is not None and not amnesty and old_head.Personality != 0:
+                old_head.influence = max(0, old_head.influence - 40)
+                if party is not None and party.leader_id:
+                    politics.add_opinion_modifier(old_head, party.leader_id, "Overthrew my government", -40, months=60)
+            text = f"The government gives in: the {party_name} take power."
+        else:
+            government_won = winners is not None
+            for person in self._people_on(rebel_ids):
+                if person.Personality == 0:
+                    self._to_staff(person, nation)
+                elif government_won and not amnesty:
+                    self._imprison(person, nation)
+                else:
+                    self._to_staff(person, nation)
+            for unit in rebel_units:
+                home = sim.game_map.get_province_object_by_id(getattr(unit, "home", None))
+                if home is not None:
+                    home.province_recrutable = int(getattr(home, "province_recrutable", 0) or 0) + int(unit.soldiers)
+                sim.remove_unit(unit)
+            self._free_held_by(rebels, nation, war)     # the rebels' prisoners go home
+            if state is not None:
+                if government_won:
+                    state.balance = _clip(state.balance - side * 20, -100, 100)
+                    state.tension = max(0.0, state.tension - 30)
+                    text = f"The {party_name} lay down their arms" + (" under an amnesty." if amnesty else "; their leaders are jailed.")
+                elif power_sharing:
+                    for province in rebel_provinces:
+                        province.political_control = war.party_id
+                    state.balance = _clip(state.balance + side * 25, -100, 100)
+                    state.tension = max(0.0, state.tension - 20)
+                    text = f"A pact: the {party_name} disband and keep {len(rebel_provinces)} departments."
+                else:
+                    state.balance = _clip(state.balance - side * 10, -100, 100)
+                    state.tension = max(0.0, state.tension - 20)
+                    text = f"A pact: the {party_name} disband and go home."
+            else:
+                text = "The rising ends."
+        for province in rebel_provinces:
+            sim.game_map.set_province_controller(province.province_id, nation)
+        if state is not None:
+            state.civil_war = None
+        if sim.player_nation == rebels:
+            sim.set_player_nation(nation, message="The rising is over: you serve the government again.")
+        return text
+
+    def _free_held_by(self, captor, nation_tag, war):
+        """Everyone captor holds from the other side of the war goes free (to nation_tag's staff)."""
+        combat = getattr(self.sim, "combat", None)
+        if combat is None:
+            return
+        tags = {self._root(t) for t in war.side_a + war.side_b}
+        for person_id in list(combat.captured_people.get(captor, [])):
+            person = self.sim.people_manager.get_person(person_id)
+            combat.captured_people[captor].remove(person_id)
+            if person is not None and person.alive:
+                self._free(person, nation_tag)
+        held = combat.prisoners.get(captor, {})
+        for origin in [o for o in held if self._root(o) in tags]:
+            men = held.pop(origin)
+            home = self._capital(self.home_of(origin))
+            if home is not None:
+                home.province_recrutable = int(getattr(home, "province_recrutable", 0) or 0) + men
+
+    def _war_peace(self, war, winners, losers):
+        if winners is None:
+            return "Everyone goes home: occupied provinces are handed back."
+        win_roots = {self._root(t) for t in winners}
+        lose_roots = {self._root(t) for t in losers}
+        ceded = 0
+        for province in self.sim.game_map.provinceObjects:
+            if province.iswater:
+                continue
+            if self._root(province.controller) in win_roots and self._root(getattr(province, "owner", None)) in lose_roots:
+                province.owner = province.controller
+                data = self.sim.game_map.get_province_by_id(province.province_id)
+                if data is not None:
+                    data["owner"] = province.controller
+                ceded += 1
+        return f"{losers[0]} surrenders and cedes {ceded} provinces."
+
+    def _revert_occupations(self, war):
+        """Provinces still held by someone else than their owner go back."""
+        tags = {self._root(t) for t in war.side_a + war.side_b}
+        for province in self.sim.game_map.provinceObjects:
+            if province.iswater or not getattr(province, "owner", None):
+                continue
+            controller = getattr(province, "controller", None)
+            if controller != province.owner and self._root(controller) in tags and self._root(province.owner) in tags:
+                self.sim.game_map.set_province_controller(province.province_id, province.owner)

@@ -12,6 +12,7 @@ from nations import Nation
 from politics import PoliticsManager, War
 from events import EventManager
 from combat import CombatManager
+from diplomacy import DiplomacyManager
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -130,6 +131,7 @@ class Simulation(threading.Thread):
 		self.start_logistics()
 		self.combat = CombatManager(self)
 		self.combat.issue_basic_load(self._all_units())
+		self.diplomacy = DiplomacyManager(self).load()
 		self.nation_ais = create_nation_ais(self)
 
 		self.debug_logistics()
@@ -191,6 +193,7 @@ class Simulation(threading.Thread):
 					self.people_manager.update_month()
 					lifecycle.monthly_tick(self)
 					self.politics.monthly_tick()
+					self.diplomacy.monthly_tick()
 					self._monthly_ranks()
 					self._monthly_officers()
 					self._monthly_hq_commanders()
@@ -211,6 +214,8 @@ class Simulation(threading.Thread):
 		if run_daily_province_tick:
 			self.game_map.run_daily_province_simulation(self.equipment_types)
 			self.politics.daily_tick()
+			with self._state_lock:
+				self.diplomacy.daily_tick()
 
 		self._process_mobilization()
 		self._process_movements()
@@ -2057,6 +2062,8 @@ class Simulation(threading.Thread):
 				self.set_player_nation(rebel_tag)
 
 			self._register_new_nation(rebel_tag)
+			if getattr(self, "diplomacy", None) is not None:
+				self.diplomacy.note_start(war)
 			self.politics.add_log(nation_tag, f"Civil war! The {party.short} rise: {len(rebel_provinces)} provinces, "
 										  f"{len(defecting)} units go over and {raised} volunteers take up arms.")
 			return war
