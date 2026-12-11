@@ -154,7 +154,39 @@ def test_balanced_commanders_attack_only_with_the_odds(sim, monkeypatch):
 
 
 def test_outnumbered_commanders_go_guerrilla(sim, monkeypatch):
-    assert decision(sim, monkeypatch, commander(3), ours=300, theirs=3000) == GUERRILLA
+    assert decision(sim, monkeypatch, commander(3, skill=100), ours=500, theirs=1000) == GUERRILLA
+
+
+def test_commanders_who_expect_to_lose_retreat(sim, monkeypatch):
+    assert decision(sim, monkeypatch, commander(3, skill=100), ours=300, theirs=3000) == combat.RETREAT
+
+
+def test_good_commanders_read_the_battle_better_than_poor_ones(sim, monkeypatch):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    unit = raise_unit(sim, "URU", here)
+    enemy = raise_unit(sim, "ARG", here)
+    battle = open_battle(sim, unit, enemy)
+    skills = {unit.id: 95}
+    monkeypatch.setattr(sim.combat, "_skill", lambda u: skills[u.id])
+    random.seed(4)
+    good = [sim.combat.outlook(battle, unit, 0.5) for _ in range(200)]
+    skills[unit.id] = 50
+    poor = [sim.combat.outlook(battle, unit, 0.5) for _ in range(200)]
+    assert max(good) - min(good) < max(poor) - min(poor)
+    assert all(abs(o - 0.5) < 0.05 for o in good)
+
+
+def test_a_retreating_commander_leaves_the_battle(sim, monkeypatch):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    weak = raise_unit(sim, "URU", here, soldiers=200)
+    strong = raise_unit(sim, "ARG", here, soldiers=4000)
+    weak.leader_id = 1
+    monkeypatch.setattr(sim.combat, "_commander", lambda u: commander(3, skill=100) if u.id == weak.id else None)
+    tick(sim, 1)
+    assert weak.id in sim.combat.retreating
+    assert sim._find_movement_index(weak.id) is not None
 
 
 def test_loyal_commanders_keep_the_stance_they_were_given(sim, monkeypatch):
@@ -327,3 +359,83 @@ def test_units_refill_ammo_from_the_arsenal_they_stand_in(sim):
     unit.ammo = 0
     sim.combat.refill_ammo()
     assert unit.ammo == 4000 and store.ammo_storage == 0
+
+
+# --- Control of the province ----------------------------------------------------------
+
+def test_the_winner_takes_the_province(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    province = sim.game_map.get_province_object_by_id(here)
+    province.controller = "URU"
+    defender = raise_unit(sim, "URU", here, soldiers=300)
+    attacker = raise_unit(sim, "ARG", here, soldiers=3000)
+    attacker.status = ATTACK
+    for _ in range(120):
+        tick(sim, 1)
+        if here not in sim.combat.battles:
+            break
+    assert here not in sim.combat.battles
+    assert sim.combat.finished[-1].winner is not None
+    assert province.controller == "ARG"
+    assert sim.game_map.get_province_by_id(here)["controler"] == "ARG"
+
+
+def test_an_undefended_enemy_province_is_taken(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    province = sim.game_map.get_province_object_by_id(here)
+    province.controller = "URU"
+    raise_unit(sim, "ARG", here)
+    tick(sim, 1)
+    assert province.controller == "ARG"
+
+
+def test_no_capture_at_peace(sim):
+    here, _ = empty_pair(sim)
+    province = sim.game_map.get_province_object_by_id(here)
+    province.controller = "URU"
+    raise_unit(sim, "ARG", here)
+    tick(sim, 2)
+    assert province.controller == "URU"
+
+
+# --- Shelled buildings -------------------------------------------------------------------
+
+def shelled_province(sim, health):
+    here, _ = empty_pair(sim)
+    province = sim.game_map.get_province_object_by_id(here)
+    from provinces import building
+    province.buildings = [building(1, 3, here)]
+    sim.combat.shell_buildings(here, power=(100 - health) / combat.BUILDING_DAMAGE)
+    return here, province.buildings[0]
+
+
+def test_artillery_damages_buildings_and_output(sim):
+    random.seed(0)
+    here, factory = shelled_province(sim, 60)
+    assert factory.health < 100
+    assert factory.production_factor() < factory.building_level * factory.production / 100
+
+
+def test_lightly_damaged_buildings_repair_right_after_the_battle(sim, monkeypatch):
+    monkeypatch.setattr(combat.random, "uniform", lambda a, b: 1.0)
+    here, factory = shelled_province(sim, 80)
+    sim.combat.battles[here] = object()      # still fighting: no repairs
+    sim.combat.repair_buildings()
+    assert factory.health == 80
+    del sim.combat.battles[here]
+    sim.combat._start_repairs(here)
+    sim.combat.repair_buildings()
+    assert factory.health == 80 + combat.REPAIR_PER_DAY
+
+
+def test_badly_damaged_buildings_wait_before_repairs(sim, monkeypatch):
+    monkeypatch.setattr(combat.random, "uniform", lambda a, b: 1.0)
+    here, factory = shelled_province(sim, 50)
+    sim.combat._start_repairs(here)
+    for _ in range(combat.REPAIR_COOLDOWN_DAYS):
+        sim.combat.repair_buildings()
+    assert factory.health == 50
+    sim.combat.repair_buildings()
+    assert factory.health == 50 + combat.REPAIR_PER_DAY

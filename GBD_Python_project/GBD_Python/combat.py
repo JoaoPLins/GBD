@@ -34,8 +34,9 @@ import random
 from collections import defaultdict
 
 ATTACK, DEFEND, GUERRILLA = 10, 5, 9
+RETREAT = -1              # a decision, not a unit status: the unit leaves the battle
 STANCES = (ATTACK, DEFEND, GUERRILLA)
-STANCE_NAMES = {ATTACK: "attack", DEFEND: "defend", GUERRILLA: "guerrilla/recon"}
+STANCE_NAMES = {ATTACK: "attack", DEFEND: "defend", GUERRILLA: "guerrilla/recon", RETREAT: "retreat"}
 
 # Units that never pick a fight: logistics columns and HQs only ever defend.
 NON_COMBAT_TYPES = (4, 5)
@@ -85,6 +86,16 @@ NO_REGAIN_STATUSES = (2, 11)   # quartered, mobilizing
 REDECIDE_HOURS = 6        # commanders look at the fight again this often
 STANDOFF_HOURS = 12       # with nobody attacking this long, the weaker side pulls out
 NO_AMMO_ODDS = 0.3        # how a commander weighs their odds with empty pouches
+
+# Retreat: a commander pulls out when the outlook they see falls under this, by personality.
+RETREAT_OUTLOOK = {1: 0.25, 2: 0.35, 3: 0.45, 4: 0.6}
+LOYAL_RETREAT_SHARE = 0.5 # a loyal commander holding orders only gives up when it's twice as bad
+
+# Shells that fall in the province damage its buildings.
+BUILDING_DAMAGE = 0.04    # health lost per point of artillery power fired
+REPAIR_START_HEALTH = 70  # buildings at or above this start repairs as soon as the battle ends
+REPAIR_COOLDOWN_DAYS = 14 # worse ones wait this long first
+REPAIR_PER_DAY = 2
 
 
 def light(hour):
@@ -139,6 +150,7 @@ class CombatManager:
         self.reports = []         # (date, nation tag, text), newest last
         self.war_losses = defaultdict(int)   # root nation tag -> soldiers lost in battle
         self.retreating = {}      # unit id -> province it falls back to; can't be caught meanwhile
+        self.damaged = set()      # province ids with buildings to repair
         self._next_id = 1
 
     # --- Helpers ------------------------------------------------------------
@@ -335,14 +347,14 @@ class CombatManager:
         approaching = unit.id in battle.approaching
 
         if unit.type in NON_COMBAT_TYPES:
+            if not approaching and not any(f.type not in NON_COMBAT_TYPES for f in friends) \
+                    and self._refuge(unit) is not None:
+                return RETREAT, "no fighting unit is left to cover it"
             return DEFEND, "it is no fighting unit"
         if person is None or getattr(person, "Personality", 3) == 0:
             if current in STANCES:
                 return current, "keeping its orders"
             return (ATTACK, "marching on the enemy") if approaching else (DEFEND, "holding its ground")
-        if current in STANCES and getattr(person, "loyalty", 50) >= 60:
-            return current, "keeping the orders given"
-
         ratio = self._strength(friends) / self._estimate_enemy(unit, enemies)
         if int(getattr(unit, "ammo", 0) or 0) <= 0:
             ratio *= NO_AMMO_ODDS
@@ -352,6 +364,15 @@ class CombatManager:
         enemy_org = sum(e.organization for e in enemies) / max(1, len(enemies))
         personality = getattr(person, "Personality", 3)
         odds = f"odds {ratio:.1f} to 1"
+        keeps_orders = current in STANCES and getattr(person, "loyalty", 50) >= 60
+
+        if not approaching:
+            outlook = self.outlook(battle, unit, ratio)
+            limit = RETREAT_OUTLOOK.get(personality, 0.45) * (LOYAL_RETREAT_SHARE if keeps_orders else 1)
+            if outlook < limit and self._refuge(unit) is not None:
+                return RETREAT, f"expects to lose (outlook {outlook:.2f})"
+        if keeps_orders:
+            return current, "keeping the orders given"
 
         if personality == 1:          # aggressive
             if ratio >= 0.6:
@@ -386,6 +407,16 @@ class CombatManager:
             stance, why = DEFEND, why + ", but too disorganized to scatter"
         return stance, why
 
+    def outlook(self, battle, unit, ratio):
+        """How the commander sees the battle going: the odds, weighed by how the losses have gone
+        so far, read through their skill. A good commander reads it right; a poor one may run
+        from a battle they were winning, or stay in one they've lost."""
+        side = battle.side_of(unit.id)
+        ours, theirs = battle.side_losses[side], battle.side_losses[battle.other(side)]
+        exchange = max(0.3, min(3.0, ((theirs + 10) / (ours + 10)) ** 0.5))
+        error = max(0.02, (100 - self._skill(unit)) / 100)
+        return ratio * exchange * random.uniform(1 - error, 1 + error)
+
     def _decision_turn(self, battle):
         sim = self.sim
         for unit_id in battle.members():
@@ -404,11 +435,15 @@ class CombatManager:
             battle.decided_at[unit_id] = battle.hours
             if not first and stance == battle.stance[unit_id]:
                 continue
-            battle.stance[unit_id] = stance
             person = self._commander(unit)
             who = sim._person_name(person) if person is not None else "Its officers"
             verb = "will" if first else "now chooses to"
-            self.report(unit.nation, f"{battle.name}: {who} ({self._name(unit)}) {verb} {STANCE_NAMES[stance]}: {why}.")
+            self.report(unit.nation, f"{battle.name}: {who} ({self._name(unit)}) {verb} {STANCE_NAMES[stance]}: {why}.",
+                        public=stance == RETREAT)
+            if stance == RETREAT:
+                self._withdraw(battle, unit, "retreats")
+                continue
+            battle.stance[unit_id] = stance
             if unit_id in battle.approaching:
                 if stance != ATTACK:
                     self._halt(unit, stance)   # stops short instead of marching in
@@ -496,11 +531,14 @@ class CombatManager:
         self.regain(sim.current_hour)
         if getattr(sim, "Suply_tick", False):
             self.refill_ammo()
+            self.repair_buildings()
         self.find_battles()
         for province_id, battle in list(self.battles.items()):
             self._fight_hour(battle)
             if not battle.active:
                 del self.battles[province_id]
+                self._start_repairs(province_id)
+        self.occupy()
 
     def _fight_hour(self, battle):
         sim = self.sim
@@ -646,11 +684,12 @@ class CombatManager:
                         continue
                     self._use_ammo(unit, guns * SHELLS_PER_GUN_HOUR)
                     target = random.choice(sight[unit.id])
-                    if random.randint(0, 100) >= 30 + min(50, self._quality(unit, target.id)):
-                        continue        # missed
                     power = sum(sim.equipment_types[i].power(c, artillery_fire=True)
                                 for i, c in unit.equipment.items()
                                 if i in sim.equipment_types and sim.equipment_types[i].type == ARTILLERY_TYPE)
+                    self.shell_buildings(target.location, power)
+                    if random.randint(0, 100) >= 30 + min(50, self._quality(unit, target.id)):
+                        continue        # missed
                     loss = power * random.uniform(0.5, 1.5) * ARTILLERY_LETHALITY * self._exposure(battle, target)
                     deaths[target.id] += loss
                     shelled.add(target.id)
@@ -684,6 +723,84 @@ class CombatManager:
                     if total_weight > 0:
                         deaths[unit.id] += killed * weights[unit.id] / total_weight
             self._apply(battle, deaths, set(), fought=True)
+
+    # --- Buildings ----------------------------------------------------------------
+
+    def shell_buildings(self, province_id, power):
+        """Shells that fall in a province hit one of its buildings."""
+        province = self.sim.game_map.get_province_object_by_id(province_id)
+        buildings = [b for b in getattr(province, "buildings", []) if hasattr(b, "health")]
+        if not buildings or power <= 0:
+            return
+        building = random.choice(buildings)
+        building.health = max(0, round(building.health - power * BUILDING_DAMAGE * random.uniform(0.5, 1.5), 1))
+        building.repair_wait = None          # set when the battle ends
+        self.damaged.add(province_id)
+
+    def _start_repairs(self, province_id):
+        province = self.sim.game_map.get_province_object_by_id(province_id)
+        for building in getattr(province, "buildings", []):
+            if getattr(building, "health", 100) < 100:
+                building.repair_wait = 0 if building.health >= REPAIR_START_HEALTH else REPAIR_COOLDOWN_DAYS
+
+    def repair_buildings(self):
+        """Once a day, damaged buildings away from a battle mend; badly hit ones wait out a cooldown."""
+        for province_id in list(self.damaged):
+            if province_id in self.battles:
+                continue
+            province = self.sim.game_map.get_province_object_by_id(province_id)
+            pending = False
+            for building in getattr(province, "buildings", []):
+                if getattr(building, "health", 100) >= 100:
+                    continue
+                wait = getattr(building, "repair_wait", None)
+                if wait is None:
+                    wait = 0 if building.health >= REPAIR_START_HEALTH else REPAIR_COOLDOWN_DAYS
+                if wait > 0:
+                    building.repair_wait = wait - 1
+                else:
+                    building.repair_wait = 0
+                    building.health = min(100, building.health + REPAIR_PER_DAY)
+                pending |= building.health < 100
+            if not pending:
+                self.damaged.discard(province_id)
+
+    # --- Control ---------------------------------------------------------------------
+
+    def capture(self, province_id, unit):
+        """unit's nation takes control of the province."""
+        sim = self.sim
+        province = sim.game_map.get_province_object_by_id(province_id)
+        if province is None or getattr(province, "iswater", 0):
+            return False
+        old = getattr(province, "controller", None)
+        if old == unit.nation or not sim.at_war(old, unit.nation):
+            return False
+        sim.game_map.set_province_controller(province_id, unit.nation)
+        if getattr(province, "logistic_hub", False):
+            province.logistic_hub = False
+            try:
+                sim.set_logistics_hub(old, province_id, False)
+            except Exception:
+                pass
+        name = self._province_name(province_id)
+        self.report(unit.nation, f"{self._name(unit)} takes {name} from {old}.", public=True)
+        self.report(old, f"{name} falls to {unit.nation} ({self._name(unit)}).", public=True)
+        return True
+
+    def occupy(self):
+        """A fighting unit standing in an enemy province nobody defends takes it."""
+        for unit in self.sim._all_units():
+            if (not self.can_fight(unit) or unit.type in NON_COMBAT_TYPES or unit.id in self.retreating
+                    or self.in_battle(unit.id)):
+                continue
+            province = self.sim.game_map.get_province_object_by_id(unit.location)
+            if province is None or not self.sim.at_war(getattr(province, "controller", None), unit.nation):
+                continue
+            defenders = [o for o in self.sim.get_unit_by_location(unit.location)
+                         if self.can_fight(o) and o.id not in self.retreating and self._enemy_pair(unit, o)]
+            if not defenders:
+                self.capture(unit.location, unit)
 
     def _apply(self, battle, deaths, shelled, fought=False):
         sim = self.sim
@@ -785,6 +902,11 @@ class CombatManager:
                 self.unit_battle.pop(unit.id, None)
                 if unit.status == ATTACK or (unit.status in STANCES and sim._find_movement_index(unit.id) is not None):
                     unit.update_status(3 if sim._find_movement_index(unit.id) is not None else 1)
+        if battle.winner is not None:
+            holders = [u for u in self._units(battle, battle.winner)
+                       if u.location == battle.province_id and u.type not in NON_COMBAT_TYPES]
+            if holders:
+                self.capture(battle.province_id, max(holders, key=lambda u: u.soldiers))
         lost_a, lost_b = battle.side_losses["a"], battle.side_losses["b"]
         for side in ("a", "b"):
             tag = battle.tags[side]
