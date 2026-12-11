@@ -101,7 +101,7 @@ class OOBWindow(LogisticsWindow):
     def _draw_tree(self, area, rows):
         sim = self.simulation()
         font_w = self.graphics.ui_font.size("0")[0]
-        widths = [area.width - font_w * 46 - 14, font_w * 12, font_w * 7, font_w * 17, font_w * 10]
+        widths = [area.width - font_w * 57 - 14, font_w * 12, font_w * 7, font_w * 11, font_w * 17, font_w * 10]
         table = []
         for unit, depth in rows:
             leader = self._person(getattr(unit, "leader_id", 0))
@@ -116,14 +116,18 @@ class OOBWindow(LogisticsWindow):
                 self._buttons.append((row_rect, lambda: self.click_unit(unit.id)))
 
             leader_text = self._name(leader) if leader is not None else "no commander"
+            needed = sim.required_rank(unit)
+            under = (leader is not None and leader.Personality != 0 and (leader.rank or 0) < needed)
             faction = sim.politics.faction(leader.faction) if leader is not None else None
             table.append(([indent + str(unit.name), UNIT_TYPE_NAMES.get(unit.type, f"Type {unit.type}"),
-                           f"{int(unit.soldiers):,}", leader_text, self._province_name(unit.location)],
+                           f"{int(unit.soldiers):,}", rank_short(needed), leader_text,
+                           self._province_name(unit.location)],
                           [theme.PANEL_HEADER if selected else theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
+                           WARN if under else theme.PANEL_TEXT_DIM,
                            (faction.color if faction else theme.PANEL_TEXT) if leader is not None else WARN,
                            theme.PANEL_TEXT_DIM], hook))
-        self._list(area, "oob_tree", ["Unit", "Type", "Men", "Commander", "Location"], widths, table,
-                   ["left", "left", "right", "left", "left"])
+        self._list(area, "oob_tree", ["Unit", "Type", "Men", "Needs", "Commander", "Location"], widths, table,
+                   ["left", "left", "right", "left", "left", "left"])
 
     def _draw_unit(self, area, unit):
         sim = self.simulation()
@@ -177,6 +181,10 @@ class OOBWindow(LogisticsWindow):
             if leader.Personality != 0:
                 opinion = politics.opinion(leader, player) if player is not None else 0
                 loyalty = str(leader.loyalty) if known else "?"
+                if (leader.rank or 0) < needed:
+                    self._text(f"Under-ranked: a {rank_name(leader.rank)} leading a {rank_name(needed)}'s command.",
+                               (area.left, y), WARN, width=area.width)
+                    y += line_h
                 self._text(f"Army skill {leader.skill_army}   Loyalty {loyalty}   Opinion of you {opinion:+d}",
                            (area.left, y), theme.PANEL_TEXT, width=area.width)
                 y += line_h

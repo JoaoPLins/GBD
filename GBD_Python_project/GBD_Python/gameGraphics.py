@@ -7,6 +7,7 @@ from shapely.ops import unary_union
 
 import uiTheme as theme
 from politics import AP_MAX
+from ranks import rank_name
 from logisticsWindow import LogisticsWindow
 from industryWindow import IndustryWindow
 from politicsWindow import PoliticsWindow
@@ -1683,7 +1684,8 @@ class Graphics:
             blit_fitted_text(f"{unit.name}", panel_y - 12)
 
             data_y = panel_y + preview_size + 6
-            blit_fitted_text(f"Unit: {unit.id}", data_y)
+            sim = self.game.simulation
+            blit_fitted_text(f"Unit: {unit.id}   Needs a {rank_name(sim.required_rank(unit))}", data_y)
             blit_fitted_text(f"Leader: {self._unit_leader_name(unit)}", data_y + line_h)
             blit_fitted_text(f"Nation: {unit.nation}", data_y + (line_h * 2))
             blit_fitted_text(f"Prov: {unit.location}", data_y + (line_h * 3))

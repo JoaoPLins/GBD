@@ -10,6 +10,7 @@ from typing import Callable, Optional
 import pygame
 
 import uiTheme as theme
+from ranks import rank_name, required_rank
 
 # (unit type code, label). Codes match Unit.type in units.py.
 UNIT_TYPES = [
@@ -276,6 +277,10 @@ class UnitCreationWindow:
         cost_text = f"Costs {cost} influence (you have {have})."
         cost_surface = font.render(cost_text, True, theme.PANEL_TEXT if affordable else ERROR)
         screen.blit(cost_surface, (label_x, target_rect.bottom + 8 + line_h + 2))
+        rank_text = f"At full size its commander should be a {rank_name(required_rank(max(0, target)))}."
+        rank_surface = font.render(self.graphics._fit_text_with_font(font, rank_text, rect.right - 40 - label_x),
+                                   True, theme.PANEL_TEXT_DIM)
+        screen.blit(rank_surface, (label_x, target_rect.bottom + 8 + 2 * (line_h + 2)))
 
         create_rect = pygame.Rect(0, 0, 200, field_h + 4)
         create_rect.midbottom = (rect.centerx, rect.bottom - 18)
