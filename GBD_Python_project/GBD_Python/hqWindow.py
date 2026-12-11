@@ -12,9 +12,10 @@ import pygame
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
 from politics import CHARACTER_ACTIONS, PERSONALITY_NAMES
-from simulation import COMMAND_CHANGE_AP, OFFICER_MEN
+import ranks
+from simulation import COMMAND_CHANGE_AP, COMMISSION_IP, COMMISSION_OPINION, OFFICER_MEN
 from unitCreationWindow import UNIT_TYPES
-from ranks import RANKS, rank_name, rank_short
+from ranks import RANK_FOR_MEN, RANKS, rank_name, rank_short
 
 UNIT_TYPE_NAMES = dict(UNIT_TYPES)
 UNIT_TYPE_NAMES.update({5: "Headquarters"})
@@ -24,7 +25,7 @@ ACTION_ACCENT = (74, 98, 70)
 MOVE_ACCENT = (70, 84, 104)
 TAB_ACCENT = (70, 84, 104)
 TAB_ON = (126, 104, 52)
-TABS = (("oob", "Order of Battle"), ("officers", "Officers"))
+TABS = (("oob", "Order of Battle"), ("officers", "Officers"), ("buildings", "Buildings"))
 SOLDIER_COLOR = (51, 140, 237)     # validated categorical pair (same as the faction pie)
 OFFICER_COLOR = (231, 102, 36)
 
@@ -42,6 +43,9 @@ class HQWindow(LogisticsWindow):
         self.adding_officer = False      # the unit's officer list shows the staff to post instead
         self.officer_id = None           # officer picked in the Officers tab
         self.officer_message = None
+        self.commissioning = False       # the officer list shows civilians to commission instead
+        self.building_key = None         # (province id, building id) picked in the Buildings tab
+        self.building_message = None
 
     def simulation(self):
         return getattr(self.game, "simulation", None)
@@ -321,6 +325,10 @@ class HQWindow(LogisticsWindow):
             return "Academy"
         unit = sim._find_unit_by_id(person.Unit) if getattr(person, "Unit", 0) else None
         if unit is None:
+            if getattr(person, "building", None):
+                province, item = sim.find_building(*person.building)
+                if item is not None:
+                    return f"Commands {item.name.lower()}, {province.name}"
             return "No posting"
         if getattr(unit, "leader_id", 0) == person.id:
             return f"Commands {unit.name}"
@@ -403,9 +411,6 @@ class HQWindow(LogisticsWindow):
             y += line_h
         ratio = f"1 officer to {soldiers // officers:,} men" if officers else "No officers"
         self._text(f"{ratio}.  Cadets at the academy: {cadets}", (x, y), theme.PANEL_TEXT_DIM, width=area.right - x)
-        y += line_h + 4
-        counts = "   ".join(f"{rank_short(rank)} {len(people)}" for rank, people in groups if rank is not None)
-        self._text(counts, (x, y), theme.PANEL_TEXT, width=area.right - x)
 
     def _draw_officer_card(self, area, person):
         sim = self.simulation()
@@ -473,12 +478,223 @@ class HQWindow(LogisticsWindow):
             self.officer_id = everyone[0].id if everyone else None
         list_rect = pygame.Rect(inner.left, inner.top, int(inner.width * 0.56), inner.height)
         right = pygame.Rect(list_rect.right + pad, inner.top, inner.right - list_rect.right - pad, inner.height)
-        summary_rect = pygame.Rect(right.left, right.top, right.width, min(190, right.height // 3))
-        card_rect = pygame.Rect(right.left, summary_rect.bottom + pad, right.width, right.bottom - summary_rect.bottom - pad)
+        line_h = self.graphics.ui_font.get_linesize()
+        summary_rect = pygame.Rect(right.left, right.top, right.width, 150)
+        ranks_rect = pygame.Rect(right.left, summary_rect.bottom + pad, right.width, (line_h + 8) * 9 + line_h + 30)
+        card_rect = pygame.Rect(right.left, ranks_rect.bottom + pad, right.width, right.bottom - ranks_rect.bottom - pad)
         ranked = sum(len(p) for r, p in groups if r is not None)
-        self._draw_officer_list(self._box(list_rect, f"Officers by rank - {ranked} officers"), groups)
+        list_box = self._box(list_rect, "Commission civilians" if self.commissioning
+                             else f"Officers by rank - {ranked} officers")
+        toggle = pygame.Rect(list_rect.right - 190, list_rect.top + 2, 186, line_h + 4)
+        self._button(toggle, "Back to officers" if self.commissioning else "Commission a civilian...",
+                     self.toggle_commissioning, accent=MOVE_ACCENT)
+        if self.commissioning:
+            self._draw_commission_list(list_box)
+        else:
+            self._draw_officer_list(list_box, groups)
         self._draw_officer_summary(self._box(summary_rect, "Officers and soldiers"), groups)
+        self._draw_ranks(self._box(ranks_rect, "Ranks, highest first"), groups)
         self._draw_officer_card(self._box(card_rect, "Officer"), self._person(self.officer_id))
+
+    # --- Buildings tab ----------------------------------------------------------
+
+    def select_building(self, province_id, building_id) -> None:
+        self.building_key = (province_id, building_id)
+        self.building_message = None
+
+    def appoint_to_building(self, person_id) -> None:
+        self.building_message = self.simulation().appoint_building_commander(*self.building_key, person_id,
+                                                                            by=self.player())
+
+    def relieve_building(self) -> None:
+        self.building_message = self.simulation().relieve_building_commander(*self.building_key, by=self.player())
+
+    def promote_for_building(self, person_id) -> None:
+        self.building_message = self.simulation().promote(person_id, by=self.player())
+
+    def _draw_buildings_tab(self, inner):
+        sim = self.simulation()
+        pad = 12
+        found = sim.military_buildings(self.graphics.player_nation_tag)
+        keys = [(p.province_id, b.building_id) for p, b in found]
+        if self.building_key not in keys:
+            self.building_key = keys[0] if keys else None
+        list_rect = pygame.Rect(inner.left, inner.top, int(inner.width * 0.56), inner.height)
+        card_rect = pygame.Rect(list_rect.right + pad, inner.top, inner.right - list_rect.right - pad, inner.height)
+        commanded = sum(1 for _, b in found if b.charcter_id)
+        self._draw_building_list(self._box(list_rect, f"Military buildings - {len(found)}, {commanded} with a commander"),
+                                 found)
+        self._draw_building_card(self._box(card_rect, "Building"))
+
+    def _draw_building_list(self, area, found):
+        sim = self.simulation()
+        font_w = self.graphics.ui_font.size("0")[0]
+        widths = [font_w * 16, font_w * 11, font_w * 5, font_w * 7, font_w * 11, area.width - font_w * 50 - 14]
+        rows = []
+        for province, item in found:
+            key = (province.province_id, item.building_id)
+            selected = key == self.building_key
+            leader = self._person(item.charcter_id)
+            needed = sim.building_rank(item)
+
+            def hook(row_rect, cols, key=key, selected=selected):
+                if selected:
+                    pygame.draw.rect(self.graphics.screen, SELECTED_ROW, row_rect, 1)
+                self._buttons.append((row_rect, lambda: self.select_building(*key)))
+
+            under = leader is not None and (leader.rank or 0) < needed
+            rows.append(([province.name, item.name, str(item.building_level), f"{item.soldier_capacity:,}",
+                          rank_short(needed), self._name(leader) if leader is not None else "no commander"],
+                         [theme.PANEL_HEADER if selected else theme.PANEL_TEXT, theme.PANEL_TEXT, theme.PANEL_TEXT,
+                          theme.PANEL_TEXT, WARN if under else theme.PANEL_TEXT_DIM,
+                          theme.PANEL_TEXT if leader is not None else WARN], hook))
+        self._list(area, "buildings", ["Province", "Building", "Lvl", "Holds", "Needs", "Commander"], widths, rows,
+                   ["left", "left", "right", "right", "left", "left"])
+
+    def _draw_building_card(self, area):
+        sim = self.simulation()
+        politics = sim.politics
+        player = self.player()
+        font = self.graphics.ui_font
+        font_w = font.size("0")[0]
+        line_h = font.get_linesize() + 4
+        if self.building_key is None:
+            self._text("Your provinces have no military buildings.", (area.left + 4, area.top + 4), theme.PANEL_TEXT_DIM)
+            return
+        province, item = sim.find_building(*self.building_key)
+        screen = self.graphics.screen
+        title = self.title_font.render(f"{item.name}, {province.name}", True, theme.PANEL_HEADER)
+        screen.blit(title, (area.left, area.top))
+        y = area.top + title.get_height() + 4
+        needed = sim.building_rank(item)
+        self._text(f"Level {item.building_level}, holds {item.soldier_capacity:,} soldiers and "
+                   f"{item.storage_capacity:,} supply.  Needs a {rank_name(needed)} in command.",
+                   (area.left, y), theme.PANEL_TEXT, width=area.width)
+        y += line_h + 4
+        leader = self._person(item.charcter_id)
+        theme.draw_header_bar(screen, pygame.Rect(area.left, y, area.width, line_h + 2), "Commander", font)
+        y += line_h + 8
+        if leader is None:
+            self._text("Nobody commands it. Appoint an officer from the list below.", (area.left, y), WARN,
+                       width=area.width)
+            y += line_h
+        else:
+            faction = politics.faction(leader.faction)
+            self._text(self._name(leader), (area.left, y), theme.PANEL_HEADER, width=area.width)
+            self._buttons.append((pygame.Rect(area.left, y, font.size(self._name(leader))[0], line_h),
+                                  lambda: self.select_officer(leader.id)))
+            y += line_h
+            self._text(f"{faction.name if faction else '-'}, army skill {leader.skill_army}, opinion of you "
+                       f"{politics.opinion(leader, player):+d}", (area.left, y),
+                       faction.color if faction else theme.PANEL_TEXT, width=area.width)
+            y += line_h
+            cost = ranks.dismiss_cost(needed)
+            label = f"Relieve ({COMMAND_CHANGE_AP} AP, {cost} IP)"
+            self._button(pygame.Rect(area.left, y + 2, font.size(label)[0] + 20, line_h + 2), label,
+                         self.relieve_building, accent=CANCEL_ACCENT,
+                         enabled=player.action_points >= COMMAND_CHANGE_AP and player.influence_points >= cost)
+            y += line_h + 8
+        if self.building_message is not None:
+            self._text(self.building_message[1], (area.left, y), GOOD if self.building_message[0] else BAD,
+                       width=area.width)
+            y += line_h
+        y += 4
+        replace_ip = ranks.dismiss_cost(needed) if leader is not None else 0
+        rows = []
+        for person in sim.building_candidates(province, item)[:200]:
+            ranked = (person.rank or 0) >= needed
+            faction = politics.faction(person.faction)
+            opinion = politics.opinion(person, player)
+
+            def hook(row_rect, cols, person=person, ranked=ranked):
+                x, w = cols[0]
+                button = pygame.Rect(x, row_rect.top + 1, w - 6, row_rect.height - 2)
+                if ranked:
+                    self._button(button, "Appoint", lambda: self.appoint_to_building(person.id), accent=ACTION_ACCENT,
+                                 enabled=player.action_points >= COMMAND_CHANGE_AP
+                                 and player.influence_points >= replace_ip)
+                else:
+                    _, cost, can, _ = sim.promotion(person, player)
+                    self._button(button, f"Promote {cost}", lambda: self.promote_for_building(person.id),
+                                 accent=MOVE_ACCENT, enabled=can)
+
+            rows.append(([None, f"{person.name} {person.familyName}", rank_short(person.rank),
+                          faction.name if faction else "-", str(person.skill_army), f"{opinion:+d}"],
+                         [None, theme.PANEL_TEXT, theme.PANEL_TEXT if ranked else WARN,
+                          faction.color if faction else theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
+                          GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT], hook))
+        note = f"Officers free to post (Main HQ staff).  {COMMAND_CHANGE_AP} AP" + (
+            f", replacing costs {replace_ip} IP." if replace_ip else ".")
+        self._text(note, (area.left, y), theme.PANEL_HEADER, width=area.width)
+        widths = [font_w * 11, area.width - font_w * 11 - font_w * 37 - 14, font_w * 12, font_w * 12, font_w * 6,
+                  font_w * 7]
+        list_area = pygame.Rect(area.left, y + line_h + 2, area.width, area.bottom - y - line_h - 2)
+        self._list(list_area, "building_candidates", ["", "Officer", "Rank", "Faction", "Army", "You"], widths, rows,
+                   ["left", "left", "left", "left", "right", "right"])
+
+    # --- Ranks and commissions (Officers tab) ---------------------------------------
+
+    def _draw_ranks(self, area, groups):
+        """Every rank, highest first: what it may command and how many hold it."""
+        font_w = self.graphics.ui_font.size("0")[0]
+        counts = {rank: len(people) for rank, people in groups}
+        limits = dict((rank, limit) for limit, rank in RANK_FOR_MEN)
+        rows = []
+        previous = None
+        for rank in range(len(RANKS) - 1, -1, -1):
+            limit = limits.get(rank)
+            commands = f"up to {limit:,} men" if limit is not None else f"over {RANK_FOR_MEN[-1][0]:,} men"
+            mine = rank == getattr(self.player(), "rank", None)
+            rows.append(([RANKS[rank] + ("  (you)" if mine else ""), commands, str(counts.get(rank, 0))],
+                         [theme.PANEL_HEADER if mine else theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT],
+                         None))
+        rows.append((["Cadet (academy)", "no command", str(counts.get(None, 0))],
+                     [theme.PANEL_TEXT_DIM, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT], None))
+        widths = [area.width - font_w * 26 - 14, font_w * 18, font_w * 8]
+        self._list(area, "ranks", ["Rank", "Commands", "Officers"], widths, rows, ["left", "left", "right"])
+
+    def toggle_commissioning(self) -> None:
+        self.commissioning = not self.commissioning
+        self._scroll["commission"] = 0
+
+    def commission(self, person_id) -> None:
+        self.officer_message = self.simulation().commission(person_id, by=self.player())
+        if self.officer_message[0]:
+            self.officer_id = person_id
+            self.commissioning = False
+
+    def _draw_commission_list(self, area):
+        sim = self.simulation()
+        politics = sim.politics
+        player = self.player()
+        font_w = self.graphics.ui_font.size("0")[0]
+        people = [p for p in sim.people_manager.people_list[2:]
+                  if p is not None and p.nation == player.nation and sim.can_commission(p, None)[0]]
+        people.sort(key=lambda p: -p.skill_army)
+        widths = [font_w * 11, area.width - font_w * 11 - font_w * 37 - 14, font_w * 11, font_w * 13, font_w * 6,
+                  font_w * 7]
+        types = {2: "Engineer", 3: "Politician", 4: "Agitator", 5: "Notable", 0: "Spy"}
+        rows = []
+        for person in people:
+            faction = politics.faction(person.faction)
+            opinion = politics.opinion(person, player)
+
+            def hook(row_rect, cols, person=person):
+                x, w = cols[0]
+                self._button(pygame.Rect(x, row_rect.top + 1, w - 6, row_rect.height - 2), f"Hire {COMMISSION_IP}",
+                             lambda: self.commission(person.id), accent=ACTION_ACCENT,
+                             enabled=player.influence_points >= COMMISSION_IP)
+
+            rows.append(([None, f"{person.name} {person.familyName}", types.get(person.type, "-"),
+                          faction.name if faction else "-", str(person.skill_army), f"{opinion:+d}"],
+                         [None, theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, faction.color if faction else theme.PANEL_TEXT_DIM,
+                          theme.PANEL_TEXT, GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT], hook))
+        line_h = self.graphics.ui_font.get_linesize()
+        self._text(f"People with no job you can commission as Lieutenants ({COMMISSION_IP} IP each). The officer corps "
+                   f"will resent them ({COMMISSION_OPINION}).", (area.left, area.top), WARN, width=area.width)
+        list_area = pygame.Rect(area.left, area.top + line_h + 6, area.width, area.height - line_h - 6)
+        self._list(list_area, "commission", ["", "Person", "Now", "Faction", "Army", "You"], widths, rows,
+                   ["left", "left", "left", "left", "right", "right"])
 
     # --- Unit officers (OOB tab) ----------------------------------------------
 
@@ -593,8 +809,9 @@ class HQWindow(LogisticsWindow):
                          lambda k=key: self.set_tab(k), accent=TAB_ON if self.tab == key else TAB_ACCENT)
             x += w + 6
         hint = (f"Action points {int(player.action_points)}, influence {int(player.influence_points)}.  "
-                + ("Pick a unit, then change who leads it, its officers or whom it answers to." if self.tab == "oob"
-                   else "Click an officer to act on them."))
+                + {"oob": "Pick a unit, then change who leads it, its officers or whom it answers to.",
+                   "officers": "Click an officer to act on them.",
+                   "buildings": "Pick a quarters, fort or airbase and put an officer in command."}[self.tab])
         self._text(hint, (x + 10, rect.top + 14), theme.PANEL_TEXT_DIM, width=rect.right - 90 - x)
         quit_rect = pygame.Rect(rect.right - 74, rect.top + 8, 62, title.get_height() + 4)
         self._button(quit_rect, "Close", self.close, accent=CANCEL_ACCENT)
@@ -604,6 +821,9 @@ class HQWindow(LogisticsWindow):
                             rect.bottom - quit_rect.bottom - 10 - pad)
         if self.tab == "officers":
             self._draw_officers_tab(inner)
+            return
+        if self.tab == "buildings":
+            self._draw_buildings_tab(inner)
             return
         rows = sim.oob_tree(tag)
         ids = {u.id for u, _ in rows}

@@ -12,7 +12,8 @@ import pygame
 import uiTheme as theme
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
 from ranks import rank_name
-from politics import (AP_MAX, CHARACTER_ACTIONS, FACTION_DOMINANCE, LOBBY_LEADER_AP_PER_DAY,
+from simulation import COMMISSION_IP, COMMISSION_OPINION
+from politics import (ActionResult, AP_MAX, CHARACTER_ACTIONS, FACTION_DOMINANCE, LOBBY_LEADER_AP_PER_DAY,
                       PERSONALITY_NAMES)
 
 PERSON_TYPES = {0: "Spy", 1: "Army", 2: "Engineer", 3: "Politician", 4: "Agitator", 5: "Notable"}
@@ -79,6 +80,10 @@ class PeopleWindow(LogisticsWindow):
         sim = self.game.simulation
         with sim.state_lock:
             self.last_result = self.politics().do_action(action, self.player(), target)
+
+    def commission(self, target) -> None:
+        ok, message = self.game.simulation.commission(target.id, by=self.player())
+        self.last_result = ActionResult(ok, message)
 
     def toggle_keep_at_it(self, action, target) -> None:
         """Repeat an action on someone each time it's possible, until it works or you stop it."""
@@ -263,7 +268,7 @@ class PeopleWindow(LogisticsWindow):
 
         # Actions.
         button_h = line_h + 6
-        actions_top = max(y + 4, area.bottom - button_h * len(ACTION_ORDER) - line_h * 3 - 12)
+        actions_top = max(y + 4, area.bottom - button_h * (len(ACTION_ORDER) + 1) - line_h * 3 - 12)
         y = actions_top
         for action in ACTION_ORDER:
             spec = CHARACTER_ACTIONS[action]
@@ -287,6 +292,17 @@ class PeopleWindow(LogisticsWindow):
             else:
                 detail, color = why, theme.PANEL_TEXT_DIM
             self._text(detail, (button.right + 10, y + 2), color, width=area.right - button.right - 10)
+            y += button_h
+        # Someone with no job can be bought into the officer corps.
+        sim = self.game.simulation
+        if person.type != 1 and person.age >= 18:
+            can, why = sim.can_commission(person, player)
+            button = pygame.Rect(area.left, y, 248, button_h - 4)
+            self._button(button, f"Commission as officer ({COMMISSION_IP} IP)", lambda: self.commission(person),
+                         accent=ACTION_ACCENT, enabled=can)
+            detail = (f"A Lieutenant on the Main HQ staff. Officers resent it ({COMMISSION_OPINION})." if can else why)
+            self._text(detail, (button.right + 10, y + 2), theme.PANEL_TEXT if can else theme.PANEL_TEXT_DIM,
+                       width=area.right - button.right - 10)
             y += button_h
 
         if self.last_result is not None:

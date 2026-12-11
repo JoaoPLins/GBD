@@ -166,7 +166,7 @@ def test_actions_cost_points(sim):
 
 def test_placeholder_player_character(sim):
     player = sim.people_manager.get_person(1)
-    assert (player.title, player.name, player.familyName) == ("Colonel", "Tomás", "Larrañaga")
+    assert (player.title, player.name, player.familyName) == ("Brigadier General", "Tomás", "Larrañaga")
     assert sim.politics.faction_name(player.faction) == "Army faction"
     assert player.skill_politics == 40 and player.skill_army == 65
 

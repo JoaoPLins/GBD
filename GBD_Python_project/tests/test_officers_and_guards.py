@@ -103,3 +103,48 @@ def test_work_ethic_decides_whom_a_commander_picks(sim):
     strong = next(p for p in people if p is not friend)
     strong.faction, strong.influence = chooser.faction, 100
     assert sim.pick_person(chooser, people) is strong
+
+
+def test_player_holds_the_rank_of_their_command(sim):
+    player = sim.people_manager.get_person(1)
+    assert player.rank >= sim.required_rank(sim.main_hq_for("URU"))
+
+
+def test_military_buildings_take_a_commander(sim):
+    import ranks
+    player = sim.people_manager.get_person(1)
+    player.action_points, player.influence_points = 10, 500
+    found = sim.military_buildings("URU")
+    assert found and all(b.building_type in (5, 6, 9) for _, b in found)
+    province, item = found[0]
+    needed = sim.building_rank(item)
+    officer = sim.building_candidates(province, item)[0]
+    ranks.set_rank(officer, max(officer.rank, needed))
+    ok, _ = quiet(sim.appoint_building_commander, province.province_id, item.building_id, officer.id, by=player)
+    assert ok and item.charcter_id == officer.id and officer.building == (province.province_id, item.building_id)
+    assert officer.id not in sim.main_hq_for("URU").officers
+    quiet(sim.fill_officer_pool)                                  # stays at the building
+    assert officer.building is not None and not officer.Unit
+    ok, _ = quiet(sim.relieve_building_commander, province.province_id, item.building_id, by=player)
+    assert ok and item.charcter_id == 0 and officer.building is None
+    assert officer.id in sim.main_hq_for("URU").officers          # back on the staff
+
+
+def test_commissioning_someone_with_no_job(sim):
+    from simulation import COMMISSION_IP, COMMISSION_OPINION
+    player = sim.people_manager.get_person(1)
+    player.influence_points = 100
+    civilian = next(p for p in sim.people_manager.people_list[2:]
+                    if p.nation == "URU" and p.type != 1 and p.age >= 18 and not p.job
+                    and sim.can_commission(p, player)[0])
+    officer = next(p for p in sim.officer_pool("URU"))
+    ok, _ = quiet(sim.commission, civilian.id, by=player)
+    assert ok and civilian.type == 1 and civilian.rank == 0 and civilian.title == "Lieutenant"
+    assert player.influence_points == 100 - COMMISSION_IP
+    assert civilian.id in sim.main_hq_for("URU").officers
+    assert ("Bought his commission", COMMISSION_OPINION) in sim.politics.opinion_breakdown(officer, civilian)
+    assert not sim.can_commission(civilian, player)[0]                 # already in the army
+    player.influence_points = 0
+    other = next(p for p in sim.people_manager.people_list[2:]
+                 if p.nation == "URU" and p.type != 1 and p.age >= 18 and not p.job and not sim.politics.leaders_of(p))
+    assert not quiet(sim.commission, other.id, by=player)[0]

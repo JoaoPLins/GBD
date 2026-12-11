@@ -306,6 +306,8 @@ class People:
         self.party_loyalty = 60   # attachment to their party (0-100): how hard they are to convert
         self.last_action_day = {} # {action name: game day the player last tried it on this person}
         self.gender = "m"
+        self.building = None      # (province id, building id) of a military building they command
+        self.commissioned = False # bought into the officer corps instead of the academy
         self.rank = None          # army rank index (ranks.py); None: no rank (civilian or cadet)
         self.title = ""           # rank or office shown before the name (the player's "Colonel")
         self.bio = ""

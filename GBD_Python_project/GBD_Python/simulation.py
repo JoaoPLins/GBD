@@ -27,6 +27,10 @@ OFFICER_INFLUENCE = 1         # a commander's influence per officer under him
 OFFICER_OPINION = 5           # an officer's opinion of his commander
 OFFICER_REQUEST_CHANCE = 0.5  # a month, for a commander short of officers
 HOME_ARMY_HQ_NAME = "Home Army HQ"
+MILITARY_BUILDING_TYPES = (5, 6, 9)    # army base (quarters), airbase, fort
+BUILDING_COMMAND_SHARE = 2             # a building's soldiers count this many times less than a unit's
+COMMISSION_IP = 20                     # influence to commission someone with no job
+COMMISSION_OPINION = -15               # what the officer corps thinks of a bought commission
 UNIT_IP_BASE = 5
 UNIT_IP_PER_MEN = 50
 UNIT_IP_TYPE_FACTOR = {3: 1.5}
@@ -100,6 +104,7 @@ class Simulation(threading.Thread):
 		self._build_home_army()
 		self.starter_jobs()
 		self.fill_officer_pool()
+		self._fit_player_rank()
 		for unit in self._all_units():
 			if hasattr(unit, "officers"):         # tests may use stand-in units
 				self.update_leadership(unit)
@@ -1089,7 +1094,9 @@ class Simulation(threading.Thread):
 		return unit.leadership
 
 	def _detach_person(self, person):
-		"""Take someone off whatever unit they serve in (as officer or commander)."""
+		"""Take someone off whatever unit or building they serve in."""
+		if getattr(person, "building", None):
+			self._leave_building(person, to_staff=False)
 		unit = self._find_unit_by_id(person.Unit) if getattr(person, "Unit", 0) else None
 		if unit is not None:
 			if person.id in unit.officers:
@@ -1170,6 +1177,8 @@ class Simulation(threading.Thread):
 				continue
 			if person.age < ranks.ADULT_AGE or person.rank is None or getattr(person, "Unit", 0) not in (0, None, ""):
 				continue
+			if getattr(person, "building", None):
+				continue
 			main = self.main_hq_for(person.nation)
 			if main is not None:
 				self._post_officer(main, person)
@@ -1190,6 +1199,152 @@ class Simulation(threading.Thread):
 				self._post_officer(unit, pick)
 		for unit in self._all_units():
 			self.update_leadership(unit)
+
+	# --- Military buildings -------------------------------------------------------
+	# Army bases (quarters), forts and airbases have a commander (building.charcter_id).
+	# The rank they need follows the soldiers the building holds.
+
+	def military_buildings(self, nation_tag):
+		"""[(province, building)] of the military buildings in provinces the nation controls."""
+		found = []
+		provinces = self.game_map.provinceObjects
+		provinces = provinces.values() if isinstance(provinces, dict) else provinces
+		for province in sorted(provinces, key=lambda p: p.province_id):
+			if getattr(province, "controller", None) != nation_tag:
+				continue
+			for item in province.buildings:
+				if item.building_type in MILITARY_BUILDING_TYPES:
+					found.append((province, item))
+		return found
+
+	def find_building(self, province_id, building_id):
+		province = self.game_map.get_province_object_by_id(province_id)
+		if province is None:
+			return None, None
+		return province, next((b for b in province.buildings if b.building_id == building_id), None)
+
+	def building_rank(self, item):
+		"""A garrison post counts as half a field command of the same size: quarters for 1,000 need a
+		Major, a fort for 500 a Captain."""
+		return ranks.required_rank(max(item.soldier_capacity // BUILDING_COMMAND_SHARE, 100))
+
+	def building_candidates(self, province, item):
+		"""Officers of the nation holding the building who could command it: free or on the staff."""
+		main = self.main_hq_for(province.controller)
+		free = {0, None, ""} | ({main.id} if main is not None else set())
+		tags, party_id = self._nation_people_tags(province.controller)
+		people = [p for p in self.people_manager.people_list[1:]
+				  if p is not None and p.alive and p.type == 1 and p.Personality != 0 and p.nation in tags
+				  and (not party_id or p.party == party_id) and p.rank is not None
+				  and getattr(p, "Unit", 0) in free and not getattr(p, "building", None)]
+		needed = self.building_rank(item)
+		people.sort(key=lambda p: ((p.rank or 0) < needed, -p.skill_army))
+		return people
+
+	def appoint_building_commander(self, province_id, building_id, person_id, by=None):
+		province, item = self.find_building(province_id, building_id)
+		person = self.people_manager.get_person(person_id)
+		if item is None or person is None:
+			return False, "No such building or person."
+		if person not in self.building_candidates(province, item):
+			return False, f"{person.name} {person.familyName} can't take this post."
+		if (person.rank or 0) < self.building_rank(item):
+			return False, f"The {item.name.lower()} needs a {ranks.rank_name(self.building_rank(item))}; promote them first."
+		current = self.people_manager.get_person(item.charcter_id) if item.charcter_id else None
+		cost = ranks.dismiss_cost(self.building_rank(item)) if current is not None else 0
+		with self._state_lock:
+			ok, why = self._pay_for_command_change(by, cost)
+			if not ok:
+				return False, why
+			if current is not None:
+				self._leave_building(current)
+				if by is not None:
+					self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+					self.politics.dismissal_backlash(current, by)
+			self._detach_person(person)
+			item.charcter_id = person.id
+			person.building = (province.province_id, item.building_id)
+			person.give_job(1)
+			if by is not None:
+				self.politics.add_opinion_modifier(person, by.id, "Gave me a command", APPOINTED_OPINION, months=12)
+		return True, f"{person.name} {person.familyName} takes command of the {item.name.lower()} at {province.name}."
+
+	def relieve_building_commander(self, province_id, building_id, by=None):
+		province, item = self.find_building(province_id, building_id)
+		current = self.people_manager.get_person(item.charcter_id) if item is not None and item.charcter_id else None
+		if current is None:
+			return False, "Nobody commands it."
+		with self._state_lock:
+			ok, why = self._pay_for_command_change(by, ranks.dismiss_cost(self.building_rank(item)))
+			if not ok:
+				return False, why
+			self._leave_building(current)
+			if by is not None:
+				self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+				self.politics.dismissal_backlash(current, by)
+		return True, f"{current.name} {current.familyName} is relieved of the {item.name.lower()} at {province.name}."
+
+	def _leave_building(self, person, to_staff=True):
+		post = getattr(person, "building", None)
+		if post:
+			_, item = self.find_building(*post)
+			if item is not None and item.charcter_id == person.id:
+				item.charcter_id = 0
+		person.building = None
+		person.give_job(0)
+		main = self.main_hq_for(person.nation)
+		if to_staff and main is not None:
+			self._post_officer(main, person)
+
+	# --- Commissions: civilians bought into the officer corps -------------------
+
+	def can_commission(self, person, by):
+		if person is None or not person.alive or person.Personality == 0:
+			return False, "No such person."
+		if person.type == 1:
+			return False, "Already in the army."
+		if person.age < ranks.ADULT_AGE:
+			return False, "Too young."
+		if getattr(person, "job", 0):
+			return False, "They already have a job."
+		if self.politics.leaders_of(person):
+			return False, "A leader won't take a lieutenant's commission."
+		if by is not None and person.nation != by.nation:
+			return False, "Not of your nation."
+		if by is not None and by.influence_points < COMMISSION_IP:
+			return False, f"Needs {COMMISSION_IP} influence."
+		return True, ""
+
+	def commission(self, person_id, by=None):
+		"""Give someone with no job a lieutenant's commission. Costs influence, and the officer
+		corps resents someone who didn't come up through the academy."""
+		person = self.people_manager.get_person(person_id)
+		ok, why = self.can_commission(person, by)
+		if not ok:
+			return False, why
+		with self._state_lock:
+			if by is not None:
+				by.influence_points -= COMMISSION_IP
+				self.politics.add_opinion_modifier(person, by.id, "Gave me a commission", APPOINTED_OPINION, months=24)
+			person.type = 1
+			person.commissioned = True
+			ranks.set_rank(person, 0)
+			for officer in self.people_manager.people_list[1:]:
+				if (officer is not None and officer.alive and officer.type == 1 and officer.rank is not None
+						and officer.nation == person.nation and officer.id != person.id and officer.Personality != 0):
+					self.politics.add_opinion_modifier(officer, person.id, "Bought his commission",
+													   COMMISSION_OPINION, months=24)
+			main = self.main_hq_for(person.nation)
+			if main is not None:
+				self._post_officer(main, person)
+		return True, f"{person.name} {person.familyName} is commissioned a Lieutenant. The officers grumble."
+
+	def _fit_player_rank(self):
+		"""The player holds at least the rank their command needs."""
+		player = self.people_manager.get_person(1)
+		unit = self._find_unit_by_id(getattr(player, "Unit", 0)) if player is not None else None
+		if unit is not None and (player.rank or 0) < self.required_rank(unit):
+			ranks.set_rank(player, self.required_rank(unit))
 
 	# --- Home Army --------------------------------------------------------------
 

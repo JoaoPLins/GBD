@@ -20,7 +20,7 @@ def test_army_people_have_ranks_and_minors_are_cadets(sim):
             assert person.rank is None and person.title == ranks.CADET
         else:
             assert 0 <= person.rank <= ranks.START_RANK_MAX and person.title == ranks.RANKS[person.rank]
-    assert sim.people_manager.get_person(1).rank == ranks.RANKS.index("Colonel")
+    assert sim.people_manager.get_person(1).rank == ranks.RANKS.index("Brigadier General")
 
 
 def test_nobody_under_18_commands(sim):
