@@ -18,11 +18,13 @@ PHASE_COLORS = {
     "Distance": (170, 196, 222),
     "Time": (168, 162, 148),
     "Sight": (150, 200, 160),
+    "Raid": (130, 190, 120),
     "Artillery": (236, 150, 90),
     "Fire": (236, 196, 72),
     "Losses": (226, 110, 96),
     "Retreat": (200, 160, 220),
     "Control": (120, 210, 230),
+    "Surrender": (240, 240, 240),
 }
 OWN_ROW = (126, 104, 52)
 
@@ -93,7 +95,9 @@ class BattlePanel:
         for side in (own_side, battle.other(own_side)):
             y += 4
             label = "Our side" if side == own_side else "Enemy"
-            y = self._text(f"{label}: {battle.tags[side]}  (lost {battle.side_losses[side]})", x, y, width, font,
+            held = sim.combat.prisoners_held(battle.tags[side])
+            y = self._text(f"{label}: {battle.tags[side]}  (lost {battle.side_losses[side]}"
+                           + (f", holds {held} prisoners" if held else "") + ")", x, y, width, font,
                            theme.PANEL_HEADER)
             for uid in battle.sides[side]:
                 unit = sim._find_unit_by_id(uid)
@@ -102,6 +106,10 @@ class BattlePanel:
                 stance = combat.STANCE_NAMES.get(battle.stance.get(uid), "deciding")
                 if uid in battle.approaching:
                     stance += ", marching in"
+                if uid in battle.cornered:
+                    stance += ", cornered"
+                if combat.CombatManager.at_home(battle, unit):
+                    stance += ", home ground"
                 row = (f"{unit.name}: {stance}, {unit.soldiers} men, morale {unit.morale}, "
                        f"org {unit.organization}, ammo {getattr(unit, 'ammo', 0)}")
                 if uid == unit_id:

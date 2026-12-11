@@ -1933,6 +1933,32 @@ class Simulation(threading.Thread):
 		self.armies[group_id] = UnitGroup(group_id, nation_tag)
 		return self.armies[group_id]
 
+	def remove_unit(self, unit):
+		"""Strike a unit off (it surrendered or was disbanded): out of its army, the order of
+		battle (its own units go to its parent), movement queues and supply orders."""
+		with self._state_lock:
+			parent = self.oob_parent(unit.id)
+			children = list(getattr(unit, "subordinate_units_ids", None) or [])
+			for group in self.armies.values():
+				if unit.id in group.units:
+					group.remove_unit(unit.id)
+			for other in self._all_units():
+				subordinates = getattr(other, "subordinate_units_ids", None)
+				if subordinates and unit.id in subordinates:
+					subordinates.remove(unit.id)
+			if parent is not None:
+				parent.subordinate_units_ids.extend(c for c in children if c not in parent.subordinate_units_ids)
+			for lst in (self.moviment_list, self.moviment_time, self.mobilization_queue):
+				lst[:] = [entry for entry in lst if not entry or entry[0] != unit.id]
+			for other in self._all_units():
+				if unit.id in getattr(other, "units_spoted", []):
+					other.pop_the_unit_from_unit_spoted(unit.id)
+				if unit.id in getattr(other, "spoted_by", []):
+					other.spoted_by.remove(unit.id)
+			for manager in self.logistic_man:
+				for key in ("logistics_unit_id", "destination_unit_id"):
+					manager._cancel_open_assignments_for(manager.manual_logistics_assignments, key, unit.id, "unit-gone")
+
 	def transfer_unit(self, unit, nation_tag):
 		"""Hand a unit to another nation (a defection or a rising)."""
 		for group in self.armies.values():

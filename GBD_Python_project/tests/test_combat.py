@@ -535,3 +535,145 @@ def test_the_battle_records_every_phase(sim):
     assert {"Decision", "Distance", "Time", "Sight", "Fire", "Losses"} <= phases
     assert any(entry[2] == "Artillery" and a.id in entry[4] for entry in battle.log)
     assert all(entry[0] >= 1 for entry in battle.log)
+
+
+# --- Cornered units and surrender ------------------------------------------------------------
+
+def test_a_cornered_unit_fights_on_until_its_ammo_runs_out(sim, monkeypatch):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    a = raise_unit(sim, "URU", here)
+    b = raise_unit(sim, "ARG", here)
+    battle = open_battle(sim, a, b)
+    monkeypatch.setattr(sim.combat, "_refuge", lambda unit: None)
+    a.morale = 5
+    sim.combat._apply(battle, {}, set())
+    assert a.id in battle.cornered and a.id in battle.sides[battle.side_of(a.id)]
+    assert sim._find_unit_by_id(a.id) is a              # still fighting
+    a.ammo = 0
+    sim.combat._cornered_hour(battle)
+    assert sim._find_unit_by_id(a.id) is None           # struck off
+    assert sim.combat.prisoners["ARG"]["URU"] == 1000
+
+
+def test_a_commander_with_nowhere_to_go_does_not_retreat(sim, monkeypatch):
+    monkeypatch.setattr(sim.combat, "_refuge", lambda unit: None)
+    stance = decision(sim, monkeypatch, commander(3, skill=100), ours=300, theirs=3000)
+    assert stance == DEFEND
+
+
+def test_surrender_takes_the_men_and_the_officers_but_the_player_escapes(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    a = raise_unit(sim, "URU", here)
+    b = raise_unit(sim, "ARG", here)
+    battle = open_battle(sim, a, b)
+    officer = next(p for p in sim.people_manager.people_list[1:]
+                   if p is not None and p.alive and p.type == 1 and p.Personality != 0)
+    a.set_unit_leader(officer.id)
+    officer.Unit = a.id
+    a.equipment = {1: 1000}
+    province = sim.game_map.get_province_object_by_id(here)
+    before = province.equipment.get(1, 0)
+    sim.combat.surrender(battle, a, "test")
+    assert officer.Unit == combat.PRISONER and officer.prisoner_of == "ARG"
+    assert officer.id in sim.combat.captured_people["ARG"]
+    assert province.equipment.get(1, 0) == before + 1000
+    assert sim.combat.prisoners_held("ARG") == 1000
+    assert sim._find_unit_by_id(a.id) is None
+
+    player = sim.people_manager.get_person(1)
+    c = raise_unit(sim, "URU", here)
+    battle.sides[battle.other(battle.side_of(b.id))].append(c.id)
+    c.set_unit_leader(player.id)
+    player.Unit = c.id
+    sim.combat.surrender(battle, c, "test")
+    assert player.Unit != combat.PRISONER and getattr(player, "prisoner_of", None) is None
+
+
+# --- Guerrillas ---------------------------------------------------------------------------------
+
+def test_guerrillas_raid_supply_and_ammo(sim, monkeypatch):
+    battle, a, b = hour_setup(sim, monkeypatch, (GUERRILLA, DEFEND), distance=300)
+    a.suply, a.ammo = 0, 0
+    b.suply, b.ammo = 5000, 10000
+    monkeypatch.setattr(combat.random, "randint", lambda lo, hi: lo)
+    sim.combat._raids(battle, {"a": [a], "b": [b]}, {a.id: [b], b.id: []}, 1.0)
+    assert a.suply > 0 and a.ammo > 0
+    assert b.suply == 5000 - a.suply and b.ammo == 10000 - a.ammo
+
+
+def test_securing_the_province_guards_against_raids(sim, monkeypatch):
+    battle, a, b = hour_setup(sim, monkeypatch, (GUERRILLA, combat.SECURE), distance=300)
+    rolls = iter([60] * 10)
+    monkeypatch.setattr(combat.random, "randint", lambda lo, hi: next(rolls))
+    b.suply = 5000
+    a.suply = 0
+    sim.combat._raids(battle, {"a": [a], "b": [b]}, {a.id: [b], b.id: []}, 0.3)
+    assert a.suply == 0                       # 60 beats the halved chance; unguarded it would pass
+    battle.stance[b.id] = DEFEND
+    rolls = iter([60] * 10)
+    sim.combat._raids(battle, {"a": [a], "b": [b]}, {a.id: [b], b.id: []}, 0.3)
+    assert a.suply > 0
+
+
+def test_guerrillas_close_in_at_night_and_pull_back_by_day(sim, monkeypatch):
+    battle, a, b = hour_setup(sim, monkeypatch, (GUERRILLA, DEFEND), distance=300, hour=2)
+    sim.combat._resolve_hour(battle, close=True)
+    assert battle.distance == 300 - combat.GUERRILLA_NIGHT_ADVANCE
+    sim.current_hour = 12
+    sim.combat._resolve_hour(battle, close=True)
+    assert battle.distance == 300 - combat.GUERRILLA_NIGHT_ADVANCE + combat.GUERRILLA_WITHDRAW
+
+
+def test_guerrillas_attack_at_night_with_their_own_light(sim, monkeypatch):
+    battle, a, b = hour_setup(sim, monkeypatch, (GUERRILLA, DEFEND), distance=50, hour=2)
+    assert sim.combat._attacking(battle, a.id, combat.light(2))
+    assert sim.combat._fire_rate(battle, a, "b", combat.light(2)) == combat.FIRE_RATE_ATTACKING
+    assert sim.combat._fire_rate(battle, b, "a", combat.light(2)) == combat.FIRE_RATE_DEFENDING
+    assert sim.combat._own_light(battle, a, combat.light(2)) == combat.GUERRILLA_NIGHT_LIGHT
+    assert sim.combat._own_light(battle, b, combat.light(2)) == combat.light(2)
+    assert not sim.combat._attacking(battle, a.id, 1.0)
+
+
+def test_commanders_secure_the_province_against_guerrillas(sim, monkeypatch):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    unit = raise_unit(sim, "URU", here, soldiers=1500)
+    enemy = raise_unit(sim, "ARG", here, soldiers=500)
+    battle = open_battle(sim, unit, enemy)
+    battle.stance[enemy.id] = GUERRILLA
+    monkeypatch.setattr(sim.combat, "_commander", lambda u: commander(3, skill=90) if u.id == unit.id else None)
+    assert sim.combat.decide(battle, unit)[0] == combat.SECURE
+
+
+def test_securing_units_find_hidden_guerrillas_more_often(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    spotter = raise_unit(sim, "URU", here)
+    hider = raise_unit(sim, "ARG", here, soldiers=500)
+    battle = open_battle(sim, spotter, hider)
+    battle.distance = 200
+    battle.stance[hider.id] = GUERRILLA
+    spotter.units_spoted.append(hider.id)
+    spotter.spotting_quality.append(1)
+    random.seed(7)
+    seen_defending = sum(sim.combat._sees(battle, spotter, hider, 1.0) for _ in range(400))
+    battle.stance[spotter.id] = combat.SECURE
+    seen_securing = sum(sim.combat._sees(battle, spotter, hider, 1.0) for _ in range(400))
+    assert seen_securing > seen_defending
+
+
+# --- Home ground -----------------------------------------------------------------------------------
+
+def test_units_fighting_at_home_shoot_better_and_hold_their_nerve(sim, monkeypatch):
+    random.seed(3)
+    battle, a, b = hour_setup(sim, monkeypatch, (DEFEND, DEFEND))
+    assert a.home == battle.province_id
+    b.home = -1
+    assert sim.combat.at_home(battle, a) and not sim.combat.at_home(battle, b)
+    sim.combat._apply(battle, {a.id: 50.0, b.id: 50.0}, set())
+    assert a.morale > b.morale
+    sim.combat._resolve_hour(battle, close=True)
+    fire = {e[3].split(":")[0]: e[3] for e in battle.log if e[2] == "Fire" and "DD" in e[3]}
+    assert "home ground" in fire[a.name] and "home ground" not in fire[b.name]

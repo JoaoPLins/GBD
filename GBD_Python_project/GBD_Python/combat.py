@@ -33,10 +33,12 @@ mobilizing, fighting or out of supply.
 import random
 from collections import defaultdict
 
-ATTACK, DEFEND, GUERRILLA = 10, 5, 9
+ATTACK, DEFEND, GUERRILLA, SECURE = 10, 5, 9, 7
 RETREAT = -1              # a decision, not a unit status: the unit leaves the battle
-STANCES = (ATTACK, DEFEND, GUERRILLA)
-STANCE_NAMES = {ATTACK: "attack", DEFEND: "defend", GUERRILLA: "guerrilla/recon", RETREAT: "retreat"}
+STANCES = (ATTACK, DEFEND, GUERRILLA, SECURE)
+STANCE_NAMES = {ATTACK: "attack", DEFEND: "defend", GUERRILLA: "guerrilla/recon", SECURE: "secure the province",
+                RETREAT: "retreat"}
+PRISONER = "POW"          # person.Unit of a captured commander or officer
 
 # Units that never pick a fight: logistics columns and HQs only ever defend.
 NON_COMBAT_TYPES = (4, 5)
@@ -66,10 +68,29 @@ FIRE_RATE_ATTACKING = 1.0
 FIRE_RATE_DEFENDING = 0.8     # the enemy is coming on
 FIRE_RATE_BOTH_DEFENDING = 0.2
 FIRE_RATE_GUERRILLA = 0.3
+FIRE_RATE_SECURING = 0.5
 FIRE_RATE_OTHER = 0.5         # caught marching, resting...
 
+# Guerrillas: by day they keep away; at night they close in and attack.
+GUERRILLA_NIGHT_ADVANCE = 60  # how far guerrillas close in an hour of darkness
+GUERRILLA_NIGHT_LIGHT = 0.8   # guerrillas see and shoot this well at night (others 0.3)
+RAID_CHANCE = 35              # base chance (of 100) that a guerrilla raid on a unit it sees succeeds
+RAID_SUPLY_PER_SOLDIER = 2    # supply a raid carries off, per guerrilla
+RAID_AMMO_PER_SOLDIER = 1
+
+# Securing the province: patrols and pickets, the counter to guerrillas.
+SECURE_HIDE_PENALTY = 30      # guerrillas' hide roll is this much harder against securing units
+SECURE_SEARCH = 2.0           # securing units search for guerrillas this much better
+SECURE_RAID_GUARD = 0.5       # raids on a side that secures succeed this much less
+SECURE_NIGHT_GUARD = 0.5      # ... and guerrillas close in this much slower at night
+
+# Home ground: a unit raised in the province it fights in.
+HOME_FIRE = 1.15
+HOME_MORALE = 0.7             # share of morale lost to casualties
+HOME_SIGHT = 15               # to searching and hiding rolls
+
 # How much of the enemy's fire a unit takes, by stance.
-EXPOSURE = {ATTACK: 1.2, DEFEND: 0.7, GUERRILLA: 0.5, 6: 0.6, 2: 1.3, 11: 1.3}
+EXPOSURE = {ATTACK: 1.2, DEFEND: 0.7, GUERRILLA: 0.5, SECURE: 0.9, 6: 0.6, 2: 1.3, 11: 1.3}
 TERRAIN_COVER = {1: 1.0, 2: 0.85, 3: 0.7}   # plains, hills, mountains
 
 # Morale and organization.
@@ -123,6 +144,7 @@ class Battle:
         self.hours = 0
         self.quiet_hours = 0                  # hours in a row with nobody attacking
         self.orders = {}                      # unit id -> stance it had before the battle
+        self.cornered = set()                 # unit ids with nowhere to fall back: they fight to the last round
         self.decided_at = {}                  # unit id -> battle hour of its last decision
         self.active = True
         self.winner = None
@@ -158,6 +180,8 @@ class CombatManager:
         self._distance_why = ""
         self.war_losses = defaultdict(int)   # root nation tag -> soldiers lost in battle
         self.retreating = {}      # unit id -> province it falls back to; can't be caught meanwhile
+        self.prisoners = defaultdict(lambda: defaultdict(int))   # captor root tag -> {origin root tag: soldiers}
+        self.captured_people = defaultdict(list)                 # captor root tag -> person ids held
         self.damaged = set()      # province ids with buildings to repair
         self._next_id = 1
 
@@ -380,10 +404,17 @@ class CombatManager:
         if not approaching:
             outlook = self.outlook(battle, unit, ratio)
             limit = RETREAT_OUTLOOK.get(personality, 0.45) * (LOYAL_RETREAT_SHARE if keeps_orders else 1)
-            if outlook < limit and self._refuge(unit) is not None:
-                return RETREAT, f"expects to lose (outlook {outlook:.2f})"
+            if outlook < limit:
+                if self._refuge(unit) is not None:
+                    return RETREAT, f"expects to lose (outlook {outlook:.2f})"
+                battle.cornered.add(unit.id)
+                return DEFEND, f"expects to lose (outlook {outlook:.2f}) but has nowhere to fall back: fights to the last round"
         if keeps_orders:
             return current, "keeping the orders given"
+
+        guerrillas = [e for e in enemies if battle.stance.get(e.id) == GUERRILLA]
+        if guerrillas and ratio >= 0.8 and unit.organization > 25 and not (personality == 1 and ratio >= 3):
+            return SECURE, f"guerrillas about ({len(guerrillas)} unit(s)): secures the province ({odds})"
 
         if personality == 1:          # aggressive
             if ratio >= 0.6:
@@ -412,6 +443,8 @@ class CombatManager:
             else:
                 stance, why = GUERRILLA, f"outnumbered ({odds})"
 
+        if unit.id in battle.cornered and stance == GUERRILLA:
+            stance, why = DEFEND, why + ", but cornered"
         if stance == ATTACK and unit.organization <= 25:
             stance, why = DEFEND, "too disorganized to attack"
         if stance == GUERRILLA and unit.organization <= 75:
@@ -583,10 +616,11 @@ class CombatManager:
                        *battle.approaching)
 
         self._resolve_hour(battle, close_sides == {"a", "b"})
+        self._cornered_hour(battle)
         self._refresh(battle)
         self._guerrilla_control(battle)
         if close_sides == {"a", "b"} and battle.sides["a"] and battle.sides["b"]:
-            attacking = any(battle.stance.get(u) == ATTACK for u in battle.members())
+            attacking = any(self._attacking(battle, u, light(sim.current_hour)) for u in battle.members())
             battle.quiet_hours = 0 if attacking else battle.quiet_hours + 1
             if battle.quiet_hours >= STANDOFF_HOURS:
                 self._standoff(battle)
@@ -623,10 +657,15 @@ class CombatManager:
         """Can spotter see target this hour? Units already spotted stay seen unless a guerrilla
         slips away; others may be found, more easily close up and by day."""
         who = f"{self._name(spotter)} -> {self._name(target)}"
+        securing = battle.stance.get(spotter.id) == SECURE
         if target.id in getattr(spotter, "units_spoted", []):
             if battle.stance.get(target.id) == GUERRILLA or target.status == GUERRILLA:
-                hide = max(5, min(90, 70 + self._skill(target) // 5 - 2 * (target.soldiers // 100)
-                                  - spotter.soldiers // 100 + (20 if daylight < 1 else 0)))
+                hide = (70 + self._skill(target) // 5 - 2 * (target.soldiers // 100)
+                        - spotter.soldiers // 100 + (20 if daylight < 1 else 0)
+                        + (HOME_SIGHT if self.at_home(battle, target) else 0)
+                        - (HOME_SIGHT if self.at_home(battle, spotter) else 0)
+                        - (SECURE_HIDE_PENALTY if securing else 0))
+                hide = max(5, min(90, hide))
                 roll = random.randint(0, 100)
                 hidden = roll < hide
                 self._note(battle, "Sight", f"{who}: guerrillas try to hide, roll {roll} vs {hide} "
@@ -636,9 +675,10 @@ class CombatManager:
             return True
         same = 1 if spotter.location == target.location else 0
         chance = spotter.return_spotting(same) + target.visibility + max(0, (400 - battle.distance) // 10)
-        chance = int(chance * daylight)
+        chance += HOME_SIGHT if self.at_home(battle, spotter) else 0
+        chance = int(chance * self._own_light(battle, spotter, daylight))
         if battle.stance.get(target.id) == GUERRILLA:
-            chance //= 2
+            chance = int(chance * (SECURE_SEARCH if securing else 1)) // 2
         roll = random.randint(0, 100)
         found = roll < chance
         self._note(battle, "Sight", f"{who}: search roll {roll} vs {chance} ({'spotted' if found else 'not found'})",
@@ -674,14 +714,31 @@ class CombatManager:
             hands -= used
         return damage + max(0, hands) * UNARMED_DD
 
-    def _fire_rate(self, battle, unit, enemy_side):
+    @staticmethod
+    def at_home(battle, unit):
+        return getattr(unit, "home", None) == battle.province_id
+
+    def _attacking(self, battle, unit_id, daylight):
+        """Attackers, and guerrillas under cover of darkness."""
+        stance = battle.stance.get(unit_id)
+        return stance == ATTACK or (stance == GUERRILLA and daylight < 1)
+
+    def _own_light(self, battle, unit, daylight):
+        """How well the unit sees and shoots at this hour: guerrillas own the night."""
+        if daylight < 1 and battle.stance.get(unit.id) == GUERRILLA:
+            return max(daylight, GUERRILLA_NIGHT_LIGHT)
+        return daylight
+
+    def _fire_rate(self, battle, unit, enemy_side, daylight=1.0):
         stance = battle.stance.get(unit.id, unit.status)
-        if stance == ATTACK:
+        if self._attacking(battle, unit.id, daylight):
             return FIRE_RATE_ATTACKING
         if stance == GUERRILLA:
             return FIRE_RATE_GUERRILLA
+        if stance == SECURE:
+            return FIRE_RATE_SECURING
         if stance == DEFEND:
-            enemy_attacks = any(battle.stance.get(i) == ATTACK for i in battle.sides[enemy_side])
+            enemy_attacks = any(self._attacking(battle, i, daylight) for i in battle.sides[enemy_side])
             return FIRE_RATE_DEFENDING if enemy_attacks else FIRE_RATE_BOTH_DEFENDING
         return FIRE_RATE_OTHER
 
@@ -727,13 +784,23 @@ class CombatManager:
                 if movers:
                     org = sum(u.organization for u in movers) / len(movers)
                     step = max(step, ADVANCE_PER_HOUR * org / 100 * (1 if daylight == 1 else 0.4))
-            if any(battle.stance.get(u.id) == GUERRILLA for u in units["a"] + units["b"]):
-                step -= GUERRILLA_WITHDRAW
+            why = "attackers close in"
+            for side in ("a", "b"):
+                if not any(battle.stance.get(u.id) == GUERRILLA for u in units[side]):
+                    continue
+                if daylight < 1:
+                    guarded = any(battle.stance.get(u.id) == SECURE for u in units[battle.other(side)])
+                    night = GUERRILLA_NIGHT_ADVANCE * (SECURE_NIGHT_GUARD if guarded else 1)
+                    if night > step:
+                        step, why = night, "guerrillas creep in under darkness" + (" past the pickets" if guarded else "")
+                elif step <= 0:
+                    step, why = -GUERRILLA_WITHDRAW, "guerrillas pull back by daylight"
             before = battle.distance
             battle.distance = max(MIN_DISTANCE, int(battle.distance - step))
             if battle.distance != before:
-                self._note(battle, "Distance", f"{before} -> {battle.distance}"
-                                               + (" (attackers close in)" if battle.distance < before else " (guerrillas pull back)"))
+                self._note(battle, "Distance", f"{before} -> {battle.distance} ({why})")
+
+        self._raids(battle, units, sight, daylight)
 
         # Artillery.
         if daylight == 1 and battle.distance <= ARTILLERY_RANGE:
@@ -774,16 +841,19 @@ class CombatManager:
                 for unit in units[side]:
                     if unit.soldiers <= 0 or not sight[unit.id] or unit.id in battle.approaching:
                         continue
-                    rate = self._fire_rate(battle, unit, battle.other(side))
-                    fired = self._use_ammo(unit, unit.soldiers * rate * daylight)
+                    own_light = self._own_light(battle, unit, daylight)
+                    rate = self._fire_rate(battle, unit, battle.other(side), daylight)
+                    fired = self._use_ammo(unit, unit.soldiers * rate * own_light)
                     best = max(self._quality(unit, e.id) for e in sight[unit.id])
                     aim = 0.5 + 0.5 * min(1.0, best / 50)
                     dd = self._direct_damage(unit)
-                    shot = dd * rate * fired * aim * daylight
+                    home = HOME_FIRE if self.at_home(battle, unit) else 1.0
+                    shot = dd * rate * fired * aim * own_light * home
                     total += shot
                     self._note(battle, "Fire", f"{self._name(unit)}: DD {dd} x rate {rate} x ammo {fired:.0%} "
-                                               f"x aim {aim:.2f} x light {daylight} = {shot:.0f} "
-                                               f"({unit.ammo_consumption} rounds)", unit)
+                                               f"x aim {aim:.2f} x light {own_light}"
+                                               + (f" x home ground {HOME_FIRE}" if home != 1 else "")
+                                               + f" = {shot:.0f} ({unit.ammo_consumption} rounds)", unit)
                 fire[side] = total
             for side in ("a", "b"):
                 enemy = battle.other(side)
@@ -801,6 +871,111 @@ class CombatManager:
                     if total_weight > 0:
                         deaths[unit.id] += killed * weights[unit.id] / total_weight
             self._apply(battle, deaths, set(), fought=True)
+
+    def _raids(self, battle, units, sight, daylight):
+        """Guerrillas raid the enemy units they see for supply and ammo."""
+        for side in ("a", "b"):
+            guarded = any(battle.stance.get(u.id) == SECURE for u in units[battle.other(side)])
+            for raider in units[side]:
+                if battle.stance.get(raider.id) != GUERRILLA or not sight.get(raider.id) or raider.soldiers <= 0:
+                    continue
+                target = max(sight[raider.id], key=lambda e: int(getattr(e, "suply", 0) or 0) + int(getattr(e, "ammo", 0) or 0))
+                chance = (RAID_CHANCE + self._skill(raider) // 5 + (20 if daylight < 1 else 0)
+                          + (HOME_SIGHT if self.at_home(battle, raider) else 0) - target.soldiers // 200)
+                chance = int(max(5, min(90, chance)) * (SECURE_RAID_GUARD if guarded else 1))
+                roll = random.randint(0, 100)
+                text = f"{self._name(raider)} raids {self._name(target)}: roll {roll} vs {chance}"
+                if roll >= chance:
+                    self._note(battle, "Raid", text + " (driven off)", raider, target)
+                    continue
+                room = raider.free_suply_capacity() if hasattr(raider, "free_suply_capacity") else raider.soldiers * RAID_SUPLY_PER_SOLDIER
+                suply = max(0, min(int(getattr(target, "suply", 0) or 0), raider.soldiers * RAID_SUPLY_PER_SOLDIER, room))
+                ammo = max(0, min(int(getattr(target, "ammo", 0) or 0), raider.soldiers * RAID_AMMO_PER_SOLDIER,
+                                  max(0, self.ammo_load(raider) - int(getattr(raider, "ammo", 0) or 0))))
+                target.suply -= suply
+                raider.suply = int(getattr(raider, "suply", 0) or 0) + suply
+                target.ammo = int(getattr(target, "ammo", 0) or 0) - ammo
+                raider.ammo = int(getattr(raider, "ammo", 0) or 0) + ammo
+                self._note(battle, "Raid", text + f": carries off {suply} supply and {ammo} ammo", raider, target)
+
+    def _cornered_hour(self, battle):
+        """Cornered units fight on while they have rounds; with none left they lay down their arms."""
+        for unit_id in list(battle.cornered):
+            unit = self.sim._find_unit_by_id(unit_id)
+            if unit is None or battle.side_of(unit_id) is None:
+                battle.cornered.discard(unit_id)
+                continue
+            if int(getattr(unit, "ammo", 0) or 0) <= 0:
+                if self._refuge(unit) is not None:
+                    battle.cornered.discard(unit_id)     # a way out opened: it can still fall back
+                    self._withdraw(battle, unit, "runs out of ammo")
+                else:
+                    self.surrender(battle, unit, "out of ammo and surrounded")
+
+    def surrender(self, battle, unit, why):
+        """The unit lays down its arms: its men go to the enemy's prisoner pool, its commander and
+        officers are taken (the player slips away), its weapons are left in the province, and the
+        unit is struck off."""
+        sim = self.sim
+        side = battle.side_of(unit.id)
+        captor = battle.tags[battle.other(side)] if side is not None else None
+        origin = self._root(unit.nation)
+        men = int(unit.soldiers)
+        if side is not None:
+            battle.sides[side].remove(unit.id)
+            battle.side_losses[side] += men
+        battle.approaching.discard(unit.id)
+        battle.cornered.discard(unit.id)
+        battle.losses[unit.id] += men
+        unit.losses = getattr(unit, "losses", 0) + men
+        self.war_losses[origin] += men
+        if captor is not None:
+            self.prisoners[captor][origin] += men
+        unit.soldiers = 0
+
+        taken = []
+        people = sim.people_manager
+        for person_id in [getattr(unit, "leader_id", 0)] + list(getattr(unit, "officers", [])):
+            person = people.get_person(person_id or 0)
+            if person is None:
+                continue
+            if person.id in getattr(unit, "officers", []):
+                unit.officers.remove(person.id)
+            if getattr(unit, "leader_id", 0) == person.id:
+                unit.set_unit_leader(0)
+            if person.Personality == 0:
+                person.Unit = 0
+                main = sim.main_hq_for(unit.nation) if hasattr(sim, "main_hq_for") else None
+                if main is not None and main.id != unit.id:
+                    sim._post_officer(main, person)
+                self.report(unit.nation, f"{battle.name}: you slip away before {self._name(unit)} surrenders.", public=True)
+                continue
+            person.Unit = PRISONER
+            person.give_job(0)
+            person.prisoner_of = captor
+            if captor is not None:
+                self.captured_people[captor].append(person.id)
+            taken.append(sim._person_name(person))
+
+        province = sim.game_map.get_province_object_by_id(unit.location)
+        if province is not None and hasattr(province, "add_equipment"):
+            for eq_id, count in list(getattr(unit, "equipment", {}).items()):
+                province.add_equipment(eq_id, count)
+            unit.equipment = {}
+
+        text = f"{self._name(unit)} surrenders ({why}): {men} men taken prisoner"
+        if taken:
+            text += f", with {', '.join(taken)}"
+        self._note(battle, "Surrender", text, unit)
+        self.report(unit.nation, f"{battle.name}: {text}.", public=True)
+        if captor is not None:
+            self.report(captor, f"{battle.name}: {text}.", public=True)
+        self.unit_battle.pop(unit.id, None)
+        self.retreating.pop(unit.id, None)
+        sim.remove_unit(unit)
+
+    def prisoners_held(self, tag):
+        return sum(self.prisoners.get(self._root(tag), {}).values())
 
     # --- Buildings ----------------------------------------------------------------
 
@@ -898,7 +1073,8 @@ class CombatManager:
                     self.war_losses[self._root(unit.nation)] += lost
                     unit.calculate_visibility()
                 share = lost / before
-                morale_hit = int(round(share * MORALE_PER_LOSS)) + (1 if unit.id in shelled else 0)
+                morale_hit = int(round(share * MORALE_PER_LOSS * (HOME_MORALE if self.at_home(battle, unit) else 1)))
+                morale_hit += 1 if unit.id in shelled else 0
                 unit.morale = max(0, unit.morale - morale_hit)
                 hit = int(round(share * ORG_PER_LOSS)) + (ORG_PER_HOUR_FIGHTING if fought else 0)
                 unit.organization = max(0, unit.organization - hit)
@@ -913,6 +1089,8 @@ class CombatManager:
     # --- Breaking and retreat ---------------------------------------------------
 
     def _break(self, battle, unit):
+        if unit.id in battle.cornered:
+            return               # already fighting with its back to the wall
         self._withdraw(battle, unit, "breaks")
 
     def _withdraw(self, battle, unit, verb):
@@ -925,22 +1103,27 @@ class CombatManager:
         idx = sim._find_movement_index(unit.id)
         if idx is not None:
             self._halt(unit, 1)
-        unit.update_status(1)
+        if unit.status in STANCES or unit.status == 8:
+            unit.update_status(1)
         refuge = self._refuge(unit)
-        where = ""
         if refuge is None or refuge == unit.location:
-            # Nowhere to go: the unit is surrounded and lays down its arms.
-            captured = int(unit.soldiers)
-            unit.soldiers = 0
-            unit.losses = getattr(unit, "losses", 0) + captured
-            battle.losses[unit.id] += captured
+            # Nowhere to go: fight on while the ammo lasts, then lay down arms.
             if battle_side is not None:
-                battle.side_losses[battle_side] += captured
-            self.war_losses[self._root(unit.nation)] += captured
-            unit.update_status(8)
-            self.report(unit.nation, f"{battle.name}: {self._name(unit)} {verb}, is surrounded and surrenders "
-                                     f"({captured} taken).", public=True)
+                battle.sides[battle_side].append(unit.id)
+                self.unit_battle[unit.id] = battle.province_id
+            if int(getattr(unit, "ammo", 0) or 0) <= 0:
+                self.surrender(battle, unit, f"{verb} with no ammo and nowhere to go")
+                return
+            battle.stance[unit.id] = DEFEND
+            unit.update_status(DEFEND)
+            if unit.id not in battle.cornered:
+                battle.cornered.add(unit.id)
+                self._note(battle, "Retreat", f"{self._name(unit)} {verb} but is surrounded: fights on until "
+                                              f"the ammo runs out ({unit.ammo} left)", unit)
+                self.report(unit.nation, f"{battle.name}: {self._name(unit)} is surrounded and fights to the last round.",
+                            public=True)
             return
+        battle.cornered.discard(unit.id)
         sim.pathing(unit.id, refuge)
         self.retreating[unit.id] = refuge
         self._note(battle, "Retreat", f"{self._name(unit)} {verb}, falling back to {self._province_name(refuge)}", unit)
@@ -951,6 +1134,7 @@ class CombatManager:
         """Nobody attacks: the side that is weaker on the spot pulls out of the province."""
         strength = {side: self._strength(self._units(battle, side)) for side in ("a", "b")}
         weaker = "a" if strength["a"] < strength["b"] else "b"
+        battle.quiet_hours = 0
         for unit in self._units(battle, weaker):
             self._withdraw(battle, unit, "withdraws")
 
