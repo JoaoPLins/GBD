@@ -31,6 +31,16 @@ MILITARY_BUILDING_TYPES = (5, 6, 9)    # army base (quarters), airbase, fort
 BUILDING_COMMAND_SHARE = 2             # a building's soldiers count this many times less than a unit's
 COMMISSION_IP = 20                     # influence to commission someone with no job
 COMMISSION_OPINION = -15               # what the officer corps thinks of a bought commission
+RANKS_RISE_IP = 10                     # influence to raise a soldier to lieutenant
+RANKS_RISE_OPINION = -5                # the academy men look down on him
+RANKS_RISE_GRATITUDE = 15              # he owes the one who raised him
+RANKS_RISE_MIN_SOLDIERS = 50           # a unit this small has no veteran to spare
+HQ_ACTION_CHANCE = 0.5                 # a month an NPC HQ commander looks over their command
+HQ_DISLIKE = -15                       # opinion of a commander below which they want them out
+HQ_DEFY_LOYALTY = 30                   # below this loyalty they replace even the player's appointees
+MEDDLE_OPINION = -10                   # the player changed a commander under their HQ
+MEDDLE_OFFICER_OPINION = -5            # ... or an officer
+MEDDLE_TRUST = 40                      # an HQ commander who likes the player this much doesn't mind
 UNIT_IP_BASE = 5
 UNIT_IP_PER_MEN = 50
 UNIT_IP_TYPE_FACTOR = {3: 1.5}
@@ -91,12 +101,12 @@ class Simulation(threading.Thread):
 		self.create_player_character()
 		self._people_generated = False
 		self.generate_people()
-		self.assign_ranks()
 		self.wars = []
 		self.on_player_nation_changed = None   # set by Game: called with the new tag
 		self.politics = PoliticsManager(self).load()
 		self.politics.load_province_support(self.game_map)
 		self.politics.setup_people(self.people_manager, self.game_map)
+		self.assign_ranks()
 		self.events = EventManager(self)
 		self.set_player_job()
 		self.guards = place_guard_units(self.armies, self.game_map, self.nation_manager)
@@ -169,6 +179,7 @@ class Simulation(threading.Thread):
 					self.politics.monthly_tick()
 					self._monthly_ranks()
 					self._monthly_officers()
+					self._monthly_hq_commanders()
 					self.events.monthly_tick()
 					self.current_day = 1
 					self.current_month += 1
@@ -980,11 +991,18 @@ class Simulation(threading.Thread):
 	# --- Ranks -------------------------------------------------------------
 
 	def assign_ranks(self):
-		"""Starting ranks for army people (the player's comes from their title)."""
+		"""Starting ranks for army people, a pyramid per nation (the player's comes from their title)."""
+		by_nation = {}
 		for person in self.people_manager.people_list[1:]:
 			if person is None or person.Personality == 0 or person.type != 1:
 				continue
-			ranks.set_rank(person, ranks.starting_rank(person))
+			if person.age < ranks.ADULT_AGE:
+				ranks.set_rank(person, None)
+			else:
+				by_nation.setdefault(person.nation, []).append(person)
+		for people in by_nation.values():
+			for person_id, rank in ranks.pyramid_ranks(people).items():
+				ranks.set_rank(self.people_manager.get_person(person_id), rank)
 
 	def command_men(self, unit):
 		"""Men under a unit's commander: its own and all its subordinate units'."""
@@ -1052,8 +1070,8 @@ class Simulation(threading.Thread):
 		if main is not None and main.id == unit.id:
 			return None
 		if getattr(unit, "type", None) == 5:
-			return max(1, self.command_men(unit) // HQ_OFFICER_MEN)
-		return max(1, int(getattr(unit, "soldiers", 0) or 0) // OFFICER_MEN)
+			return max(1, round(self.command_men(unit) / HQ_OFFICER_MEN))
+		return max(1, round(int(getattr(unit, "soldiers", 0) or 0) / OFFICER_MEN))   # 599 men still get 6
 
 	def officers_of(self, unit):
 		people = self.people_manager
@@ -1151,7 +1169,8 @@ class Simulation(threading.Thread):
 			return False, why
 		with self._state_lock:
 			self._post_officer(unit, person)
-		return True, f"{person.name} {person.familyName} joins {unit.name} as an officer."
+			angry = self._meddled(unit, by, officer=True)
+		return True, f"{person.name} {person.familyName} joins {unit.name} as an officer.{self._meddle_note(angry)}"
 
 	def remove_officer(self, unit_id, person_id, by=None):
 		"""Send an officer back to the Main HQ staff."""
@@ -1164,7 +1183,8 @@ class Simulation(threading.Thread):
 			return False, "The Main HQ staff is where free officers serve."
 		with self._state_lock:
 			self._post_officer(main, person)
-		return True, f"{person.name} {person.familyName} returns to the Main HQ staff."
+			angry = self._meddled(unit, by, officer=True)
+		return True, f"{person.name} {person.familyName} returns to the Main HQ staff.{self._meddle_note(angry)}"
 
 	def officer_pool(self, nation_tag):
 		main = self.main_hq_for(nation_tag)
@@ -1199,6 +1219,231 @@ class Simulation(threading.Thread):
 				self._post_officer(unit, pick)
 		for unit in self._all_units():
 			self.update_leadership(unit)
+
+	# --- From the ranks -----------------------------------------------------------
+
+	def can_raise_from_ranks(self, unit, by=None):
+		if unit is None:
+			return False, "No such unit."
+		if int(getattr(unit, "soldiers", 0) or 0) < RANKS_RISE_MIN_SOLDIERS:
+			return False, f"Needs at least {RANKS_RISE_MIN_SOLDIERS} soldiers to pick a veteran from."
+		if by is not None and by.Personality == 0:
+			if self._get_root_nation_tag(unit.nation) != self._get_root_nation_tag(self.player_nation):
+				return False, "Not your army."
+			if by.influence_points < RANKS_RISE_IP:
+				return False, f"Needs {RANKS_RISE_IP} influence."
+		return True, ""
+
+	def raise_from_ranks(self, unit_id, by=None):
+		"""Make the unit's best sergeant a lieutenant: a new officer with field experience but no
+		academy. The unit loses a soldier; the academy men look down on him. Returns (ok, msg, person)."""
+		unit = self._find_unit_by_id(unit_id)
+		ok, why = self.can_raise_from_ranks(unit, by)
+		if not ok:
+			return False, why, None
+		tags, party_id = self._nation_people_tags(unit.nation)
+		nation_tag = next(iter(tags))
+		people = self.people_manager
+		with self._state_lock:
+			if by is not None and by.Personality == 0:
+				by.influence_points -= RANKS_RISE_IP
+			home = getattr(unit, "home", None) or unit.location
+			gender = "m"
+			name, family = people.random_name(nation_tag, gender)
+			person = people.create_person(name, family, self.current_year - random.randint(24, 40),
+										  random.randint(1, 12), nation_tag, home, party_id or 0,
+										  random.randint(50, 90), random.randint(0, 10), 1, random.randint(1, 4))
+			person.skill_army = random.randint(30, 75)      # learned in the field, not at the academy
+			person.from_ranks = True
+			if not party_id:
+				province = self.game_map.get_province_object_by_id(home)
+				support = getattr(province, "party_support", {}) or {}
+				parties = self.politics.nations[nation_tag].parties if nation_tag in self.politics.nations else []
+				if parties:
+					weights = [max(0.1, support.get(pid, 100 / len(parties))) for pid in parties]
+					person.party = random.choices(parties, weights=weights)[0]
+			person.faction = self.politics.pick_faction(person)
+			person.type = 1
+			ranks.set_rank(person, 0)
+			unit.soldiers = max(0, int(unit.soldiers) - 1)
+			if by is not None:
+				self.politics.add_opinion_modifier(person, by.id, "Raised me from the ranks", RANKS_RISE_GRATITUDE, months=36)
+			for officer in people.people_list[1:]:
+				if (officer is not None and officer.alive and officer.type == 1 and officer.rank is not None
+						and officer.nation == nation_tag and officer.id != person.id and officer.Personality != 0
+						and not getattr(officer, "from_ranks", False)):
+					self.politics.add_opinion_modifier(officer, person.id, "Rose from the ranks",
+													   RANKS_RISE_OPINION, months=24)
+			cap = self.officer_cap(unit)
+			if cap is None or len(unit.officers) < cap:
+				self._post_officer(unit, person)
+				where = unit.name
+			else:
+				main = self.main_hq_for(unit.nation)
+				if main is not None:
+					self._post_officer(main, person)
+				where = "the Main HQ staff (the unit has all its officers)"
+			angry = self._meddled(unit, by, officer=True)
+		return True, f"Sergeant {person.name} {person.familyName} is made a Lieutenant and joins {where}.{self._meddle_note(angry)}", person
+
+	# --- HQ commanders ------------------------------------------------------------
+	# A commander holding an HQ runs the units under it: fills empty commands, replaces
+	# commanders they dislike (never the player's appointees unless they're really disloyal),
+	# finds officers, commissioning civilians or raising sergeants when the staff runs dry.
+
+	def hq_commanders_over(self, unit):
+		"""NPC commanders of the HQs above this unit, nearest first."""
+		found, seen = [], set()
+		parent = self.oob_parent(unit.id)
+		while parent is not None and parent.id not in seen:
+			seen.add(parent.id)
+			if getattr(parent, "type", None) == 5:
+				leader = self.people_manager.get_person(getattr(parent, "leader_id", 0) or 0)
+				if leader is not None and leader.Personality != 0:
+					found.append(leader)
+			parent = self.oob_parent(parent.id)
+		return found
+
+	def _meddled(self, unit, by, officer=False):
+		"""The player changed someone in a unit under an NPC's HQ: those commanders may resent it."""
+		if by is None or by.Personality != 0:
+			return []
+		angry = []
+		for leader in self.hq_commanders_over(unit):
+			if self.politics.opinion(leader, by) >= MEDDLE_TRUST:
+				continue
+			mods = leader.opinion_modifiers.setdefault(by.id, [])
+			mods[:] = [m for m in mods if m[0] != "Meddled with my command"]
+			self.politics.add_opinion_modifier(leader, by.id, "Meddled with my command",
+											   MEDDLE_OFFICER_OPINION if officer else MEDDLE_OPINION, months=12)
+			angry.append(leader)
+		return angry
+
+	def _meddle_note(self, angry):
+		if not angry:
+			return ""
+		return " " + ", ".join(self._person_name(p) for p in angry) + " resents the meddling."
+
+	def _hq_units(self):
+		for unit in self._all_units():
+			if getattr(unit, "type", None) != 5:
+				continue
+			leader = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+			if leader is not None and leader.Personality != 0 and leader.alive:
+				yield unit, leader
+
+	def _monthly_hq_commanders(self):
+		for hq, leader in list(self._hq_units()):
+			if random.random() >= HQ_ACTION_CHANCE:
+				continue
+			under = [self._find_unit_by_id(i) for i in self._oob_descendant_ids(hq)]
+			under = [u for u in under if u is not None and u.nation == hq.nation]
+			if self._hq_fill_command(hq, leader, under):
+				continue
+			if self._hq_replace_command(hq, leader, under):
+				continue
+			self._hq_find_officer(hq, leader, under)
+
+	def _hq_candidates(self, unit):
+		return [p for p in self.commander_candidates(unit) if self.can_command(p, unit)[0]]
+
+	def _hq_appoint(self, hq, leader, unit, person):
+		with self._state_lock:
+			self._detach_person(person)
+			unit.set_unit_leader(person.id)
+			unit.appointed_by = leader.id
+			person.Unit = unit.id
+			person.give_job(1)
+			self.update_leadership(unit)
+			self.politics.add_opinion_modifier(person, leader.id, "Gave me a command", APPOINTED_OPINION, months=12)
+
+	def _hq_fill_command(self, hq, leader, under):
+		for unit in under:
+			if getattr(unit, "leader_id", 0):
+				continue
+			pick = self.pick_person(leader, self._hq_candidates(unit))
+			if pick is None:
+				continue
+			self._hq_appoint(hq, leader, unit, pick)
+			self.politics.add_log(self._get_root_nation_tag(hq.nation),
+								  f"{self._person_name(leader)} ({hq.name}) gives {unit.name} to {self._person_name(pick)}.")
+			return True
+		return False
+
+	def _hq_replace_command(self, hq, leader, under):
+		player = self.people_manager.get_person(1)
+		for unit in under:
+			current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+			if current is None or current.Personality == 0 or current.id == leader.id:
+				continue
+			if self.politics.opinion(leader, current) >= HQ_DISLIKE:
+				continue
+			players_man = player is not None and getattr(unit, "appointed_by", 0) == player.id
+			if players_man and leader.loyalty >= HQ_DEFY_LOYALTY:
+				continue
+			options = [p for p in self._hq_candidates(unit) if self.politics.opinion(leader, p) > HQ_DISLIKE]
+			pick = self.pick_person(leader, options)
+			if pick is None:
+				continue
+			with self._state_lock:
+				self._relieved_to_staff(unit, current)
+				self.politics.add_opinion_modifier(current, leader.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+			self._hq_appoint(hq, leader, unit, pick)
+			tag = self._get_root_nation_tag(hq.nation)
+			if players_man:
+				self.politics.add_log(tag, f"{self._person_name(leader)} defies you: your appointee {self._person_name(current)} "
+										   f"is replaced by {self._person_name(pick)} in {unit.name}.")
+				self.politics.add_opinion_modifier(player, leader.id, "Overruled my appointment", -15, months=12)
+			else:
+				self.politics.add_log(tag, f"{self._person_name(leader)} replaces {self._person_name(current)} with "
+										   f"{self._person_name(pick)} in {unit.name}.")
+			return True
+		return False
+
+	def _hq_find_officer(self, hq, leader, under):
+		"""Officers for a short unit under the HQ: the staff first, then a civilian commission
+		(low work ethic: a friend) or a sergeant raised from the ranks (high work ethic)."""
+		short = [u for u in [hq] + under
+				 if self.officer_cap(u) is not None and len(u.officers) < self.officer_cap(u)]
+		if not short:
+			return False
+		unit = min(short, key=lambda u: len(u.officers) / max(1, self.officer_cap(u)))
+		tag = self._get_root_nation_tag(hq.nation)
+		if self.main_hq_for(unit.nation) is not None:
+			pool = [p for p in self.officer_pool(unit.nation) if self.can_be_officer(p, unit)[0]]
+			if pool:
+				return False      # the monthly requests to the Main HQ cover it
+		else:                     # no staff: officers with no posting
+			free = [p for p in self.people_manager.people_list[1:]
+					if p is not None and getattr(p, "Unit", 0) in (0, None, "") and not getattr(p, "building", None)
+					and self.can_be_officer(p, unit)[0]]
+			pick = self.pick_person(leader, free)
+			if pick is not None:
+				with self._state_lock:
+					self._post_officer(unit, pick)
+				return True
+		if random.random() * 100 < getattr(leader, "workethic", 50):
+			ok, _msg, person = self.raise_from_ranks(unit.id, by=leader)
+			if ok:
+				self.politics.add_log(tag, f"{self._person_name(leader)} raises {self._person_name(person)} from the ranks of {unit.name}.")
+			return ok
+		tags, party_id = self._nation_people_tags(unit.nation)
+		civilians = [p for p in self.people_manager.people_list[1:]
+					 if p is not None and p.nation in tags and (not party_id or p.party == party_id)
+					 and self.can_commission(p, None)[0]]
+		pick = self.pick_person(leader, civilians)
+		if pick is None:
+			return False
+		self.commission(pick.id, by=None)
+		self.politics.add_opinion_modifier(pick, leader.id, "Gave me a commission", APPOINTED_OPINION, months=24)
+		if self.can_be_officer(pick, unit)[0]:
+			with self._state_lock:
+				self._post_officer(unit, pick)
+		self.politics.add_log(tag, f"{self._person_name(leader)} commissions {self._person_name(pick)} into {unit.name}. The officers grumble.")
+		return True
+
+	def _person_name(self, person):
+		return f"{person.name} {person.familyName}" if person is not None else "nobody"
 
 	# --- Military buildings -------------------------------------------------------
 	# Army bases (quarters), forts and airbases have a commander (building.charcter_id).
@@ -1433,9 +1678,11 @@ class Simulation(threading.Thread):
 			person.Unit = unit.id
 			person.give_job(1)
 			self.update_leadership(unit)
+			unit.appointed_by = by.id if by is not None else 0
 			if by is not None:
 				self.politics.add_opinion_modifier(person, by.id, "Gave me a command", APPOINTED_OPINION, months=12)
-		return True, f"{person.name} {person.familyName} takes command of {unit.name}."
+			angry = self._meddled(unit, by)
+		return True, f"{person.name} {person.familyName} takes command of {unit.name}.{self._meddle_note(angry)}"
 
 	def relieve_commander(self, unit_id, by=None):
 		unit = self._find_unit_by_id(unit_id)
@@ -1454,7 +1701,8 @@ class Simulation(threading.Thread):
 			if by is not None:
 				self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
 				self.politics.dismissal_backlash(current, by)
-		return True, f"{current.name} {current.familyName} is relieved of command."
+			angry = self._meddled(unit, by)
+		return True, f"{current.name} {current.familyName} is relieved of command.{self._meddle_note(angry)}"
 
 	def _relieved_to_staff(self, unit, person):
 		"""A relieved commander joins the Main HQ staff (or has no posting if there's none)."""
@@ -1585,6 +1833,7 @@ class Simulation(threading.Thread):
 
 			# 3. The rising: a headquarters for the leader and volunteers in every rebel province.
 			raised = self._raise_rebels(rebel_tag, party_id, rebel_leader, rebel_provinces, politics.rising_rate)
+			self._staff_go_over(nation_tag, rebel_tag, party_id, rebel_leader, head_of_state)
 
 			# 4. The player follows their own party.
 			player = people.get_person(1)
@@ -1639,6 +1888,24 @@ class Simulation(threading.Thread):
 		if hq is not None:
 			hq.subordinate_units_ids = [u.id for u in group.units.values() if u.id != hq.id]
 		return raised
+
+	def _staff_go_over(self, nation_tag, rebel_tag, party_id, rebel_leader, head_of_state):
+		"""Officers waiting on the government's staff choose a side; those who rise join the rebel staff."""
+		old_hq = self._find_main_hq_unit_for_nation(nation_tag)
+		new_hq = self._find_main_hq_unit_for_nation(rebel_tag)
+		if old_hq is None or new_hq is None:
+			return 0
+		moved = 0
+		for person_id in list(getattr(old_hq, "officers", [])):
+			person = self.people_manager.get_person(person_id)
+			if person is None or person.party != party_id or person.Personality == 0:
+				continue
+			if rebel_leader is not None and head_of_state is not None:
+				if not self.politics.joins_rising(person, rebel_leader, head_of_state):
+					continue
+			self._post_officer(new_hq, person)
+			moved += 1
+		return moved
 
 	def _register_new_nation(self, tag):
 		"""Give a nation made during play its logistics manager and AI, and rebuild logistics."""

@@ -392,7 +392,7 @@ class PoliticsManager:
                 if person.party not in politics.parties:
                     person.party = politics.ruling_party
                 own = self.factions.get(person.faction)
-                start = self.factions.get(self._player_factions.get(tag, 0))
+                start = self.factions.get(self._player_factions.get(person.nation, 0))
                 if own is not None and own.party == person.party:
                     pass                     # set by player_characters.json
                 elif start is not None and start.party == person.party:

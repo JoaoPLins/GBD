@@ -11,6 +11,9 @@ ADULT_AGE = 18
 RANK_FOR_MEN = [(150, 0), (400, 1), (800, 2), (1500, 3), (4000, 4), (10000, 5)]
 START_RANK_MAX = 5                    # nobody starts a General
 START_RANK_STEP = 2.5
+# Starting officer corps as a pyramid: share of each nation's adult officers at each rank,
+# Lieutenant first. The most senior by seniority_score get the top ranks.
+PYRAMID = [0.40, 0.27, 0.16, 0.09, 0.05, 0.03, 0.0]
 
 # Influence: relieving a commander costs DISMISS_IP_BASE + DISMISS_IP_PER_RANK x the rank the
 # command needs; promoting costs PROMOTE_IP_BASE + PROMOTE_IP_PER_RANK x the new rank.
@@ -40,6 +43,26 @@ def starting_rank(person):
         return None
     score = (person.age - ADULT_AGE) / 6 + person.skill_army / 25 + person.influence / 50
     return max(0, min(START_RANK_MAX, int(score / START_RANK_STEP)))
+
+
+def seniority_score(person):
+    """Who rises: age first, then army skill, then influence."""
+    return (person.age - ADULT_AGE) / 6 + person.skill_army / 25 + person.influence / 50
+
+
+def pyramid_ranks(people):
+    """{person id: rank} for one nation's adult officers, shaped by PYRAMID."""
+    ordered = sorted(people, key=seniority_score)            # most junior first
+    result, start = {}, 0
+    total = len(ordered)
+    for rank, share in enumerate(PYRAMID):
+        count = round(total * sum(PYRAMID[:rank + 1])) - start
+        for person in ordered[start:start + count]:
+            result[person.id] = rank
+        start += count
+    for person in ordered[start:]:                           # rounding leftovers: the top rank in use
+        result[person.id] = max(r for r, s in enumerate(PYRAMID) if s > 0)
+    return result
 
 
 def required_rank(men):

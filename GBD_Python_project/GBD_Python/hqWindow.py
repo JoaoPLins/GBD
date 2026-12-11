@@ -13,7 +13,7 @@ import uiTheme as theme
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
 from politics import CHARACTER_ACTIONS, PERSONALITY_NAMES
 import ranks
-from simulation import COMMAND_CHANGE_AP, COMMISSION_IP, COMMISSION_OPINION, OFFICER_MEN
+from simulation import COMMAND_CHANGE_AP, COMMISSION_IP, COMMISSION_OPINION, OFFICER_MEN, RANKS_RISE_IP
 from unitCreationWindow import UNIT_TYPES
 from ranks import RANK_FOR_MEN, RANKS, rank_name, rank_short
 
@@ -170,9 +170,18 @@ class HQWindow(LogisticsWindow):
                    + (f" / {sim.officer_cap(unit)}" if sim.officer_cap(unit) is not None else " (staff)"),
                    (area.left, y), theme.PANEL_TEXT, width=area.width)
         y += line_h
-        self._text(f"Answers to: {parent.name if parent is not None else 'nobody'}", (area.left, y),
+        above = sim.hq_commanders_over(unit)
+        boss = above[0] if above else None
+        boss_text = ""
+        if boss is not None and player is not None:
+            boss_text = f"  ({self._name(boss)}, opinion of you {politics.opinion(boss, player):+d})"
+        self._text(f"Answers to: {parent.name if parent is not None else 'nobody'}{boss_text}", (area.left, y),
                    theme.PANEL_TEXT, width=area.width)
         y += line_h
+        if boss is not None:
+            self._text("Changing people here meddles with their command.", (area.left, y), theme.PANEL_TEXT_DIM,
+                       width=area.width)
+            y += line_h
         children = sim.oob_children(unit)
         if children:
             self._text(f"Commands: {len(children)} unit{'s' if len(children) > 1 else ''}", (area.left, y),
@@ -210,6 +219,12 @@ class HQWindow(LogisticsWindow):
                 self._text(f"Army skill {leader.skill_army}   Loyalty {loyalty}   Opinion of you {opinion:+d}",
                            (area.left, y), theme.PANEL_TEXT, width=area.width)
                 y += line_h
+                appointer = self._person(getattr(unit, "appointed_by", 0))
+                if appointer is not None:
+                    self._text("Appointed by you: their HQ commander won't replace them unless disloyal."
+                               if appointer.Personality == 0 else f"Appointed by {self._name(appointer)}",
+                               (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
+                    y += line_h
                 new_rank, cost, can, why = sim.promotion(leader, player)
                 if new_rank is not None and new_rank < len(RANKS):
                     label = f"Promote to {rank_name(new_rank)} ({cost} IP)"
@@ -706,6 +721,10 @@ class HQWindow(LogisticsWindow):
     def add_officer(self, person_id) -> None:
         self.message = self.simulation().add_officer(self.selected_id, person_id, by=self.player())
 
+    def raise_from_ranks(self) -> None:
+        ok, text, _person = self.simulation().raise_from_ranks(self.selected_id, by=self.player())
+        self.message = (ok, text)
+
     def remove_officer(self, person_id) -> None:
         self.message = self.simulation().remove_officer(self.selected_id, person_id, by=self.player())
 
@@ -727,11 +746,18 @@ class HQWindow(LogisticsWindow):
             button_label, button_action = "Add", self.add_officer
         else:
             people = officers
-            header = (f"Staff officers: {len(officers)} (no cap)" if is_main
-                      else f"Officers: {len(officers)} / {cap}  (1 per {OFFICER_MEN} men)")
+            header = (f"Staff officers: {len(officers)}" if is_main
+                      else f"Officers: {len(officers)} / {cap}")
             button_label, button_action = ("Remove", self.remove_officer) if not is_main else (None, None)
-        self._text(f"{header}    Leadership {unit.leadership}", (area.left, area.top), theme.PANEL_HEADER,
-                   width=area.width - 130)
+        self._text(header, (area.left, area.top), theme.PANEL_HEADER, width=area.width - 300)
+        can_raise, why = sim.can_raise_from_ranks(unit, player)
+        rise = pygame.Rect(area.right - 300, area.top - 2, 170, line_h + 4)
+        self._button(rise, f"From the ranks ({RANKS_RISE_IP} IP)", self.raise_from_ranks,
+                     accent=ACTION_ACCENT, enabled=can_raise)
+        if rise.collidepoint(pygame.mouse.get_pos()):
+            self._text(why or f"A veteran sergeant becomes a Lieutenant (1 officer per {OFFICER_MEN} men): "
+                       "costs a soldier, and academy officers sneer.",
+                       (area.left, area.bottom - line_h), theme.PANEL_TEXT_DIM, width=area.width)
         if not is_main:
             full = cap is not None and len(officers) >= cap
             toggle = pygame.Rect(area.right - 124, area.top - 2, 120, line_h + 4)

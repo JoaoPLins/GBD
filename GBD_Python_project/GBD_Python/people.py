@@ -4,6 +4,7 @@ from pathlib import Path
 
 DEFAULT_NAMES_CSV = Path(__file__).resolve().parent.parent / "QgizFiles" / "names.csv"
 # Share of generated people who are women. Not historical accuracy, just some variety.
+OLDEST_BIRTH_YEAR = 1844       # the oldest people at the start are 60
 WOMEN_SHARE = 0.25
 
 
@@ -68,7 +69,7 @@ class PeopleManager:
             person_nation = nation if nation is not None else location
             gender = "f" if random.random() < WOMEN_SHARE else "m"
             name, familyName = self.random_name(person_nation, gender)
-            birthday = random.randint(1860, 1903)
+            birthday = random.randint(OLDEST_BIRTH_YEAR, self.current_year - 1)
             month = random.randint(1, 12) # for now just use a random month, it will depend on the starting date
             alive = True
             home = location
@@ -185,21 +186,21 @@ class PeopleManager:
                             # engineers will do some actions based on their loyalty and influence, for now just print their name and age
                         elif person.type == 3: 
                             if roll > 50 and person.get_job_label() == "None": # if the roll is less than 50 and the person doesn't have a job, they will join the army, for now it's just a placeholder, but we can add more complex logic later.
-                                person.skill_politician += 1# politician
+                                person.skill_politics += 1# politician
                                 if roll > 90:
                                     person.skill_admin += 1
                                     person.skill_politics += 1
                             # politicians will do some actions based on their loyalty and influence, for now just print their name and age
                         elif person.type == 4:
                             if roll > 50 and person.get_job_label() == "None": # if the roll is less than 50 and the person doesn't have a job, they will join the army, for now it's just a placeholder, but we can add more complex logic later.
-                                person.skill_politician += 1# politician
+                                person.skill_politics += 1# politician
                                 if roll > 90:
                                     person.skill_army += 1
                                     person.skill_politics += 1# revolutionary
                             # revolutionaries will do some actions based on their loyalty and influence, for now just print their name and age
                         elif person.type == 5:
                             if roll > 50 and person.get_job_label() == "None": # if the roll is less than 50 and the person doesn't have a job, they will join the army, for now it's just a placeholder, but we can add more complex logic later.
-                                person.skill_politician += 1# politician
+                                person.skill_politics += 1# politician
                                 if roll > 95:
                                     person.skill_admin += 1
                                     person.skill_politics += 1
@@ -207,7 +208,7 @@ class PeopleManager:
                             # NEPO will do some actions based on their loyalty and influence, for now just print their name and age
                         else:
                              if roll > 50 and person.get_job_label() == "None": # if the roll is less than 50 and the person doesn't have a job, they will join the army, for now it's just a placeholder, but we can add more complex logic later.
-                                person.skill_politician += 1# politician
+                                person.skill_politics += 1# politician
                                 if roll > 90:
                                     person.skill_engineer += 1
                                     person.skill_politics += 1 # type 0, spy
@@ -225,10 +226,20 @@ class PeopleManager:
             self.Active_rolling = 1
 
         
-    def born_new_person_(self, location):
+    def born_new_person_(self, location, nation=None, party=0):
+        """A child born this month in location: age 0, random type and personality. Returns them."""
+        gender = "f" if random.random() < WOMEN_SHARE else "m"
+        name, family = self.random_name(nation or location, gender)
+        person = People(self.counter, name, family, self.current_year, self.current_month, True,
+                        nation if nation is not None else location, location, party,
+                        random.randint(30, 80), random.randint(0, 20), random.randint(0, 5), random.randint(1, 4))
+        person.gender = gender
+        person.age = 0
         self.people_list.append(person)
+        getattr(self, f"people_{self.current_month}").append(person)
         self.people_alive += 1
-        self.counter = max(self.counter, person.id + 1)
+        self.counter += 1
+        return person
 
     def get_person(self, id):
         if id <= 0 or id >= len(self.people_list):

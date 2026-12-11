@@ -42,6 +42,7 @@ class Unit:
         self.type = type_of_unit # 1 for infantry, 2 for cavalary, 3 for artilihary, 4 for logistics, 5 for HQ, 6 for milita/police 7 for engineers, 8 for mountaineers(TBI)
         self.reserve = reserve
         self.targetsize = soldiers
+        self.appointed_by = 0       # person id of who gave the current commander the unit
         self.leader_id = leader_id
         self.attack = 0
         self.defense = 0
