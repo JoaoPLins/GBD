@@ -393,6 +393,8 @@ class Game:
                         continue
                     if self.graphics.hq_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.battle_panel.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     self.graphics.scroll_people_overlay(event.y * -3)
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if event.button == 1 and self.graphics.event_window.handle_click(*event.pos):
@@ -428,6 +430,8 @@ class Game:
                 if event.button == 1 and hq_window.handle_click(*event.pos):
                     continue
                 if hq_window.rect is not None and hq_window.rect.collidepoint(event.pos):
+                    continue
+                if self.graphics.battle_panel.blocks(event.pos):
                     continue
                 if event.button == 1 and self.graphics.handle_map_mode_click(*event.pos):
                     continue

@@ -14,6 +14,7 @@ from industryWindow import IndustryWindow
 from politicsWindow import PoliticsWindow
 from peopleWindow import PeopleWindow
 from hqWindow import HQWindow
+from battlePanel import BattlePanel
 from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
 
@@ -79,6 +80,7 @@ class Graphics:
         self.people_window = PeopleWindow(self)
         self.event_window = EventWindow(self)
         self.hq_window = HQWindow(self)
+        self.battle_panel = BattlePanel(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
         # Load base map if available
@@ -2197,6 +2199,9 @@ class Graphics:
             self._map_mode_button_rects = []
         else:
             self._draw_map_mode_bar()
+
+        # Battle panel on the left while the selected unit is fighting (under the windows).
+        self.battle_panel.draw()
 
         # Logistics window (over the map, beside the side panel) and its button.
         self.logistics_window.draw_open_button()

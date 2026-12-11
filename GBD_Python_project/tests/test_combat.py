@@ -439,3 +439,99 @@ def test_badly_damaged_buildings_wait_before_repairs(sim, monkeypatch):
     assert factory.health == 50
     sim.combat.repair_buildings()
     assert factory.health == 50 + combat.REPAIR_PER_DAY
+
+
+# --- Guerrillas don't hold ground ---------------------------------------------------------
+
+def test_a_province_held_only_by_guerrillas_goes_to_the_enemy(sim, monkeypatch):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    province = sim.game_map.get_province_object_by_id(here)
+    province.controller = "URU"
+    partisans = raise_unit(sim, "URU", here, soldiers=400)
+    occupier = raise_unit(sim, "ARG", here, soldiers=1500)
+    partisans.status = GUERRILLA                      # its orders; no commander, so kept
+    monkeypatch.setattr(sim.combat, "_withdraw", lambda *args: None)
+    tick(sim, 1)
+    assert sim.combat.battle_of(partisans.id) is not None
+    assert province.controller == "ARG"
+
+
+def test_a_province_still_defended_stays_put(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    province = sim.game_map.get_province_object_by_id(here)
+    province.controller = "URU"
+    raise_unit(sim, "URU", here, soldiers=1500)
+    raise_unit(sim, "ARG", here, soldiers=400)
+    tick(sim, 1)
+    assert province.controller == "URU"
+
+
+def test_guerrillas_do_not_stop_an_occupation(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    province = sim.game_map.get_province_object_by_id(here)
+    province.controller = "URU"
+    partisans = raise_unit(sim, "URU", here, soldiers=300)
+    partisans.status = GUERRILLA
+    occupier = raise_unit(sim, "ARG", here)
+    sim.combat.occupy()
+    assert province.controller == "ARG"
+
+
+# --- Supply keeps out of enemy-held land --------------------------------------------------
+
+def test_trains_route_around_enemy_held_provinces(sim):
+    at_war(sim)
+    direct = sim.game_map.find_rail_path(1, 9)
+    middle = direct[len(direct) // 2]
+    sim.game_map.set_province_controller(middle, "ARG")
+    train = next(t for t in sim.trains.values() if t.nation == "URU" and t.location == 1)
+    path = quiet(sim.train_pathing, train.id, 9)
+    assert middle not in path
+    assert not sim._get_logistics_manager("URU")._rail_path_exists(1, middle)
+
+
+def test_a_train_stops_when_the_line_ahead_falls(sim):
+    at_war(sim)
+    train = next(t for t in sim.trains.values() if t.nation == "URU" and t.location == 1)
+    path = quiet(sim.train_pathing, train.id, 9)
+    sim.game_map.set_province_controller(path[1], "ARG")
+    for _ in range(48):
+        quiet(sim.movetrain, train.id)
+    assert train.location == 1
+    assert sim._find_train_movement_index(train.id) is None
+
+
+def test_supply_columns_march_around_enemy_land_but_troops_do_not(sim):
+    at_war(sim)
+    here, there = empty_pair(sim)
+    for pid in (here, there):
+        sim.game_map.set_province_controller(pid, "ARG")
+    start = next(n for n in sim.game_map.get_province_by_id(there)["nearby_provinces"]
+                 if n != here and not sim._is_water_province(sim.game_map.get_province_by_id(n)))
+    sim.game_map.set_province_controller(start, "URU")
+    column = quiet(sim.raise_supply_column, "URU", raise_unit(sim, "URU", start))
+    troops = raise_unit(sim, "URU", start)
+    assert quiet(sim.pathing, column.id, here) == []          # its destination is enemy-held
+    assert quiet(sim.pathing, troops.id, here)
+
+
+# --- The battle log --------------------------------------------------------------------------
+
+def test_the_battle_records_every_phase(sim):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    a = raise_unit(sim, "URU", here)
+    a.equipment[2] = 4                                  # a battery too
+    sim.combat.issue_basic_load([a])
+    b = raise_unit(sim, "ARG", here)
+    a.status = ATTACK
+    sim.current_hour = 9
+    tick(sim, 8)
+    battle = sim.combat.battles.get(here) or sim.combat.finished[-1]
+    phases = {entry[2] for entry in battle.log}
+    assert {"Decision", "Distance", "Time", "Sight", "Fire", "Losses"} <= phases
+    assert any(entry[2] == "Artillery" and a.id in entry[4] for entry in battle.log)
+    assert all(entry[0] >= 1 for entry in battle.log)

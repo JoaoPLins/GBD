@@ -153,6 +153,7 @@ class Map():
         data = self.get_province_by_id(province_id)
         if data is not None:
             data["controler"] = nation_tag
+        self.control_version = getattr(self, "control_version", 0) + 1
 
     def get_province_by_id(self, province_id):
         """Return the province dict with the given id, or None if not found."""
@@ -336,10 +337,12 @@ class Map():
                     neighbors.add(points[idx + 1])
         return list(neighbors)
 
-    def find_rail_path(self, start_province_id, destination_province_id):
-        """Find shortest rail-only path between provinces using BFS."""
+    def find_rail_path(self, start_province_id, destination_province_id, blocked=None):
+        """Find shortest rail-only path between provinces using BFS. Provinces in blocked
+        (enemy-held, for supply) are never entered."""
         if start_province_id == destination_province_id:
             return [start_province_id]
+        blocked = blocked or ()
 
         visited = {start_province_id}
         parent = {}
@@ -348,7 +351,7 @@ class Map():
         while queue:
             current = queue.popleft()
             for neighbor in self.get_rail_neighbors(current):
-                if neighbor in visited:
+                if neighbor in visited or neighbor in blocked:
                     continue
                 visited.add(neighbor)
                 parent[neighbor] = current
