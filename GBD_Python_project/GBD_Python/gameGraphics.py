@@ -1,4 +1,5 @@
 import pygame
+import math
 from typing import Optional, Tuple, Dict
 from pathlib import Path
 
@@ -856,6 +857,7 @@ class Graphics:
             11: "Mobilizing",
             12: "Strategic Redeployment",
             13: "Forming Up",
+            17: "Bombarding",
         }
         return labels.get(status_code, f"Status {status_code}")
 
@@ -1482,6 +1484,34 @@ class Graphics:
                 pygame.draw.line(self.screen, color, a, b, 2)
             self.screen.blit(label, label.get_rect(midleft=(box.left + 21, box.centery)))
 
+    def draw_bombardments(self) -> None:
+        """A dashed orange line from guns we can see to the province they shell, with a burst."""
+        sim = getattr(self.game, "simulation", None)
+        combat = getattr(sim, "combat", None) if sim is not None else None
+        if combat is None or not combat.bombardments:
+            return
+        color = (236, 140, 40)
+        for unit_id, province_id in list(combat.bombardments.items()):
+            unit = self._find_unit_by_id(unit_id)
+            if unit is None or not self._is_unit_visible_to_player(unit):
+                continue
+            start, end = self._province_screen_center(unit.location), self._province_screen_center(province_id)
+            if start is None or end is None:
+                continue
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            length = max(1.0, (dx * dx + dy * dy) ** 0.5)
+            dashes = int(length // 14)
+            for i in range(0, dashes, 2):
+                a = (start[0] + dx * i / dashes, start[1] + dy * i / dashes)
+                b = (start[0] + dx * (i + 1) / dashes, start[1] + dy * (i + 1) / dashes)
+                pygame.draw.line(self.screen, self.ROUTE_OUTLINE, a, b, 6)
+                pygame.draw.line(self.screen, color, a, b, 3)
+            for k in range(8):                      # a shell burst over the target
+                angle = k * 3.14159 / 4
+                tip = (end[0] + 11 * math.cos(angle), end[1] + 11 * math.sin(angle))
+                pygame.draw.line(self.screen, color, end, tip, 2)
+            pygame.draw.circle(self.screen, (250, 220, 120), (int(end[0]), int(end[1])), 4)
+
     def get_unit_at_point(self, wx: float, wy: float):
         """Get the unit at a given world position using cached screen rects."""
         test_sx, test_sy = self.world_to_screen(wx, wy)
@@ -1837,6 +1867,12 @@ class Graphics:
             if battle is not None:
                 stance = combat.STANCE_NAMES.get(battle.stance.get(unit.id), "deciding")
                 battle_text += f"  |  In battle: {stance} at {battle.distance}"
+            shelling = sim.combat.bombardments.get(unit.id) if getattr(sim, "combat", None) is not None else None
+            if shelling is not None:
+                target = sim.game_map.get_province_object_by_id(shelling)
+                battle_text += f"  |  Bombarding {getattr(target, 'name', shelling)}"
+            elif sim.combat is not None and sim.combat.guns(unit, sim.equipment_types):
+                battle_text += "  |  Ctrl+right click: bombard"
             blit_fitted_text(battle_text, data_y + (line_h * 15))
             blit_fitted_text(f"Vehicles: {getattr(unit, 'transport_V', 0)}", data_y + (line_h * 16))
             blit_fitted_text(f"Horse Wagons: {getattr(unit, 'transport_H', 0)}", data_y + (line_h * 17))
@@ -2311,6 +2347,7 @@ class Graphics:
         # The units, where ours are marching (over the counters, as in HoI), then battles.
         self.draw_units()
         self.draw_unit_routes()
+        self.draw_bombardments()
         self.draw_battle_markers()
 
         # Map mode buttons and legend (hidden under the logistics window).

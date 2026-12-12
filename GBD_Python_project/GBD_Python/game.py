@@ -180,6 +180,24 @@ class Game:
         print(" ".join(messages))
         return True
 
+    def _order_bombard(self, province_id):
+        """Ctrl + right click: the selected units with guns shell that neighbouring province."""
+        selected_ids = list(getattr(self, "unit_multi_selected", [])) or [self.unit_selected]
+        combat = self.simulation.combat
+        messages = []
+        with self.simulation._state_lock:
+            for unit_id in selected_ids:
+                unit = self.graphics.get_unit_by_id(unit_id)
+                if unit is None:
+                    continue
+                ok, text = combat.order_bombard(unit.id, province_id)
+                if not ok:
+                    text = f"{unit.name} can't bombard: {text}"
+                messages.append(text)
+            for text in dict.fromkeys(messages):
+                combat.report(self.simulation.player_nation, text, public=True)
+                print(text)
+
     def create_unit_in_province(self, province_id, name, type_of_unit, target_size):
         """Raise a new unit from a province's recruits.
 
@@ -709,6 +727,9 @@ class Game:
                         if self._order_columns_to_unit(wx, wy):
                             continue
                         province = self.map.get_province_at_point(wx, wy)
+                        if province and pygame.key.get_mods() & pygame.KMOD_CTRL:
+                            self._order_bombard(province["id"])
+                            continue
                         if province:
                             selected_ids = list(getattr(self, "unit_multi_selected", []))
                             if not selected_ids:

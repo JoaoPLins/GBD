@@ -169,3 +169,23 @@ def test_a_rising_raises_volunteers_where_it_holds_the_land(sim):
         quiet(sim._monthly_volunteers)
     raised = [u for u in sim.get_unit_by_location(empty.province_id) if u.nation == "BLA" and u.type == 2]
     assert raised and raised[0].soldiers >= 100
+
+
+def test_the_war_ai_never_moves_the_players_units(sim):
+    rising(sim)
+    sim.player_nation = "RGS"           # a state: Brazil's AI runs the rest of the army
+    planner = WarPlanner(sim, "BRA")
+    assert all(u.nation != "RGS" for u in planner.field_units())
+    sim.ai_commands_player_army = True
+    assert any(u.nation == "RGS" for u in planner.field_units()) or not any(
+        u.nation == "RGS" for u in sim._all_units())
+
+
+def test_the_war_ai_counts_hungry_enemies_for_less(sim):
+    rising(sim)
+    planner = WarPlanner(sim, "URU")
+    province = next(u.location for u in sim._all_units() if u.nation == "BLA" and u.type in (1, 2) and u.soldiers > 0)
+    fed = planner.defense(province, {"BLA"})
+    for unit in sim.get_unit_by_location(province):
+        unit.out_of_supply = True
+    assert planner.defense(province, {"BLA"}) < fed

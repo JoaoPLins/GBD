@@ -56,6 +56,10 @@ One order system for trains and boats, with two authors: the player and the AI.
 
 Start with strength, supply, terrain and commander, plus some randomness _(proposed)_. Add the other rolls one at a time after playtesting.
 
+- A unit ordered in whose commander won't charge yet holds off at the edge of the province: it stays in the battle (scouting, guns firing, counted by its friends) and goes in once the odds are good. After 24 hours with no better odds, or with a commander under 30 loyalty, the attack is called off.
+- Hungry units (out of supply) fight at 0.75, lose 1.5× the morale, and a broken hungry unit may surrender (40%).
+- Artillery can bombard a neighbouring province (Ctrl + right click): by day, while the shells last, hitting units and buildings.
+
 ### Commanders
 
 People already have loyalty, influence, party and personality. Assign them to units.
@@ -111,6 +115,8 @@ Built in `warAI.py` (`WarPlanner`), run daily by each nation's AI. Debug console
 - Goal: the enemy capital (a rising's is its Main HQ) if the main body has 1.5× the enemy in and next to it. Otherwise a border with the major backing our side (Argentina for the Blancos, Brazil for the Colorados), and once we have one, the nearest ground.
 - The main body attacks the frontier province nearest the goal that it can take (1.3× the defenders in and next to it), once gathered (or after a week). Units without ammo count for 0.3.
 - It keeps 1.5× what the fight needs; the surplus and the garrisons take provinces they can take alone (friendly border and empty provinces first), so a big army splits instead of chasing.
+- Hungry units count for 0.75, ours and theirs, so the AI goes for starving enemies. Guns at staging bombard the target.
+- The war AI never moves the player's units (only with the console's AIARMY on).
 - A rising raises volunteers every month in the provinces it holds (0.3% of the party's supporters), so holding land matters for the rebels.
 - If the Blancos take the government, a Colorado rising works the same way with the sides inverted.
 

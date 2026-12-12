@@ -50,7 +50,9 @@ class ArmyAI:
         sim = self.simulation
         if sim._get_root_nation_tag(self.tag) != self.tag:
             return False                    # a state's units march with its parent nation's
-        return sim._get_root_nation_tag(sim.player_nation) != self.tag
+        # A player in a state (RGS) leaves the rest of the parent's army (BRA) to the AI;
+        # the war AI never moves the player's own units (WarPlanner.field_units).
+        return sim.player_nation != self.tag
 
     def wage_war(self):
         if not self.commands_army():

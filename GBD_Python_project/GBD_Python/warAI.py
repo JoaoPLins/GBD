@@ -17,6 +17,12 @@ Once a day (ArmyAI.daily_decisions) a nation at war makes a plan:
    the garrisons, take enemy provinces close by that they can take alone, the friendly
    border and empty provinces first. A big army doesn't chase a small one around: it splits.
 
+5. Guns: artillery at staging bombards the target while the army gathers, and keeps firing
+   while the rest go in.
+
+Hungry units (out of supply) count for HUNGRY_SHARE, ours and theirs alike, so the
+AI goes for starving enemies and is careful with a starving army.
+
 Guards (militia), HQs and supply columns stay put. Units in battle, retreating, broken or
 mobilizing are left alone, and a unit already marching where the plan wants is not ordered
 again (that would restart its mobilization). The player's own army is never moved unless
@@ -38,6 +44,8 @@ MAIN_MARGIN = 1.5                   # the main body keeps this many times what i
 RAID_HOPS = 2                       # a detachment looks this far for a province to take
 GARRISON_RAID_HOPS = 1              # a garrison only takes a province next to it
 NO_AMMO_SHARE = 0.3                 # what a unit with empty pouches counts for (combat.NO_AMMO_ODDS)
+HUNGRY_SHARE = 0.75                 # what a hungry unit counts for, ours or theirs (combat.HUNGRY_STRENGTH)
+ARTILLERY = 3                       # unit type of guns: they shell the target from staging
 
 
 class WarPlanner:
@@ -125,10 +133,17 @@ class WarPlanner:
         return None, None
 
     def field_units(self):
+        """Our fighting units, never the player's own (unless the debug console's AIARMY is on)."""
         root = self._root(self.tag)
-        return [u for u in self.sim._all_units()
+        sim = self.sim
+        player = None if getattr(sim, "ai_commands_player_army", False) else getattr(sim, "player_nation", None)
+        return [u for u in sim._all_units()
                 if self._root(u.nation) == root and getattr(u, "soldiers", 0) > 0
-                and getattr(u, "type", None) not in FIELD_TYPES_EXCLUDED]
+                and getattr(u, "type", None) not in FIELD_TYPES_EXCLUDED and u.nation != player]
+
+    def hungry(self, unit):
+        combat = getattr(self.sim, "combat", None)
+        return combat.hungry(unit) if combat is not None else False
 
     def busy(self, unit):
         sim, combat = self.sim, getattr(self.sim, "combat", None)
@@ -167,8 +182,10 @@ class WarPlanner:
     # --- The plan -----------------------------------------------------------------------------
 
     def defense(self, province_id, enemies):
-        """Enemy soldiers standing in a province (supply columns don't fight)."""
-        return sum(int(u.soldiers) for u in self.sim.get_unit_by_location(province_id)
+        """Enemy soldiers standing in a province (supply columns don't fight); hungry ones count
+        for less, the way our commanders see them."""
+        return sum(int(int(u.soldiers) * (HUNGRY_SHARE if self.hungry(u) else 1))
+                   for u in self.sim.get_unit_by_location(province_id)
                    if self._root(u.nation) in enemies and getattr(u, "soldiers", 0) > 0
                    and getattr(u, "type", None) != 4)
 
@@ -198,6 +215,8 @@ class WarPlanner:
     def power(self, unit):
         """The men a unit can fight with: without ammunition it counts for little."""
         factor = 1 if int(getattr(unit, "ammo", 1) or 0) > 0 else NO_AMMO_SHARE
+        if self.hungry(unit):
+            factor *= HUNGRY_SHARE
         return int(int(unit.soldiers) * factor)
 
     def threat(self, province_id, enemies):
@@ -349,7 +368,8 @@ class WarPlanner:
 
         gathered = [u for u in body if self.hops(staging, u.location, safe=True) <= GATHER_HOPS]
         gathered_strength = sum(self.power(u) for u in gathered)
-        ready = [u for u in gathered if u.location == staging and self.ready(u) and not self.busy(u)]
+        ready = [u for u in gathered if u.location == staging and self.ready(u) and not self.busy(u)
+                 and not (target is not None and getattr(u, "type", None) == ARTILLERY)]   # guns shell from staging
         today = getattr(self.sim, "tick_count", 0) // 24
         if staging != self._staging:
             self._staging, self.gathering_since = staging, today
@@ -361,9 +381,18 @@ class WarPlanner:
         mode = "advance" if advancing else ("defend" if holding else "consolidate")
 
         orders = []
+        bombarding = []
+        combat = getattr(self.sim, "combat", None)
         for unit in body:
             if self.busy(unit):
                 continue
+            if (target is not None and combat is not None and unit.location == staging
+                    and getattr(unit, "type", None) == ARTILLERY and int(getattr(unit, "ammo", 0) or 0) > 0):
+                # Guns at staging soften the target up, and keep firing while the rest go in.
+                if combat.bombardments.get(unit.id) != target and combat.order_bombard(unit.id, target)[0]:
+                    bombarding.append((unit.id, target))
+                if combat.bombardments.get(unit.id) == target:
+                    continue
             if advancing and unit in ready:
                 want, avoid = target, False     # everyone rested at staging goes forward
             elif unit.location == staging:
@@ -398,7 +427,7 @@ class WarPlanner:
                      "objective": objective, "target": target_tag, "main": main,
                      "staging": staging, "next": target, "defense": defense, "strength": strength,
                      "gathered": gathered_strength, "enemy": self.enemy_strength(war),
-                     "orders": orders, "raids": raids,
+                     "orders": orders, "raids": raids, "bombard": bombarding,
                      "garrisons": [u.id for u in garrisons], "detachments": [u.id for u in detachments]}
         if orders or raids:
             self.sim.debug_note("act", self.tag, f"[war AI] {self.tag} {strategy}/{mode}: staging {staging}, "
