@@ -6,13 +6,14 @@ nation queue for the player and pause the game; the AI takes the first option ev
 Data: QgizFiles/events.json.
 """
 
+from gamePaths import PROJECT_DIR
 import json
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
 from savegame import Saveable
 
-EVENTS_JSON = Path(__file__).resolve().parent.parent / "QgizFiles" / "events.json"
+EVENTS_JSON = PROJECT_DIR / "QgizFiles" / "events.json"
 
 
 @dataclass

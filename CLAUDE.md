@@ -134,6 +134,13 @@ Built in `savegame.py`, with Save and Load buttons beside the window tabs (`save
 - Static data (map polygons, CSV and JSON catalogs) isn't saved: a load swaps the state into the running game, which keeps its own. A failed load leaves the game as it was.
 - The `random` state is saved, so a loaded game plays on exactly as the original would (tested in `tests/test_save_load.py`). Code must not let the order of a set decide anything: iterate it sorted.
 
+### Building the .exe
+
+- `GBD_Python_project/GunboatDiplomacy.spec` (PyInstaller) makes `dist/GunboatDiplomacy/`: the program plus `_internal/` with Python, `QgizFiles` and `Art`. Run `pyinstaller --noconfirm GunboatDiplomacy.spec` from `GBD_Python_project/`; PyInstaller builds for the system it runs on, so a Windows .exe is built on Windows.
+- The GitHub Actions workflow `.github/workflows/windows-build.yml` does that on a Windows machine at every push touching the game, runs the tests on Windows, and uploads `GunboatDiplomacy-windows.zip` (Actions tab -> the run -> Artifacts).
+- Modules find their files through `gamePaths.py` (`PROJECT_DIR`, `DATA_DIR`, `ART_DIR`, `WRITE_DIR`), never from their own `__file__`, which points elsewhere in a build.
+- `GunboatDiplomacy --check` (or `python __main__.py --check`) plays the built game headless and tests save and load inside it, saving to a temp folder. A crash in the built game is written to `crash_log.txt` next to the .exe. Test builds keep the console window.
+
 ### Map feedback
 
 - Player units on the move show their route, the progress of the current step and the arrival estimate (selected unit).
@@ -158,7 +165,7 @@ the ui and map should look like a hearts of iron 3 game, not that different then
 |   |   |   |
 |---|---|---|
 |When|Work|Done when|
-|December|Exit error, tests, simulation in the main loop, first .exe, logistics orders|You can move and supply an army without crashes|
+|December|Exit error, tests, simulation in the main loop, first .exe (built), logistics orders|You can move and supply an army without crashes|
 |Early January|Simple combat, commanders|A war can be fought|
 |Late January|Government and events, river supply, simple AI, save/load|A full game can be won or lost|
 |February|Playtesting, balance, bugs|Someone else can play it without help|

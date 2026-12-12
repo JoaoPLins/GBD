@@ -26,6 +26,7 @@ QgizFiles/party_support.csv (support and control of each province). Both are
 meant to be edited to mod the game.
 """
 
+from gamePaths import PROJECT_DIR
 import csv
 import json
 import random
@@ -33,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from savegame import Saveable
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "QgizFiles"
+DATA_DIR = PROJECT_DIR / "QgizFiles"
 DEFAULT_POLITICS_JSON = DATA_DIR / "politics.json"
 DEFAULT_PARTY_SUPPORT_CSV = DATA_DIR / "party_support.csv"
 

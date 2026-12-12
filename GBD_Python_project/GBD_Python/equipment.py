@@ -18,11 +18,12 @@ so a half-written row doesn't stop the game from loading.
 
 Provinces and units hold equipment as stock counted by id: {equipment_id: count}.
 """
+from gamePaths import PROJECT_DIR
 import csv
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_EQUIPMENT_CSV = Path(__file__).resolve().parent.parent / "QgizFiles" / "equipment.csv"
+DEFAULT_EQUIPMENT_CSV = PROJECT_DIR / "QgizFiles" / "equipment.csv"
 
 REQUIRED_COLUMNS = ("id", "name")
 
@@ -157,7 +158,7 @@ def remove_stock(stock, equipment_id, count):
 
 # --- Starting stock: QgizFiles/equipment_start.csv ---------------------------
 
-DEFAULT_EQUIPMENT_START_CSV = Path(__file__).resolve().parent.parent / "QgizFiles" / "equipment_start.csv"
+DEFAULT_EQUIPMENT_START_CSV = PROJECT_DIR / "QgizFiles" / "equipment_start.csv"
 
 _START_ALIASES = {"ammount": "amount", "equipment": "equipment_id", "unit": "unit_id", "province": "province_id"}
 

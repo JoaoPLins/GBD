@@ -1,3 +1,4 @@
+from gamePaths import PROJECT_DIR
 from ast import Pass
 import json
 from pathlib import Path
@@ -886,7 +887,7 @@ def load_starting_units():
               - Value: UnitGroup object containing all units in that army
     """
     # Get the path to starting_units.json relative to this file
-    current_dir = Path(__file__).parent.parent
+    current_dir = PROJECT_DIR
     units_file = current_dir / "QgizFiles" / "starting_units.json"
     
     with open(units_file, 'r') as f:
@@ -933,7 +934,7 @@ def load_starting_trains():
               - Value: trainUnits object containing all attributes of the train
     """
     # Get the path to starting_trains.json relative to this file
-    current_dir = Path(__file__).parent.parent
+    current_dir = PROJECT_DIR
     trains_file = current_dir / "QgizFiles" / "starting_trains.json"
     
     with open(trains_file, 'r') as f:

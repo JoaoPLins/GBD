@@ -1,3 +1,4 @@
+from gamePaths import PROJECT_DIR
 import json
 import threading
 import time
@@ -52,7 +53,7 @@ UNIT_IP_BASE = 5
 UNIT_IP_PER_MEN = 50
 UNIT_IP_TYPE_FACTOR = {3: 1.5}
 
-PLAYER_CHARACTERS_JSON = Path(__file__).resolve().parent.parent / "QgizFiles" / "player_characters.json"
+PLAYER_CHARACTERS_JSON = PROJECT_DIR / "QgizFiles" / "player_characters.json"
 
 # A civil war rising: the smallest volunteer unit a rebel province raises.
 RISING_MIN_SOLDIERS = 100

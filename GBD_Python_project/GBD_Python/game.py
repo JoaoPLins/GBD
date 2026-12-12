@@ -1,3 +1,4 @@
+from gamePaths import PROJECT_DIR
 import pygame
 from pathlib import Path
 from nations import NationManager
@@ -27,11 +28,11 @@ class Game:
         print("Map object created.")
         self.running = True
         self.nation = nation
-        geojson_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "provinces.geojson"
-        nearby_csv_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "nearby_provinces.csv"
-        centers_csv_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "province_centers.csv"
-        pop_csv_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "pop.csv"
-        rails_csv_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "starting_rails.csv"
+        geojson_path = PROJECT_DIR / "QgizFiles" / "provinces.geojson"
+        nearby_csv_path = PROJECT_DIR / "QgizFiles" / "nearby_provinces.csv"
+        centers_csv_path = PROJECT_DIR / "QgizFiles" / "province_centers.csv"
+        pop_csv_path = PROJECT_DIR / "QgizFiles" / "pop.csv"
+        rails_csv_path = PROJECT_DIR / "QgizFiles" / "starting_rails.csv"
         print("loading provinces")
         self.map.load_provinces(str(geojson_path), str(nearby_csv_path), str(centers_csv_path))
         print("provinces loaded, loading population")
@@ -43,7 +44,7 @@ class Game:
             print(f"WARNING: rails file not found at {rails_csv_path}")
         print("population loaded, loading nations")
         self.nation_manager = NationManager()
-        nations_json_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "nations.json"
+        nations_json_path = PROJECT_DIR / "QgizFiles" / "nations.json"
         self.nation_manager.load_from_json(str(nations_json_path))
         print("setting capitals from nations")
         self.map.set_capitals_from_nations(self.nation_manager)
@@ -78,7 +79,7 @@ class Game:
         self.simulation.pause()
 
         # Rendering helper
-        art_path = Path(__file__).resolve().parent.parent / "Art"
+        art_path = PROJECT_DIR / "Art"
         self.graphics = Graphics(self, self.screen, str(art_path))
         self.simulation.on_player_nation_changed = self._on_player_nation_changed
         # Debug console: the ' key opens it.

@@ -1,9 +1,10 @@
+from gamePaths import PROJECT_DIR
 import csv
 import random
 from pathlib import Path
 from savegame import Saveable
 
-DEFAULT_NAMES_CSV = Path(__file__).resolve().parent.parent / "QgizFiles" / "names.csv"
+DEFAULT_NAMES_CSV = PROJECT_DIR / "QgizFiles" / "names.csv"
 # Share of generated people who are women. Not historical accuracy, just some variety.
 OLDEST_BIRTH_YEAR = 1844       # the oldest people at the start are 60
 WOMEN_SHARE = 0.25
