@@ -124,7 +124,10 @@ Built in `warAI.py` (`WarPlanner`), run daily by each nation's AI. Debug console
 
 ### Save and load
 
-Built in `savegame.py`, with Save and Load buttons beside the window tabs (`saveMenu.py`), F5 to quicksave and F9 to quickload. Saves are gzipped JSON in `GBD_Python_project/saves/` (not in git), with a `save_version`; an autosave is written on the first day of each game month and the last 3 are kept.
+Built in `savegame.py`, with Save and Load buttons beside the window tabs (`saveMenu.py`), F5 to quicksave and F9 to quickload. Save asks for a name (it suggests the nation and date; a name in use asks before overwriting); Load lists every save with its nation and game date.
+
+- Saves are `.gbs` files ("Gunboat Save") in `Documents/Gunboat Diplomacy/Saves` (Windows' real Documents folder, OneDrive included; `GBD_SAVE_DIR` overrides it, and the tests set it to a temp folder). Autosaves go in its `AutoSave` folder: one each game month, the last 3 kept.
+- A `.gbs` is `GBS\0`, a short JSON header (date, nation, when saved) for the Load list, then the save as gzipped JSON with a `save_version`.
 
 - Every simulation class inherits `Saveable`: everything in `vars(obj)` is saved except what its `NOT_SAVED = {"field": "reason"}` lists. Shared objects (units, people, trains, provinces, nations, wars, battles, the managers) are saved once and named by kind and id elsewhere.
 - Something that can't be saved (a lock, a lambda, a pygame surface) or a list or object reachable from two places makes the save fail with the path to it, so nothing is lost quietly. Fix it by making it saveable or listing it in NOT_SAVED and rebuilding it in `after_load`.

@@ -2388,8 +2388,8 @@ class Graphics:
         # Draw UI on top of all world elements
         self._draw_ui_overlay()
         self.unit_creation_window.draw()
-        self.save_menu.draw()
         self.event_window.draw()
+        self.save_menu.draw()          # over a waiting event: the player may load instead
         console = getattr(self.game, "debug_console", None)
         if console is not None:
             console.draw(self.screen)

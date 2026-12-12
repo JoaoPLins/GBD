@@ -115,16 +115,30 @@ class Game:
         except (SaveError, OSError) as error:
             self._message(f"Save failed: {error}", error=True)
             return None
-        self._message(f"{what}: {path.name[:-len(savegame.SAVE_SUFFIX)]}")
+        self._message(f"{what}: {savegame.save_name(path)}")
         return path
 
     def quicksave(self):
         return self.save_to(savegame.save_path(savegame.QUICKSAVE_NAME), "Quicksaved")
 
-    def save_named(self):
+    def suggested_save_name(self):
+        """What the Save dialog offers: the player's nation and the game date."""
         sim = self.simulation
-        name = f"save_{sim.current_year:04d}-{sim.current_month:02d}-{sim.current_day:02d}_{sim.current_hour:02d}h"
-        return self.save_to(savegame.save_path(name))
+        nation = None
+        if self.nation_manager is not None and hasattr(self.nation_manager, "get_nation"):
+            nation = self.nation_manager.get_nation(sim.player_nation)
+        months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        label = getattr(nation, "name", None) or sim.player_nation
+        return f"{label} {sim.current_day} {months[(sim.current_month - 1) % 12]} {sim.current_year}"
+
+    def save_named(self, name=None):
+        """Save under a name the player chose (the suggestion if none)."""
+        try:
+            path = savegame.save_path(name or self.suggested_save_name())
+        except SaveError as error:
+            self._message(f"Save failed: {error}", error=True)
+            return None
+        return self.save_to(path)
 
     def quickload(self):
         return self.load_from(savegame.save_path(savegame.QUICKSAVE_NAME))
@@ -138,7 +152,7 @@ class Game:
             return False
         self._after_load(extra or {})
         sim = self.simulation
-        self._message(f"Loaded {path.name[:-len(savegame.SAVE_SUFFIX)]} "
+        self._message(f"Loaded {savegame.save_name(path)} "
                       f"({sim.current_day}/{sim.current_month}/{sim.current_year})")
         return True
 
@@ -181,15 +195,13 @@ class Game:
         month = (sim.current_year, sim.current_month)
         if month == self._autosave_month:
             return
-        self._autosave_month = month
-        if sim.current_day != 1:
-            return
+        self._autosave_month = month      # the first frame of a new month (its first day in play)
         try:
             path = savegame.autosave(sim, self._save_extra())
         except (SaveError, OSError) as error:
             self._message(f"Autosave failed: {error}", error=True)
             return
-        self._message(f"Autosaved: {path.name[:-len(savegame.SAVE_SUFFIX)]}")
+        self._message(f"Autosaved: {savegame.save_name(path)}")
 
     def _on_player_nation_changed(self, tag):
         """The player changed sides (they follow their party in a civil war)."""
@@ -473,6 +485,8 @@ class Game:
     def key_handler(self) -> None:
         if self.debug_console.open:
             return                       # the arrow keys page the console's history
+        if self.graphics.save_menu.blocking:
+            return                       # "-" and "+" are typed into the save's name
         keys = pygame.key.get_pressed()
         if keys[pygame.K_LEFT]:
             self.graphics.move(-20 / max(self.graphics.camera_scale, 0.0001), 0)
@@ -499,7 +513,7 @@ class Game:
                     if (dx * dx + dy * dy) >= 64:
                         self._drag_select_moved = True
             elif event.type == pygame.MOUSEWHEEL:
-                if self.graphics.unit_creation_window.open:
+                if self.graphics.unit_creation_window.open or self.graphics.save_menu.blocking:
                     continue
                 if event.y != 0:
                     if self.debug_console.blocks(pygame.mouse.get_pos()):
@@ -743,6 +757,9 @@ class Game:
                             self.graphics._unit_status_dropdown_open = False
                             self.graphics.end_unit_target_size_input()
             elif event.type == pygame.MOUSEBUTTONUP:
+                if self.graphics.save_menu.blocking:
+                    self._drag_select_active = False
+                    continue
                 if self.graphics.event_window.active:
                     self._drag_select_active = False
                     continue
@@ -873,6 +890,8 @@ class Game:
             elif event.type == pygame.KEYDOWN:
                 if self.debug_console.handle_key(event):
                     continue
+                if self.graphics.save_menu.handle_key(event):
+                    continue                     # typing a save's name
                 if event.key == pygame.K_F5:
                     self.quicksave()
                     continue

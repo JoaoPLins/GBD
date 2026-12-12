@@ -16,6 +16,9 @@ turns out to be shared, or a mutable list/dict/set is reachable from two places,
 refuses with the path to both places: after loading they would be two copies, and the game
 would quietly go wrong.
 
+On disk a save is a .gbs file in Documents/Gunboat Diplomacy/Saves (autosaves in its AutoSave
+folder): a short header with the date and nation, then the save as gzipped JSON.
+
 Loading runs in passes:
 1. find or create every entity: one that already exists in the running game with the same kind,
    key and class is reused (so static data the save leaves out, such as a province's place on
@@ -31,17 +34,24 @@ a game built the normal way, and keeps that game's static data.
 
 import gzip
 import json
+import os
+import sys
 import random
 import time
 from collections import defaultdict, deque
 from pathlib import Path
 
 SAVE_VERSION = 1
-SAVE_DIR = Path(__file__).resolve().parent.parent / "saves"
+GAME_FOLDER_NAME = "Gunboat Diplomacy"
 QUICKSAVE_NAME = "quicksave"
 AUTOSAVE_PREFIX = "autosave"
 AUTOSAVES_KEPT = 3
-SAVE_SUFFIX = ".json.gz"
+# A .gbs file ("Gunboat Save"): these magic bytes, a 4-byte big-endian length, that many bytes of
+# JSON with the save's "meta" (so the Load list can show it without reading the rest), then the
+# whole save as gzipped JSON.
+SAVE_SUFFIX = ".gbs"
+SAVE_MAGIC = b"GBS\x00"
+NAME_MAX = 60
 
 
 class SaveError(Exception):
@@ -418,21 +428,128 @@ def load_into(sim, data):
 
 # --- Files ----------------------------------------------------------------------------------
 
+def documents_folder():
+    """The player's Documents folder (where Windows has really put it, OneDrive included)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class GUID(ctypes.Structure):
+                _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                            ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+            # FOLDERID_Documents {FDD39AD0-238F-46AF-ADB4-6C85480369C7}
+            folder_id = GUID(0xFDD39AD0, 0x238F, 0x46AF,
+                             (ctypes.c_ubyte * 8)(0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7))
+            path_pointer = ctypes.c_wchar_p()
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(folder_id), 0, None,
+                                                         ctypes.byref(path_pointer)) == 0:
+                path = path_pointer.value
+                ctypes.windll.ole32.CoTaskMemFree(path_pointer)
+                if path:
+                    return Path(path)
+        except (OSError, AttributeError, ValueError):
+            pass
+    else:
+        # Linux: the XDG documents folder if one is set up.
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "user-dirs.dirs"
+        try:
+            for line in config.read_text(encoding="utf-8").splitlines():
+                if line.startswith("XDG_DOCUMENTS_DIR="):
+                    value = line.split("=", 1)[1].strip().strip('"').replace("$HOME", str(Path.home()))
+                    if value:
+                        return Path(value)
+        except OSError:
+            pass
+    return Path.home() / "Documents"
+
+
+def default_save_dir():
+    """Documents/Gunboat Diplomacy/Saves, or GBD_SAVE_DIR if that is set."""
+    override = os.environ.get("GBD_SAVE_DIR")
+    if override:
+        return Path(override)
+    return documents_folder() / GAME_FOLDER_NAME / "Saves"
+
+
+SAVE_DIR = default_save_dir()
+
+
+def autosave_dir(folder=None):
+    """Autosaves have a folder of their own inside the saves folder."""
+    return (Path(folder) if folder is not None else SAVE_DIR) / "AutoSave"
+
+
+_BAD_NAME_CHARS = '<>:"/\\|?*'
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                   *(f"LPT{i}" for i in range(1, 10))}
+
+
+def clean_save_name(name):
+    """A save name the player typed, made safe as a file name on every system.
+    Returns "" if nothing usable is left."""
+    name = str(name)
+    if name.lower().endswith(SAVE_SUFFIX):
+        name = name[:-len(SAVE_SUFFIX)]
+    name = "".join("_" if (c in _BAD_NAME_CHARS or ord(c) < 32) else c for c in name)
+    name = name.strip().strip(".").strip()[:NAME_MAX].strip()
+    if name.upper().split(".")[0] in _RESERVED_NAMES:
+        name = "_" + name
+    return name
+
+
+def save_name(path):
+    """The name the player sees: the file name without .gbs."""
+    name = Path(path).name
+    return name[:-len(SAVE_SUFFIX)] if name.lower().endswith(SAVE_SUFFIX) else name
+
+
 def save_path(name, folder=None):
     folder = Path(folder) if folder is not None else SAVE_DIR
-    name = str(name)
-    return folder / (name if name.endswith(SAVE_SUFFIX) else name + SAVE_SUFFIX)
+    cleaned = clean_save_name(name)
+    if not cleaned:
+        raise SaveError("Give the save a name.")
+    return folder / (cleaned + SAVE_SUFFIX)
 
 
 def write_save(data, path):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, separators=(",", ":"))
-    temporary = path.with_name(path.name + ".tmp")
-    with gzip.open(temporary, "wt", encoding="utf-8") as handle:
-        handle.write(text)
-    temporary.replace(path)       # a crash mid-write never leaves half a save behind
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(data, separators=(",", ":"))
+        temporary = path.with_name(path.name + ".tmp")
+        meta = json.dumps(data.get("meta", {})).encode("utf-8")
+        with open(temporary, "wb") as raw:
+            raw.write(SAVE_MAGIC)
+            raw.write(len(meta).to_bytes(4, "big"))
+            raw.write(meta)
+            with gzip.GzipFile(fileobj=raw, mode="wb", filename="") as handle:
+                handle.write(text.encode("utf-8"))
+        temporary.replace(path)       # a crash mid-write never leaves half a save behind
+    except OSError as error:
+        raise SaveError(f"Could not write {path.name} ({error.strerror or error}).") from error
     return path
+
+
+def _read_header(raw, path):
+    if raw.read(len(SAVE_MAGIC)) != SAVE_MAGIC:
+        raise SaveError(f"{path.name} is not a Gunboat Diplomacy save.")
+    size = int.from_bytes(raw.read(4), "big")
+    if size > 1 << 20:
+        raise SaveError(f"{path.name} is damaged.")
+    return json.loads(raw.read(size).decode("utf-8"))
+
+
+def read_save_info(path):
+    """The save's meta (date, player nation, when it was saved) without reading the game.
+    Returns None for a file that isn't a readable save."""
+    path = Path(path)
+    try:
+        with open(path, "rb") as raw:
+            info = _read_header(raw, path)
+    except (SaveError, OSError, ValueError, UnicodeDecodeError):
+        return None
+    return info if isinstance(info, dict) else None
 
 
 def read_save(path):
@@ -440,9 +557,13 @@ def read_save(path):
     if not path.exists():
         raise SaveError(f"No save at {path.name}.")
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as handle:
-            return json.load(handle)
-    except (OSError, ValueError, EOFError) as error:
+        with open(path, "rb") as raw:
+            _read_header(raw, path)
+            with gzip.GzipFile(fileobj=raw, mode="rb") as handle:
+                return json.loads(handle.read().decode("utf-8"))
+    except SaveError:
+        raise
+    except (OSError, ValueError, EOFError, UnicodeDecodeError) as error:
         raise SaveError(f"{path.name} could not be read ({error}).") from error
 
 
@@ -472,11 +593,13 @@ def load_game(sim, path):
 
 
 def autosave(sim, extra=None, folder=None, keep=AUTOSAVES_KEPT):
-    """Write a dated autosave and delete all but the newest `keep`."""
+    """Write a dated autosave into the autosave folder and delete all but the newest `keep`.
+    folder: the autosave folder itself (default: AutoSave inside the saves folder)."""
+    folder = Path(folder) if folder is not None else autosave_dir()
     stamp = f"{sim.current_year:04d}-{sim.current_month:02d}-{sim.current_day:02d}"
     path = save_game(sim, save_path(f"{AUTOSAVE_PREFIX}_{stamp}", folder), extra)
-    autosaves = sorted(path.parent.glob(f"{AUTOSAVE_PREFIX}_*{SAVE_SUFFIX}"),
-                       key=lambda p: p.stat().st_mtime)
+    autosaves = sorted(folder.glob(f"{AUTOSAVE_PREFIX}_*{SAVE_SUFFIX}"),
+                       key=lambda p: (p.stat().st_mtime, p.name))
     for old in autosaves[:-keep] if keep > 0 else autosaves:
         try:
             old.unlink()
@@ -485,9 +608,16 @@ def autosave(sim, extra=None, folder=None, keep=AUTOSAVES_KEPT):
     return path
 
 
-def list_saves(folder=None):
-    """Saves in the folder, newest first."""
+def list_saves(folder=None, autosaves=True):
+    """Saves in the folder (and its AutoSave folder), newest first."""
     folder = Path(folder) if folder is not None else SAVE_DIR
-    if not folder.exists():
-        return []
-    return sorted(folder.glob(f"*{SAVE_SUFFIX}"), key=lambda p: p.stat().st_mtime, reverse=True)
+    found = list(folder.glob(f"*{SAVE_SUFFIX}")) if folder.exists() else []
+    if autosaves:
+        auto = autosave_dir(folder)
+        if auto.exists():
+            found += auto.glob(f"*{SAVE_SUFFIX}")
+    return sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def is_autosave(path):
+    return Path(path).parent.name == "AutoSave"

@@ -11,7 +11,9 @@ import contextlib
 import copy
 import io
 import json
+import os
 import random
+import time
 
 import pytest
 
@@ -478,10 +480,14 @@ def test_loading_a_missing_or_broken_file_keeps_the_game(played, tmp_path):
     before = snapshot(game)
     with pytest.raises(SaveError, match="No save"):
         savegame.load_game(game, tmp_path / "nothing.json.gz")
-    junk = tmp_path / "junk.json.gz"
-    junk.write_bytes(b"not gzip at all")
-    with pytest.raises(SaveError, match="could not be read"):
+    junk = tmp_path / "junk.gbs"
+    junk.write_bytes(b"not a save at all")
+    with pytest.raises(SaveError, match="not a Gunboat Diplomacy save"):
         savegame.load_game(game, junk)
+    cut = savegame.save_game(game, savegame.save_path("cut", tmp_path))
+    cut.write_bytes(cut.read_bytes()[:5000])          # a save cut short (disk full, crash...)
+    with pytest.raises(SaveError, match="could not be read"):
+        savegame.load_game(game, cut)
     assert differences(before, snapshot(game)) == []
 
 
@@ -513,3 +519,61 @@ def test_the_players_war_planner_is_saved_with_the_ai_ones(played):
     again = load_fresh(snapshot(game))
     assert again.ai_commands_player_army and again.player_war_planner.sim is again
     assert again.player_war_planner.plan == game.player_war_planner.plan
+
+
+# --- The .gbs file -----------------------------------------------------------------------------
+
+def test_a_save_file_is_a_gbs_with_a_readable_header(played, tmp_path):
+    _, data, _, _ = played
+    game = load_fresh(data)
+    path = savegame.save_game(game, savegame.save_path("Uruguay 1904", tmp_path))
+    assert path.name == "Uruguay 1904.gbs"
+    assert path.read_bytes().startswith(savegame.SAVE_MAGIC)
+    info = savegame.read_save_info(path)
+    assert info["player_nation"] == game.player_nation
+    assert info["date"][:3] == [game.current_year, game.current_month, game.current_day]
+    assert savegame.save_name(path) == "Uruguay 1904"
+
+
+def test_a_file_of_another_kind_is_refused_by_name(tmp_path):
+    other = tmp_path / "01.gbs"
+    other.write_bytes(b"\x1f\x8b some other game's save")
+    with pytest.raises(SaveError, match="not a Gunboat Diplomacy save"):
+        savegame.read_save(other)
+    assert savegame.read_save_info(other) is None
+
+
+@pytest.mark.parametrize("typed,expected", [
+    ("My war", "My war"),
+    ("  spaces  ", "spaces"),
+    ("a/b\\c:d*e?f", "a_b_c_d_e_f"),
+    ("already.gbs", "already"),
+    ("CON", "_CON"),
+    ("...", ""),
+    ("x" * 200, "x" * savegame.NAME_MAX),
+])
+def test_save_names_the_player_types_are_made_safe(typed, expected):
+    assert savegame.clean_save_name(typed) == expected
+
+
+def test_an_empty_name_is_refused():
+    with pytest.raises(SaveError, match="name"):
+        savegame.save_path("   ")
+
+
+def test_saves_go_to_documents_and_autosaves_to_their_own_folder(monkeypatch, tmp_path):
+    monkeypatch.delenv("GBD_SAVE_DIR", raising=False)
+    monkeypatch.setattr(savegame, "documents_folder", lambda: tmp_path / "Documents")
+    assert savegame.default_save_dir() == tmp_path / "Documents" / "Gunboat Diplomacy" / "Saves"
+    assert savegame.autosave_dir(tmp_path) == tmp_path / "AutoSave"
+
+
+def test_the_load_list_has_saves_and_autosaves_newest_first(played, tmp_path):
+    _, data, _, _ = played
+    game = load_fresh(data)
+    first = savegame.save_game(game, savegame.save_path("first", tmp_path))
+    auto = savegame.autosave(game, folder=savegame.autosave_dir(tmp_path))
+    os.utime(first, (time.time() - 100, time.time() - 100))
+    listed = savegame.list_saves(tmp_path)
+    assert listed == [auto, first]
+    assert savegame.is_autosave(auto) and not savegame.is_autosave(first)
