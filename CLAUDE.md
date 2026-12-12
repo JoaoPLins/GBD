@@ -117,7 +117,7 @@ Built in `warAI.py` (`WarPlanner`), run daily by each nation's AI. Debug console
 - The main body attacks the frontier province nearest the goal that it can take (1.3× the defenders in and next to it), once gathered (or after a week). Units without ammo count for 0.3.
 - It keeps 1.5× what the fight needs; the surplus and the garrisons take provinces they can take alone (friendly border and empty provinces first), so a big army splits instead of chasing.
 - Hungry units count for 0.75, ours and theirs, so the AI goes for starving enemies. Guns at staging bombard the target.
-- The war AI never moves the player's units (only with the console's AIARMY on).
+- The war AI never moves the player's units (only with the console's AIARMY on). Each nation moves only its own units: Brazil doesn't move Rio Grande do Sul's (how states' units work is still to be designed).
 - A rising raises volunteers every month in the provinces it holds (0.3% of the party's supporters), so holding land matters for the rebels.
 - If the Blancos take the government, a Colorado rising works the same way with the sides inverted.
 

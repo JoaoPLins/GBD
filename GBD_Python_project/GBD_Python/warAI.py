@@ -137,8 +137,9 @@ class WarPlanner:
         root = self._root(self.tag)
         sim = self.sim
         ai_army = getattr(sim, "ai_commands_player_army", False)
+        # Only the nation's own units: Brazil doesn't move Rio Grande do Sul's.
         return [u for u in sim._all_units()
-                if self._root(u.nation) == root and getattr(u, "soldiers", 0) > 0
+                if u.nation == self.tag and getattr(u, "soldiers", 0) > 0
                 and getattr(u, "type", None) not in FIELD_TYPES_EXCLUDED
                 and (ai_army or not sim.player_commands(u))]
 

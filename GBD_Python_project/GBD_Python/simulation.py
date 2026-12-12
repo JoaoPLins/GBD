@@ -1943,15 +1943,10 @@ class Simulation(threading.Thread):
 	# --- Wars ---------------------------------------------------------------
 
 	def player_commands(self, unit):
-		"""Does the player command this unit? Their own nation's units, and when they play a
-		nation with states (BRA), the states' units too (those march with the parent)."""
+		"""Does the player command this unit? Only their own nation's units: playing Brazil
+		doesn't give them Rio Grande do Sul's."""
 		nation = getattr(unit, "nation", None)
-		if not nation:
-			return False
-		if nation == self.player_nation:
-			return True
-		return (self._get_root_nation_tag(self.player_nation) == self.player_nation
-				and self._get_root_nation_tag(nation) == self.player_nation)
+		return bool(nation) and nation == self.player_nation
 
 	def at_war(self, tag_a, tag_b):
 		"""True when the two nations (or their parent nations) are on opposite sides of an active war."""
@@ -2695,9 +2690,9 @@ class Simulation(threading.Thread):
 		if getattr(self, "ai_commands_player_army", False):
 			# Debug AIARMY: the war AI moves the player's army too.
 			from warAI import WarPlanner
-			root = self._get_root_nation_tag(self.player_nation)
-			if getattr(self, "player_war_planner", None) is None or self.player_war_planner.tag != root:
-				self.player_war_planner = WarPlanner(self, root)
+			tag = self.player_nation
+			if getattr(self, "player_war_planner", None) is None or self.player_war_planner.tag != tag:
+				self.player_war_planner = WarPlanner(self, tag)
 			self.player_war_planner.run()
 
 		for manager in self.logistic_man:

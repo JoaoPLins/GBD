@@ -249,7 +249,7 @@ class IncursionManager:
         moved = 0
         combat = getattr(self.sim, "combat", None)
         for unit in self.sim._all_units():
-            if (self._root(unit.nation) != host or (not ai_army and self.sim.player_commands(unit))
+            if (unit.nation != host or (not ai_army and self.sim.player_commands(unit))
                     or unit.location not in near
                     or unit.location == province_id or getattr(unit, "type", None) not in (1, 2, 3)
                     or getattr(unit, "soldiers", 0) <= 0):

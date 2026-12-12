@@ -177,8 +177,7 @@ def test_the_war_ai_never_moves_the_players_units(sim):
     planner = WarPlanner(sim, "BRA")
     assert all(u.nation != "RGS" for u in planner.field_units())
     sim.ai_commands_player_army = True
-    assert any(u.nation == "RGS" for u in planner.field_units()) or not any(
-        u.nation == "RGS" for u in sim._all_units())
+    assert all(u.nation == "BRA" for u in planner.field_units())
 
 
 def test_the_war_ai_counts_hungry_enemies_for_less(sim):
@@ -195,10 +194,16 @@ def test_the_player_commands_their_own_units_and_their_states(sim):
     unit = lambda tag: type("U", (), {"nation": tag})()
     sim.player_nation = "URU"
     assert sim.player_commands(unit("URU")) and not sim.player_commands(unit("ARG"))
-    sim.player_nation = "BRA"                       # a nation with states: RGS marches with it
-    assert sim.player_commands(unit("RGS")) and sim.player_commands(unit("BRA"))
-    sim.player_nation = "RGS"                       # a state: the rest of Brazil is the AI's
+    sim.player_nation = "BRA"                       # playing Brazil gives no command of RGS
+    assert sim.player_commands(unit("BRA")) and not sim.player_commands(unit("RGS"))
+    sim.player_nation = "RGS"
     assert sim.player_commands(unit("RGS")) and not sim.player_commands(unit("BRA"))
+
+
+def test_brazil_does_not_move_rgs_units(sim):
+    rising(sim)
+    sim.player_nation = "URU"
+    assert all(u.nation == "BRA" for u in WarPlanner(sim, "BRA").field_units())
 
 
 def test_a_box_selects_only_the_players_units(sim):
