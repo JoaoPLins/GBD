@@ -170,7 +170,7 @@ class Game:
             return False
         selected_ids = list(getattr(self, "unit_multi_selected", [])) or [self.unit_selected]
         columns = [self.graphics.get_unit_by_id(i) for i in selected_ids]
-        columns = [c for c in columns if c is not None and c.id != target.id]
+        columns = [c for c in columns if c is not None and c.id != target.id and self.simulation.player_commands(c)]
         if not columns or any(getattr(c, "type", None) != 4 for c in columns):
             return False
         messages = []
@@ -179,6 +179,24 @@ class Game:
             messages.append(text)
         print(" ".join(messages))
         return True
+
+    def _order_bombard(self, province_id):
+        """Ctrl + right click: the selected units with guns shell that neighbouring province."""
+        selected_ids = list(getattr(self, "unit_multi_selected", [])) or [self.unit_selected]
+        combat = self.simulation.combat
+        messages = []
+        with self.simulation._state_lock:
+            for unit_id in selected_ids:
+                unit = self.graphics.get_unit_by_id(unit_id)
+                if unit is None or not self.simulation.player_commands(unit):
+                    continue
+                ok, text = combat.order_bombard(unit.id, province_id)
+                if not ok:
+                    text = f"{unit.name} can't bombard: {text}"
+                messages.append(text)
+            for text in dict.fromkeys(messages):
+                combat.report(self.simulation.player_nation, text, public=True)
+                print(text)
 
     def create_unit_in_province(self, province_id, name, type_of_unit, target_size):
         """Raise a new unit from a province's recruits.
@@ -403,6 +421,8 @@ class Game:
                         continue
                     if self.graphics.war_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.diplomacy_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     if self.graphics.battle_panel.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     self.graphics.scroll_people_overlay(event.y * -3)
@@ -447,6 +467,11 @@ class Game:
                 if event.button == 1 and war_window.handle_click(*event.pos):
                     continue
                 if war_window.rect is not None and war_window.rect.collidepoint(event.pos):
+                    continue
+                diplomacy_window = self.graphics.diplomacy_window
+                if event.button == 1 and diplomacy_window.handle_click(*event.pos):
+                    continue
+                if diplomacy_window.rect is not None and diplomacy_window.rect.collidepoint(event.pos):
                     continue
                 if self.graphics.battle_panel.blocks(event.pos):
                     continue
@@ -648,6 +673,10 @@ class Game:
                 if war_rect is not None and war_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
+                diplomacy_rect = self.graphics.diplomacy_window.rect
+                if diplomacy_rect is not None and diplomacy_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
                 if event.button == 1 and self._drag_select_active:
                     self._drag_select_current = event.pos
                     if self._drag_select_moved:
@@ -698,6 +727,9 @@ class Game:
                         if self._order_columns_to_unit(wx, wy):
                             continue
                         province = self.map.get_province_at_point(wx, wy)
+                        if province and pygame.key.get_mods() & pygame.KMOD_CTRL:
+                            self._order_bombard(province["id"])
+                            continue
                         if province:
                             selected_ids = list(getattr(self, "unit_multi_selected", []))
                             if not selected_ids:
@@ -713,6 +745,8 @@ class Game:
                                     failed_ids.append(unit_id)
                                     continue
 
+                                if not self.simulation.player_commands(unit):
+                                    continue           # someone else's unit: look, don't touch
                                 if unit.status in (0, 11, 13):
                                     blocked_ids.append(unit.id)
                                     continue
@@ -804,6 +838,10 @@ class Game:
                     self.graphics.war_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.war_window.open:
                     self.graphics.war_window.close()
+                elif event.key == pygame.K_d:
+                    self.graphics.diplomacy_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.diplomacy_window.open:
+                    self.graphics.diplomacy_window.close()
                 elif event.key == pygame.K_TAB:
                     self.graphics.cycle_map_mode()
                 elif event.key == pygame.K_F3:

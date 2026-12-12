@@ -110,7 +110,7 @@ def test_a_neighbour_only_fights_when_it_marches_in(sim):
         assert battle.distance < combat.APPROACH_DISTANCE
 
 
-def test_a_marcher_that_wont_attack_halts_short(sim, monkeypatch):
+def test_a_marcher_that_wont_charge_holds_off_but_keeps_its_orders(sim, monkeypatch):
     at_war(sim)
     here, there = empty_pair(sim)
     raise_unit(sim, "URU", here, soldiers=5000)
@@ -121,8 +121,56 @@ def test_a_marcher_that_wont_attack_halts_short(sim, monkeypatch):
     quiet(sim.pathing, marcher.id, here)
     tick(sim, 3)
     assert marcher.location == there
+    assert sim._find_movement_index(marcher.id) is not None      # the attack order stands
+    assert marcher.status == GUERRILLA
+    battle = sim.combat.battles[here]
+    assert marcher.id in battle.approaching and battle.stance[marcher.id] == GUERRILLA
+
+
+def test_a_disloyal_marcher_that_wont_charge_halts_short(sim, monkeypatch):
+    at_war(sim)
+    here, there = empty_pair(sim)
+    raise_unit(sim, "URU", here, soldiers=5000)
+    marcher = raise_unit(sim, "ARG", there, soldiers=300)
+    marcher.leader_id = 1
+    monkeypatch.setattr(sim.combat, "_commander",
+                        lambda unit: commander(2, loyalty=10) if unit.id == marcher.id else None)
+    quiet(sim.pathing, marcher.id, here)
+    tick(sim, 3)
+    assert marcher.location == there
     assert sim._find_movement_index(marcher.id) is None
     assert marcher.status in (DEFEND, GUERRILLA)
+
+
+def test_a_unit_holding_off_goes_in_once_the_odds_are_good(sim, monkeypatch):
+    at_war(sim)
+    here, there = empty_pair(sim)
+    raise_unit(sim, "URU", here, soldiers=1000)
+    marcher = raise_unit(sim, "ARG", there, soldiers=300)
+    marcher.leader_id = 1
+    monkeypatch.setattr(sim.combat, "_commander",
+                        lambda unit: commander(3) if unit.id == marcher.id else None)
+    quiet(sim.pathing, marcher.id, here)
+    tick(sim, 2)
+    assert marcher.status == GUERRILLA and marcher.location == there
+    marcher.soldiers = 5000              # the rest of the army has come up
+    tick(sim, combat.REDECIDE_HOURS + 1)
+    battle = sim.combat.battles.get(here)
+    assert battle is None or battle.stance.get(marcher.id) == ATTACK or marcher.location == here
+    assert marcher.status != GUERRILLA
+
+
+def test_a_marcher_that_secures_against_guerrillas_marches_in(sim, monkeypatch):
+    at_war(sim)
+    here, there = empty_pair(sim)
+    raise_unit(sim, "URU", here, soldiers=50)
+    marcher = raise_unit(sim, "ARG", there, soldiers=1000)
+    real = sim.combat.decide
+    monkeypatch.setattr(sim.combat, "decide", lambda battle, unit: (combat.SECURE, "guerrillas about")
+                        if unit.id == marcher.id else real(battle, unit))
+    quiet(sim.pathing, marcher.id, here)
+    tick(sim, 3)
+    assert marcher.location == here or sim._find_movement_index(marcher.id) is not None
 
 
 # --- Decision turn ----------------------------------------------------------------
@@ -343,6 +391,7 @@ def test_heavy_losses_cost_morale_and_organization(sim, monkeypatch):
 
 def test_a_unit_that_breaks_falls_back(sim):
     at_war(sim)
+    sim.nation_ais = {}          # no war AI chasing it while it falls back
     here, there = empty_pair(sim)
     a = raise_unit(sim, "URU", here)
     b = raise_unit(sim, "ARG", here)
@@ -846,3 +895,67 @@ def test_capturing_a_train_cancels_its_orders(sim):
     sim.combat.capture_trains()
     assert uru.manual_train_assignments[-1]["status"] == "cancelled"
     assert uru.manual_train_assignments[-1]["reason"] == "captured"
+
+
+# --- Hunger and bombardment -----------------------------------------------------------
+
+def test_hungry_units_count_for_less_and_shoot_worse(sim, monkeypatch):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    unit = raise_unit(sim, "URU", here, soldiers=1000)
+    fed = sim.combat._strength([unit])
+    unit.out_of_supply = True
+    assert sim.combat.hungry(unit)
+    assert sim.combat._strength([unit]) == fed * combat.HUNGRY_STRENGTH
+
+
+def test_a_starving_unit_that_breaks_may_surrender(sim, monkeypatch):
+    at_war(sim)
+    here, _ = empty_pair(sim)
+    unit = raise_unit(sim, "URU", here, soldiers=500)
+    enemy = raise_unit(sim, "ARG", here, soldiers=3000)
+    battle = open_battle(sim, unit, enemy)
+    unit.out_of_supply = True
+    gave_up = []
+    monkeypatch.setattr(sim.combat, "surrender", lambda b, u, why: gave_up.append((u.id, why)))
+    monkeypatch.setattr(combat.random, "random", lambda: 0.0)
+    sim.combat._withdraw(battle, unit, "breaks")
+    assert gave_up == [(unit.id, "starving and broken")]
+
+
+def test_guns_bombard_a_neighbouring_province(sim, monkeypatch):
+    at_war(sim)
+    here, there = empty_pair(sim)
+    guns = raise_unit(sim, "URU", here, soldiers=200)
+    guns.equipment = {2: 6}                  # Canet 75mm
+    guns.ammo = 5000
+    target = raise_unit(sim, "ARG", there, soldiers=1000)
+    guns.units_spoted.append(target.id)
+    guns.spotting_quality.append(100)
+    ok, _ = quiet(sim.combat.order_bombard, guns.id, there)
+    assert ok and guns.status == combat.BOMBARD
+    far = next(p.province_id for p in sim.game_map.provinceObjects
+               if not p.iswater and p.province_id not in sim.combat._land_neighbours(here) and p.province_id != here)
+    assert not sim.combat.can_bombard(guns, far)[0]
+    sim.current_hour = 12
+    random.seed(3)
+    for _ in range(8):
+        quiet(sim.combat.bombard_hour)
+    assert guns.ammo < 5000
+    assert target.losses > 0 and target.soldiers > 0
+
+
+def test_a_unit_holding_off_too_long_calls_the_attack_off(sim, monkeypatch):
+    at_war(sim)
+    here, there = empty_pair(sim)
+    raise_unit(sim, "URU", here, soldiers=5000)
+    marcher = raise_unit(sim, "ARG", there, soldiers=300)
+    marcher.leader_id = 1
+    monkeypatch.setattr(sim.combat, "_commander",
+                        lambda unit: commander(2) if unit.id == marcher.id else None)
+    quiet(sim.pathing, marcher.id, here)
+    tick(sim, 2)
+    assert marcher.status == GUERRILLA
+    tick(sim, combat.HOLD_OFF_HOURS + combat.REDECIDE_HOURS + 1)
+    assert sim._find_movement_index(marcher.id) is None
+    assert marcher.id not in sim.combat.holding_off and not sim.combat.in_battle(marcher.id)

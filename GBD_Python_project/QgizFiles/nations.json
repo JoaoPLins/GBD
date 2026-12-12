@@ -2,6 +2,7 @@
   "nations": [
     {
       "tag": "BRA",
+      "class": "major",
       "language": "pt",
       "name": "Brazil",
       "type": "nation",
@@ -15,6 +16,7 @@
     },
     {
       "tag": "ARG",
+      "class": "major",
       "language": "es",
       "name": "Argentina",
       "type": "nation",
@@ -28,6 +30,7 @@
     },
     {
       "tag": "URU",
+      "class": "minor",
       "language": "es",
       "name": "Uruguay",
       "type": "nation",
@@ -41,6 +44,7 @@
     },
     {
       "tag": "COR",
+      "class": "minor",
       "language": "es",
       "name": "Corrientes",
       "type": "province",
@@ -53,6 +57,7 @@
     },
     {
       "tag": "ETR",
+      "class": "minor",
       "language": "es",
       "name": "Entre Ríos",
       "type": "province",
@@ -64,6 +69,7 @@
     },
     {
       "tag": "RGS",
+      "class": "minor",
       "language": "pt",
       "name": "Rio Grande do Sul",
       "type": "state",

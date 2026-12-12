@@ -133,3 +133,67 @@ def test_a_failing_command_reports_instead_of_crashing(sim, monkeypatch):
     monkeypatch.setattr(sim, "start_civil_war", lambda *a: 1 / 0)
     con.execute("REV")
     assert "failed" in last(con)
+
+
+def test_inf_sets_a_majors_influence(sim):
+    con = console(sim)
+    con.execute("INF ARG 66")
+    assert sim.diplomacy.entry("URU", "ARG")["influence"] == 66
+    con.execute("INF XYZ 10")
+    assert "no influence" in last(con)
+
+
+def test_peace_ends_the_war_on_the_given_terms(sim):
+    con = console(sim)
+    con.execute("REV")
+    war = sim.politics.nation_politics("URU").civil_war
+    con.execute("PEACE enemy_surrenders amnesty")
+    assert not war.active and sim.politics.nation_politics("URU").civil_war is None
+    con.execute("PEACE")
+    assert "at peace" in last(con)
+
+
+def test_dip_sets_who_holds_diplomacy(sim):
+    con = console(sim)
+    con.execute("DIP on")
+    assert sim.diplomacy.player_override is True and sim.diplomacy.player_controls()[0]
+    con.execute("DIP off")
+    assert not sim.diplomacy.player_controls()[0]
+    con.execute("DIP auto")
+    assert sim.diplomacy.player_override is None
+
+
+def test_morale_sets_a_nations_units(sim):
+    con = console(sim)
+    con.execute("MORALE URU 40")
+    assert all(u.morale == 40 for u in sim.morale.units_of("URU"))
+    assert "URU morale" in last(con)
+
+
+def test_diplolog_shows_the_attempts(sim):
+    con = console(sim)
+    con.execute("DIPLOLOG")
+    assert "No diplomacy" in last(con)
+    con.execute("REV")
+    con.execute("AID BLA")
+    con.execute("DIPLOLOG")
+    assert "[aid]" in last(con)
+
+
+def test_arrest_asks_for_an_order(sim):
+    con = console(sim)
+    con.execute("ARREST")
+    assert sim.events.current() is not None and sim.events.current().event.id.startswith("arrest_")
+
+
+def test_aiarmy_and_plan(sim):
+    con = console(sim)
+    con.execute("AIARMY on")
+    assert sim.ai_commands_player_army
+    con.execute("PLAN")
+    assert "at peace" in last(con)
+    con.execute("REV")
+    con.execute("PLAN BLA")
+    assert "objective" in last(con)
+    con.execute("AIARMY off")
+    assert not sim.ai_commands_player_army

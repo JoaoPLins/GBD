@@ -12,6 +12,19 @@ Type DEBUG on first; the other commands only work in debug mode.
     LOG [on|off]   every log message of every nation, to this console, the terminal and debug_log.txt
     EYE [on|off]   see everything about everyone: loyalty, personality, opinions, skills
     ACT [on|off]   show every action the other characters take (monthly politicking, campaigns)
+    INF <major> [nation] <value>   set a major's influence in a small nation (default: yours)
+    PEACE [terms]  end your first war now, on these terms (release_prisoners enemy_surrenders
+                   we_surrender amnesty power_sharing); none for a white peace
+    DIP [on|off|auto]   who holds diplomacy: you, the government, or the rule (your faction
+                   must lead your party)
+    MORALE [nation] [value]   a nation's morale; with a value, set all its units to it
+    AIPEACE        every AI at war weighs peace now (it does so weekly)
+    DIPLOLOG [n] [nation]   the last n diplomacy attempts (default 20): talks, offers,
+                   counter-offers, deals, interventions, arms requests
+    AID [nation]   that side (default: yours) asks its backer for arms now
+    ARREST [id]    a guard asks you to arrest that person (default: the likeliest suspect)
+    AIARMY [on|off]   the war AI commands your army too (to watch a war play out)
+    PLAN [nation]  the war AI's plan: strategy, goal, main body, target, raids
     CLEAR          clear the console
 """
 from pathlib import Path
@@ -57,6 +70,16 @@ class DebugConsole:
             "LOG": self.cmd_log,
             "EYE": self.cmd_eye,
             "ACT": self.cmd_act,
+            "INF": self.cmd_inf,
+            "PEACE": self.cmd_peace,
+            "DIP": self.cmd_dip,
+            "MORALE": self.cmd_morale,
+            "AIPEACE": self.cmd_aipeace,
+            "DIPLOLOG": self.cmd_diplolog,
+            "AID": self.cmd_aid,
+            "ARREST": self.cmd_arrest,
+            "AIARMY": self.cmd_aiarmy,
+            "PLAN": self.cmd_plan,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -282,6 +305,157 @@ class DebugConsole:
         self._listen()
         self.write("Act on: characters' actions show here as they happen (politics runs monthly)."
                    if self.show_act else "Act off.", GOOD)
+
+    def cmd_inf(self, args):
+        sim = self.sim
+        diplomacy = sim.diplomacy
+        if len(args) < 2:
+            self.write("INF <major> [nation] <value>", BAD)
+            return
+        major = args[0].upper()
+        nation = args[1].upper() if len(args) > 2 else diplomacy.home_of(sim.player_nation)
+        entry = diplomacy.entry(nation, major)
+        if entry is None:
+            self.write(f"{major} has no influence entry in {nation}.", BAD)
+            return
+        entry["influence"] = max(0.0, min(100.0, float(args[-1])))
+        value, _ = diplomacy.pressure(entry)
+        self.write(f"{major} influence in {nation}: {entry['influence']:.0f} (pressure {value:.0f}, "
+                   f"intervenes at {entry['threshold']:.0f}).", GOOD)
+
+    def cmd_peace(self, args):
+        sim = self.sim
+        root = sim._get_root_nation_tag(sim.player_nation)
+        war = next((w for w in sim.wars if w.active and w.sides_of(root) is not None), None)
+        if war is None:
+            self.write("You are at peace.", BAD)
+            return
+        terms = [a.lower() for a in args]
+        unknown = [t for t in terms if t not in sim.diplomacy.available_terms(war)]
+        if unknown:
+            self.write(f"Unknown terms for this war: {', '.join(unknown)}.", BAD)
+            return
+        self.write(sim.diplomacy.make_peace(war, root, terms), GOOD)
+
+    def cmd_dip(self, args):
+        diplomacy = self.sim.diplomacy
+        word = args[0].upper() if args else ""
+        if word == "AUTO":
+            diplomacy.player_override = None
+        elif word:
+            diplomacy.player_override = self._switch(args, False)
+        holds, why = diplomacy.player_controls()
+        self.write(why, GOOD if holds else INFO)
+
+    def cmd_morale(self, args):
+        sim = self.sim
+        tag = sim.player_nation
+        if args and not args[0].replace(".", "").isdigit():
+            tag, args = args[0].upper(), args[1:]
+        morale = sim.morale
+        if args:
+            value = max(0, min(100, int(float(args[0]))))
+            units = morale.units_of(tag)
+            for unit in units:
+                unit.morale = value
+            morale._cache.clear()
+            self.write(f"{len(units)} units of {tag} set to morale {value}.", GOOD)
+        root = sim._get_root_nation_tag(tag)
+        self.write(f"{root} morale {morale.national(root):.0f} (median of its units {morale.median(root):.0f}).", INFO)
+
+    def cmd_aipeace(self, args):
+        sim = self.sim
+        wars = [w for w in sim.wars if w.active]
+        if not wars:
+            self.write("No war is on.", BAD)
+            return
+        for war in wars:
+            for side in (war.side_a, war.side_b):
+                if not war.active:
+                    break
+                sim.diplomacy.cooldown.pop(war.id, None)
+                morale, ratio = sim.diplomacy.position(war, side[0])
+                result = sim.diplomacy.ai_consider(war, side[0])
+                self.write(f"{side[0]} in the {war.name}: morale {morale:.0f}, {ratio:.2f} men per enemy -> "
+                           f"{result or ('player decides' if not sim.diplomacy.ai_runs(war, side[0]) else 'fights on')}.",
+                           INFO)
+
+    def cmd_diplolog(self, args):
+        count, tag = 20, None
+        for arg in args:
+            if arg.isdigit():
+                count = int(arg)
+            else:
+                tag = arg.upper()
+        history = self.sim.diplomacy.history
+        if tag:
+            history = [h for h in history if tag in (h["from"], h["to"])]
+        if not history:
+            self.write("No diplomacy yet.", DIM)
+            return
+        for h in history[-count:]:
+            self.write(f"{h['date']} [{h['kind']}] {h['text']}", LOG_COLOR)
+
+    def cmd_aid(self, args):
+        sim = self.sim
+        tag = args[0].upper() if args else sim._get_root_nation_tag(sim.player_nation)
+        war = next((w for w in sim.wars if w.active and w.sides_of(tag) is not None), None)
+        if war is None:
+            self.write(f"{tag} is not at war.", BAD)
+            return
+        diplomacy = sim.diplomacy
+        diplomacy.aid_cooldown.pop(tag, None)
+        ok, text = diplomacy.request_aid(war, tag, by_player=False)
+        self.write(text, GOOD if ok else BAD)
+
+    def cmd_arrest(self, args):
+        sim = self.sim
+        person = sim.people_manager.get_person(int(args[0])) if args and args[0].isdigit() else None
+        if args and person is None:
+            self.write(f"No person {args[0]}.", BAD)
+            return
+        fired = sim.prisons.request_arrest(sim.player_nation, person)
+        self.write("A guard asks for your order (see the event)." if fired else "Nobody is suspect.",
+                   GOOD if fired else BAD)
+
+    def cmd_aiarmy(self, args):
+        sim = self.sim
+        sim.ai_commands_player_army = self._switch(args, getattr(sim, "ai_commands_player_army", False))
+        self.write("The war AI commands your army (each morning)." if sim.ai_commands_player_army
+                   else "You command your army.", GOOD)
+
+    def cmd_plan(self, args):
+        sim = self.sim
+        tag = args[0].upper() if args else sim._get_root_nation_tag(sim.player_nation)
+        from warAI import WarPlanner
+        nation_ai = sim.nation_ais.get(tag)
+        planner = (nation_ai.army.planner if nation_ai is not None else getattr(sim, "player_war_planner", None))
+        if planner is None or planner.tag != tag:
+            planner = WarPlanner(sim, tag)
+            plan = dict(planner.plan)
+            war = planner.war()
+            if war is None:
+                self.write(f"{tag} is at peace.", DIM)
+                return
+            objective, target = planner.objective(war)
+            units = planner.field_units()
+            staging, step, defense = planner.pick_target(war, objective, sum(int(u.soldiers) for u in units))
+            plan = {"mode": "(not run yet)", "objective": objective, "target": target, "staging": staging,
+                    "next": step, "defense": defense, "strength": sum(int(u.soldiers) for u in units)}
+        else:
+            plan = planner.plan
+        if not plan:
+            self.write(f"{tag} has no war plan.", DIM)
+            return
+        name = lambda pid: self.game.simulation.game_map.get_province_object_by_id(pid).name if pid else "-"
+        strategy = f" [{plan['strategy']}: goal {name(plan.get('goal'))}]" if plan.get("strategy") else ""
+        self.write(f"{tag} {plan.get('mode')}{strategy}: objective {name(plan.get('objective'))} ({plan.get('target')}), "
+                   f"main body at {name(plan.get('main'))}, staging {name(plan.get('staging'))}, "
+                   f"next {name(plan.get('next'))} (defended by {plan.get('defense', 0)}), "
+                   f"main body {plan.get('strength', 0)} men"
+                   + (f", {len(plan['orders'])} orders today" if plan.get("orders") else "")
+                   + (f", {len(plan['raids'])} raids" if plan.get("raids") else "")
+                   + (f", {len(plan['garrisons'])} garrisons hold" if plan.get("garrisons") else ""), INFO)
 
     # --- Drawing -------------------------------------------------------------------------
 

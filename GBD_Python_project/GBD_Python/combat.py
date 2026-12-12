@@ -36,8 +36,10 @@ from collections import defaultdict
 import lifecycle
 
 ATTACK, DEFEND, GUERRILLA, SECURE = 10, 5, 9, 7
+BOMBARD = 17              # artillery shelling a neighbouring province (not a battle stance)
 RETREAT = -1              # a decision, not a unit status: the unit leaves the battle
 STANCES = (ATTACK, DEFEND, GUERRILLA, SECURE)
+ATTACKING_STANCES = (ATTACK,)
 STANCE_NAMES = {ATTACK: "attack", DEFEND: "defend", GUERRILLA: "guerrilla/recon", SECURE: "secure the province",
                 RETREAT: "retreat"}
 PRISONER = "POW"          # person.Unit of a captured commander or officer
@@ -72,6 +74,23 @@ FIRE_RATE_BOTH_DEFENDING = 0.2
 FIRE_RATE_GUERRILLA = 0.3
 FIRE_RATE_SECURING = 0.5
 FIRE_RATE_OTHER = 0.5         # caught marching, resting...
+
+# A unit ordered in whose commander won't charge yet holds off at the edge of the province: it
+# stays in the battle (scouting, its guns firing, counted by its friends) but doesn't close in,
+# and goes in once the odds are good, when the rest of the army has come up. Only a disloyal
+# commander halts short and gives up the attack.
+HOLD_OFF_REFUSE_LOYALTY = 30
+HOLD_OFF_HOURS = 24           # after this long holding off with no better odds, the attack is called off
+
+# Hunger: units out of supply fight worse, lose heart faster and give up sooner.
+HUNGRY_FIRE = 0.75            # their fire
+HUNGRY_STRENGTH = 0.75        # what commanders (and the war AI) count them for
+HUNGRY_MORALE = 1.5           # morale lost to casualties
+HUNGRY_SURRENDER = 0.4        # chance a starving unit that breaks lays down its arms instead
+
+# Bombardment: guns shelling a neighbouring province, outside a battle.
+BOMBARD_LETHALITY = 0.6       # share of battle fire at that range
+BOMBARD_BLIND_NEED = 15       # hit chance (of 100) on a target nobody on our side has spotted
 
 # Guerrillas: by day they keep away; at night they close in and attack.
 GUERRILLA_NIGHT_ADVANCE = 60  # how far guerrillas close in an hour of darkness
@@ -166,6 +185,8 @@ class Battle:
         self.ended = ""
         self.killed = {"a": 0, "b": 0}        # deaths only (side_losses also counts prisoners)
         self.forced = {"a": 0, "b": 0}        # units driven off: retreated, broke, withdrew, wiped out, surrendered
+        self.last_rifle = -99                 # battle hour rifles last fired
+        self.last_shell = -99                 # battle hour guns last fired
 
     def side_of(self, unit_id):
         for key, ids in self.sides.items():
@@ -203,6 +224,9 @@ class CombatManager:
                                               "destroyed": defaultdict(int), "surrendered": defaultdict(int),
                                               "trains": defaultdict(int)})   # trains captured, by captor
         self.damaged = set()      # province ids with buildings to repair
+        self.holding_off = {}     # unit id -> battle hour since its commander waits at the edge for better odds
+        self.bombardments = {}    # artillery unit id -> neighbouring province it shells
+        self.bombard_today = {}   # artillery unit id -> [hits, casualties] since the last report
         self._next_id = 1
 
     # --- Helpers ------------------------------------------------------------
@@ -306,17 +330,27 @@ class CombatManager:
     # --- Organization -------------------------------------------------------
 
     def regain(self, hour):
-        """Every unit slowly gets its organization (and morale) back, except while quartered,
-        mobilizing, fighting or hungry. Marching units regain at half speed."""
+        """Every unit slowly gets its organization back, except while quartered, mobilizing,
+        fighting or hungry; marching units regain at half speed. Morale drifts toward the
+        nation's morale (morale.py): it sinks toward it for any unit out of battle and
+        climbs toward it under the same conditions as organization."""
+        morale = getattr(self.sim, "morale", None)
         for unit in self.sim._all_units():
-            if not hasattr(unit, "organization") or self.in_battle(unit.id) or getattr(unit, "out_of_supply", False):
+            if not hasattr(unit, "organization") or self.in_battle(unit.id):
+                continue
+            # Morale drifts toward the nation's: down for everyone out of battle, up only
+            # for units that are rested and fed.
+            target = morale.target(unit) if morale is not None else 100
+            if unit.morale > target and hour % MORALE_REGAIN_EVERY == 0:
+                unit.morale = max(int(target), unit.morale - 1)
+            if getattr(unit, "out_of_supply", False):
                 continue
             status = getattr(unit, "status", 1)
             if status in NO_REGAIN_STATUSES:
                 continue
             if unit.organization < 100 and (status != 3 or hour % 2 == 0):
                 unit.organization = min(100, unit.organization + ORG_REGAIN_PER_HOUR)
-            if unit.morale < 100 and hour % MORALE_REGAIN_EVERY == 0:
+            if unit.morale < target and hour % MORALE_REGAIN_EVERY == 0:
                 unit.morale = min(100, unit.morale + 1)
             if status == 8 and unit.organization > 25 and self.sim._find_movement_index(unit.id) is None:
                 unit.update_status(1)    # pulled itself back together
@@ -328,7 +362,7 @@ class CombatManager:
 
     def _next_province(self, unit):
         sim = self.sim
-        if getattr(unit, "status", 0) not in (3, 4):
+        if getattr(unit, "status", 0) not in (3, 4) and unit.id not in self.holding_off:
             return None
         idx = sim._find_movement_index(unit.id)
         if idx is None:
@@ -398,8 +432,16 @@ class CombatManager:
 
     # --- Decision turn --------------------------------------------------------
 
+    @staticmethod
+    def hungry(unit):
+        """Out of supply: the unit couldn't eat its fill today (militia at home live off the land)."""
+        if getattr(unit, "type", None) in NON_COMBAT_TYPES:
+            return False
+        return bool(getattr(unit, "out_of_supply", False))
+
     def _strength(self, units):
-        return sum(int(u.soldiers) * max(10, u.organization) / 100 for u in units)
+        return sum(int(u.soldiers) * max(10, u.organization) / 100 * (HUNGRY_STRENGTH if self.hungry(u) else 1)
+                   for u in units)
 
     def _estimate_enemy(self, unit, enemies):
         """What the commander thinks they face: the units their side has seen counted right,
@@ -528,12 +570,19 @@ class CombatManager:
             first = unit_id not in battle.stance
             if not first:
                 due = battle.hours - battle.decided_at.get(unit_id, 0) >= REDECIDE_HOURS
-                dry = battle.stance[unit_id] == ATTACK and int(getattr(unit, "ammo", 0) or 0) <= 0
-                if unit_id in battle.approaching or not (due or dry):
+                dry = battle.stance[unit_id] in ATTACKING_STANCES and int(getattr(unit, "ammo", 0) or 0) <= 0
+                holding_off = unit_id in battle.approaching and battle.stance[unit_id] == GUERRILLA
+                if (unit_id in battle.approaching and not (holding_off and due)) or not (due or dry):
                     continue
             else:
                 battle.orders[unit_id] = unit.status
             stance, why = self.decide(battle, unit)
+            if unit_id in battle.approaching and stance in (DEFEND, GUERRILLA) and self._follows_orders(unit):
+                since = self.holding_off.get(unit_id, battle.hours)
+                if battle.hours - since >= HOLD_OFF_HOURS:
+                    stance, why = DEFEND, why + f": no help came in {HOLD_OFF_HOURS} hours, the attack is called off"
+                else:
+                    stance, why = GUERRILLA, why + ": holds off and scouts until the odds are better"
             battle.decided_at[unit_id] = battle.hours
             if not first and stance == battle.stance[unit_id]:
                 continue
@@ -548,10 +597,27 @@ class CombatManager:
                 continue
             battle.stance[unit_id] = stance
             if unit_id in battle.approaching:
-                if stance != ATTACK:
-                    self._halt(unit, stance)   # stops short instead of marching in
+                if stance in (ATTACK, SECURE):
+                    if unit_id in self.holding_off:
+                        self.holding_off.pop(unit_id, None)
+                        unit.update_status(3)  # was holding off: marches on in
+                    # (securing marches in to sweep the guerrillas out)
+                elif stance == GUERRILLA and self._follows_orders(unit):
+                    self.holding_off.setdefault(unit_id, battle.hours)
+                    unit.update_status(GUERRILLA)   # holds off: its march waits, its orders stand
+                else:
+                    # a doubtful commander (or one whose help never came) stops short, gives up the attack
+                    self.holding_off.pop(unit_id, None)
+                    self._halt(unit, stance)
             else:
                 unit.update_status(stance)
+
+    def _follows_orders(self, unit):
+        """Does the commander keep the attack order (holding off) when they won't charge yet?"""
+        person = self._commander(unit)
+        if person is None or getattr(person, "Personality", 3) == 0:
+            return True
+        return getattr(person, "loyalty", 50) >= HOLD_OFF_REFUSE_LOYALTY
 
     def _halt(self, unit, stance):
         sim = self.sim
@@ -575,7 +641,7 @@ class CombatManager:
                 unit = sim._find_unit_by_id(unit_id)
                 if unit is None or unit_id in battle.approaching:
                     continue
-                (attackers if battle.stance.get(unit_id) == ATTACK else others)[side].append(unit)
+                (attackers if battle.stance.get(unit_id) in ATTACKING_STANCES else others)[side].append(unit)
 
         def best(units):
             return max((self._skill(u) for u in units), default=NO_COMMANDER_SKILL)
@@ -628,8 +694,9 @@ class CombatManager:
                 if not keep:
                     battle.sides[side].remove(unit_id)
                     battle.approaching.discard(unit_id)
+                    self.holding_off.pop(unit_id, None)
                     self.unit_battle.pop(unit_id, None)
-                    if unit is not None and unit.status == ATTACK:
+                    if unit is not None and unit.status in ATTACKING_STANCES:
                         unit.update_status(1)
         return arrived
 
@@ -647,6 +714,7 @@ class CombatManager:
             if not battle.active:
                 del self.battles[province_id]
                 self._start_repairs(province_id)
+        self.bombard_hour()
         self.occupy()
         self.capture_trains()
 
@@ -709,6 +777,19 @@ class CombatManager:
                     self._note(battle, "Control", f"Only guerrillas hold out here: {self._name(taker)} takes "
                                                   f"control of {self._province_name(battle.province_id)}.", taker)
 
+    def battle_phase(self, battle):
+        """(phase, detail) for the map: what a battle is doing this hour."""
+        recent = lambda hour: battle.hours - hour <= 1
+        if recent(battle.last_rifle):
+            return "Fighting", f"{battle.side_losses['a'] + battle.side_losses['b']:,} lost"
+        if recent(battle.last_shell):
+            return "Shelling", f"{(battle.distance or 0) * 10:,} m"
+        if battle.approaching and not battle.close:
+            return "Marching in", f"{(battle.distance or 0) * 10:,} m"
+        if battle.distance is not None and battle.distance >= DIRECT_RANGE:
+            return "Closing in", f"{battle.distance * 10:,} m"
+        return "Searching", "no one in sight"
+
     def _units(self, battle, side):
         return [u for u in (self.sim._find_unit_by_id(i) for i in battle.sides[side]) if u is not None]
 
@@ -733,6 +814,15 @@ class CombatManager:
                     return False
             return True
         same = 1 if spotter.location == target.location else 0
+        if (same and daylight == 1 and battle.distance < DIRECT_RANGE and battle.stance.get(target.id) != GUERRILLA
+                and target.status != GUERRILLA):
+            # Within rifle range by day, in the same province: no search needed.
+            self._note(battle, "Sight", f"{who}: in plain sight at {battle.distance * 10} m", spotter, target)
+            spotter.units_spoted.append(target.id)
+            spotter.spotting_quality.append(1)
+            if spotter.id not in target.spoted_by:
+                target.spoted_by.append(spotter.id)
+            return True
         chance = spotter.return_spotting(same) + target.visibility + max(0, (400 - battle.distance) // 10)
         chance += HOME_SIGHT if self.at_home(battle, spotter) else 0
         chance = int(chance * self._own_light(battle, spotter, daylight))
@@ -780,7 +870,7 @@ class CombatManager:
     def _attacking(self, battle, unit_id, daylight):
         """Attackers, and guerrillas under cover of darkness."""
         stance = battle.stance.get(unit_id)
-        return stance == ATTACK or (stance == GUERRILLA and daylight < 1)
+        return stance in ATTACKING_STANCES or (stance == GUERRILLA and daylight < 1)
 
     def _own_light(self, battle, unit, daylight):
         """How well the unit sees and shoots at this hour: guerrillas own the night."""
@@ -839,7 +929,7 @@ class CombatManager:
         if close:
             step = 0
             for side in ("a", "b"):
-                movers = [u for u in units[side] if battle.stance.get(u.id) == ATTACK and sight[u.id]]
+                movers = [u for u in units[side] if battle.stance.get(u.id) in ATTACKING_STANCES and sight[u.id]]
                 if movers:
                     org = sum(u.organization for u in movers) / len(movers)
                     step = max(step, ADVANCE_PER_HOUR * org / 100 * (1 if daylight == 1 else 0.4))
@@ -871,6 +961,7 @@ class CombatManager:
                     if int(getattr(unit, "ammo", 0) or 0) < guns:
                         continue
                     self._use_ammo(unit, guns * SHELLS_PER_GUN_HOUR)
+                    battle.last_shell = battle.hours
                     target = random.choice(sight[unit.id])
                     power = sum(sim.equipment_types[i].power(c, artillery_fire=True)
                                 for i, c in unit.equipment.items()
@@ -907,11 +998,15 @@ class CombatManager:
                     aim = 0.5 + 0.5 * min(1.0, best / 50)
                     dd = self._direct_damage(unit)
                     home = HOME_FIRE if self.at_home(battle, unit) else 1.0
-                    shot = dd * rate * fired * aim * own_light * home
+                    hunger = HUNGRY_FIRE if self.hungry(unit) else 1.0
+                    shot = dd * rate * fired * aim * own_light * home * hunger
                     total += shot
+                    if shot > 0:
+                        battle.last_rifle = battle.hours
                     self._note(battle, "Fire", f"{self._name(unit)}: DD {dd} x rate {rate} x ammo {fired:.0%} "
                                                f"x aim {aim:.2f} x light {own_light}"
                                                + (f" x home ground {HOME_FIRE}" if home != 1 else "")
+                                               + (f" x hungry {HUNGRY_FIRE}" if hunger != 1 else "")
                                                + f" = {shot:.0f} ({unit.ammo_consumption} rounds)", unit)
                 fire[side] = total
             for side in ("a", "b"):
@@ -985,6 +1080,7 @@ class CombatManager:
             battle.side_losses[side] += men
             battle.forced[side] += 1
         battle.approaching.discard(unit.id)
+        self.holding_off.pop(unit.id, None)
         battle.cornered.discard(unit.id)
         battle.losses[unit.id] += men
         unit.losses = getattr(unit, "losses", 0) + men
@@ -1015,6 +1111,7 @@ class CombatManager:
             person.Unit = PRISONER
             person.give_job(0)
             person.prisoner_of = captor
+            person.captured_from = unit.nation
             if captor is not None:
                 self.captured_people[captor].append(person.id)
             taken.append(sim._person_name(person))
@@ -1045,6 +1142,7 @@ class CombatManager:
             battle.sides[side].remove(unit.id)
             battle.forced[side] += 1
         battle.approaching.discard(unit.id)
+        self.holding_off.pop(unit.id, None)
         battle.cornered.discard(unit.id)
         self.unit_battle.pop(unit.id, None)
         self.retreating.pop(unit.id, None)
@@ -1096,6 +1194,161 @@ class CombatManager:
         self.damaged.add(province_id)
         return f"{getattr(building, 'name', 'building')} ({building.health:.0f}%)"
 
+    # --- Bombardment ----------------------------------------------------------------
+
+    def _land_neighbours(self, province_id):
+        game_map = self.sim.game_map
+        data = game_map.get_province_by_id(province_id) or {}
+        return [n for n in data.get("nearby_provinces", [])
+                if not self.sim._is_water_province(game_map.get_province_by_id(n))]
+
+    def bombard_targets(self, unit, province_id):
+        """Enemy units in the province the guns could hit."""
+        return [u for u in self.sim.get_unit_by_location(province_id)
+                if getattr(u, "soldiers", 0) > 0 and self.sim.at_war(unit.nation, u.nation)]
+
+    def can_bombard(self, unit, province_id):
+        """(may bombard, why not)."""
+        sim = self.sim
+        if unit is None:
+            return False, "No unit selected."
+        if not self.guns(unit, sim.equipment_types):
+            return False, f"{self._name(unit)} has no guns."
+        if province_id not in self._land_neighbours(unit.location):
+            return False, "Guns can only shell a neighbouring province."
+        province = sim.game_map.get_province_object_by_id(province_id)
+        if not self.bombard_targets(unit, province_id) and not sim.at_war(unit.nation, getattr(province, "controller", None)):
+            return False, "There is no enemy there."
+        if self.in_battle(unit.id):
+            return False, f"{self._name(unit)} is in a battle."
+        if getattr(unit, "status", 1) in (0, 2, 8, 11, 13):
+            return False, f"{self._name(unit)} isn't ready to fire."
+        return True, ""
+
+    def order_bombard(self, unit_id, province_id):
+        """The guns stop where they are and shell the neighbouring province, by daylight, while
+        the shells last. Returns (ordered, message)."""
+        unit = self.sim._find_unit_by_id(unit_id)
+        ok, why = self.can_bombard(unit, province_id)
+        if not ok:
+            return False, why
+        self._halt(unit, BOMBARD)
+        self.bombardments[unit.id] = province_id
+        self.bombard_today[unit.id] = [0, 0]
+        text = f"{self._name(unit)} bombards {self._province_name(province_id)}."
+        self.report(unit.nation, text)
+        return True, text
+
+    def stop_bombard(self, unit_id, why=None):
+        province_id = self.bombardments.pop(unit_id, None)
+        self.bombard_today.pop(unit_id, None)
+        unit = self.sim._find_unit_by_id(unit_id)
+        if unit is not None and getattr(unit, "status", None) == BOMBARD:
+            unit.update_status(1)
+        if why and unit is not None and province_id is not None:
+            self.report(unit.nation, f"{self._name(unit)} stops shelling {self._province_name(province_id)}: {why}.")
+
+    def bombard_hour(self):
+        sim = self.sim
+        daylight = light(sim.current_hour)
+        for unit_id, province_id in list(self.bombardments.items()):
+            unit = sim._find_unit_by_id(unit_id)
+            if unit is None or unit.soldiers <= 0:
+                self.bombardments.pop(unit_id, None)
+                self.bombard_today.pop(unit_id, None)
+                continue
+            if unit.status != BOMBARD or sim._find_movement_index(unit_id) is not None:
+                self.stop_bombard(unit_id)          # given other orders
+                continue
+            if self.in_battle(unit_id):
+                self.stop_bombard(unit_id, "it is fighting a battle")
+                continue
+            if province_id not in self._land_neighbours(unit.location):
+                self.stop_bombard(unit_id)
+                continue
+            targets = self.bombard_targets(unit, province_id)
+            province = sim.game_map.get_province_object_by_id(province_id)
+            enemy_land = sim.at_war(unit.nation, getattr(province, "controller", None))
+            if not targets and not enemy_land:
+                self.stop_bombard(unit_id, "no enemy is left there")
+                continue
+            if daylight < 1:
+                if sim.current_hour == 19:
+                    self._bombard_report(unit, province_id)
+                continue
+            guns = self.guns(unit, sim.equipment_types)
+            if not guns:
+                self.stop_bombard(unit_id, "it has no guns left")
+                continue
+            if int(getattr(unit, "ammo", 0) or 0) < guns:
+                continue                            # waiting for shells
+            self._use_ammo(unit, guns * SHELLS_PER_GUN_HOUR)
+            power = sum(sim.equipment_types[i].power(c, artillery_fire=True)
+                        for i, c in unit.equipment.items()
+                        if i in sim.equipment_types and sim.equipment_types[i].type == ARTILLERY_TYPE)
+            if enemy_land:
+                self.shell_buildings(province_id, power)
+            if not targets:
+                continue
+            target = random.choice(targets)
+            spotted = any(target.id in getattr(u, "units_spoted", [])
+                          for u in sim._all_units() if self._root(u.nation) == self._root(unit.nation))
+            need = 30 + min(50, self._quality(unit, target.id)) if spotted else BOMBARD_BLIND_NEED
+            if random.randint(0, 100) >= need:
+                continue
+            loss = power * random.uniform(0.5, 1.5) * ARTILLERY_LETHALITY * BOMBARD_LETHALITY \
+                * self._exposure_out_of_battle(target)
+            self._shell_unit(unit, target, loss)
+
+    def _exposure_out_of_battle(self, unit):
+        status = getattr(unit, "status", 1)
+        exposure = EXPOSURE.get(status, 1.0)
+        if status in (DEFEND, GUERRILLA, 6):
+            province = self.sim.game_map.get_province_object_by_id(unit.location)
+            exposure *= TERRAIN_COVER.get(getattr(province, "terrain", 1), 1.0)
+        return exposure
+
+    def _shell_unit(self, gunner, target, loss):
+        """Casualties from shells: through the battle the target fights, or on their own."""
+        battle = self.battle_of(target.id)
+        if battle is not None:
+            self._apply(battle, {target.id: loss}, {target.id})
+            self.bombard_today[gunner.id][0] += 1
+            self.bombard_today[gunner.id][1] += int(loss)
+            return
+        lost = int(loss) + (1 if random.random() < loss - int(loss) else 0)
+        lost = min(lost, int(target.soldiers) - 1)      # shelling alone scatters the last men, it doesn't wipe them out
+        stats = self.bombard_today[gunner.id]
+        stats[0] += 1
+        before = max(1, int(target.soldiers))
+        if lost > 0:
+            target.soldiers -= lost
+            target.losses = getattr(target, "losses", 0) + lost
+            self.war_losses[self._root(target.nation)] += lost
+            war_id = self._war_for(gunner.nation, target.nation)
+            if war_id is not None:
+                self.war_stats[war_id]["killed"][self._root(target.nation)] += lost
+            target.calculate_visibility()
+            stats[1] += lost
+        share = max(0, lost) / before
+        hunger = HUNGRY_MORALE if self.hungry(target) else 1
+        target.morale = max(0, target.morale - int(round(share * MORALE_PER_LOSS * hunger)) - 1)
+        target.organization = max(0, target.organization - int(round(share * ORG_PER_LOSS)))
+        if target.morale < BREAK_MORALE or target.organization < BREAK_ORGANIZATION:
+            refuge = self._refuge(target)
+            if refuge is not None and refuge != target.location and target.id not in self.retreating:
+                self.sim.pathing(target.id, refuge)
+                self.retreating[target.id] = refuge
+                self.report(target.nation, f"{self._name(target)} breaks under the shelling and falls back to "
+                                           f"{self._province_name(refuge)}.", public=True)
+
+    def _bombard_report(self, unit, province_id):
+        hits, killed = self.bombard_today.get(unit.id, [0, 0])
+        if hits:
+            self.report(unit.nation, f"{self._name(unit)} shelled {self._province_name(province_id)} today: "
+                                     f"{hits} hits, about {killed} casualties.")
+        self.bombard_today[unit.id] = [0, 0]
+
     def _start_repairs(self, province_id):
         province = self.sim.game_map.get_province_object_by_id(province_id)
         for building in getattr(province, "buildings", []):
@@ -1135,6 +1388,10 @@ class CombatManager:
         old = getattr(province, "controller", None)
         if old == unit.nation or not sim.at_war(old, unit.nation):
             return False
+        incursions = getattr(sim, "incursions", None)
+        if incursions is not None and incursions.clashing(old, unit.nation) and not incursions._at_real_war(
+                self._root(old), self._root(unit.nation)):
+            return False             # a border clash takes no land
         sim.game_map.set_province_controller(province_id, unit.nation)
         if getattr(province, "logistic_hub", False):
             province.logistic_hub = False
@@ -1229,7 +1486,8 @@ class CombatManager:
                     self.war_stats[battle.war_id]["killed"][self._root(unit.nation)] += lost
                     unit.calculate_visibility()
                 share = lost / before
-                morale_hit = int(round(share * MORALE_PER_LOSS * (HOME_MORALE if self.at_home(battle, unit) else 1)))
+                morale_hit = int(round(share * MORALE_PER_LOSS * (HOME_MORALE if self.at_home(battle, unit) else 1)
+                                       * (HUNGRY_MORALE if self.hungry(unit) else 1)))
                 morale_hit += 1 if unit.id in shelled else 0
                 unit.morale = max(0, unit.morale - morale_hit)
                 hit = int(round(share * ORG_PER_LOSS)) + (ORG_PER_HOUR_FIGHTING if fought else 0)
@@ -1251,12 +1509,17 @@ class CombatManager:
 
     def _withdraw(self, battle, unit, verb):
         sim = self.sim
+        if verb == "breaks" and battle.side_of(unit.id) is not None and self.hungry(unit) \
+                and random.random() < HUNGRY_SURRENDER:
+            self.surrender(battle, unit, "starving and broken")
+            return
         battle_side = battle.side_of(unit.id)
         if battle_side is not None:
             battle.forced[battle_side] += 1
         if battle_side is not None:
             battle.sides[battle_side].remove(unit.id)
         battle.approaching.discard(unit.id)
+        self.holding_off.pop(unit.id, None)
         self.unit_battle.pop(unit.id, None)
         idx = sim._find_movement_index(unit.id)
         if idx is not None:
@@ -1327,7 +1590,8 @@ class CombatManager:
             if any(self._enemy_pair(unit, other) for other in sim.get_unit_by_location(neighbour)):
                 continue
             obj = sim.game_map.get_province_object_by_id(neighbour)
-            score = 2 if obj is not None and self._root(getattr(obj, "controller", None)) == root else 0
+            controller = getattr(obj, "controller", None) if obj is not None else None
+            score = 2 if self._root(controller) == root else (-1 if sim.at_war(controller, unit.nation) else 0)
             score += random.random()
             if best_score is None or score > best_score:
                 best, best_score = neighbour, score
@@ -1346,7 +1610,8 @@ class CombatManager:
         for side in ("a", "b"):
             for unit in self._units(battle, side):
                 self.unit_battle.pop(unit.id, None)
-                if unit.status == ATTACK or (unit.status in STANCES and sim._find_movement_index(unit.id) is not None):
+                self.holding_off.pop(unit.id, None)
+                if unit.status in ATTACKING_STANCES or (unit.status in STANCES and sim._find_movement_index(unit.id) is not None):
                     unit.update_status(3 if sim._find_movement_index(unit.id) is not None else 1)
         if battle.winner is not None:
             holders = [u for u in self._units(battle, battle.winner)

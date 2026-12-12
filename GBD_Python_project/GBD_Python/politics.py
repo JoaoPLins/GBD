@@ -254,6 +254,10 @@ class War:
     nation: str = ""                  # civil war: the nation that split
     party_id: int = 0                 # civil war: the party that rose
     active: bool = True
+    start_holdings: dict = field(default_factory=dict)   # root tag -> provinces held when it entered
+    interventions: list = field(default_factory=list)    # (major, side leader, date)
+    ended: str = ""
+    terms: list = field(default_factory=list)            # peace terms it ended with
 
     def sides_of(self, tag):
         if tag in self.side_a:

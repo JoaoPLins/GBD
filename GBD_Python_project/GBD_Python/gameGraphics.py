@@ -1,4 +1,5 @@
 import pygame
+import math
 from typing import Optional, Tuple, Dict
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from peopleWindow import PeopleWindow
 from hqWindow import HQWindow
 from battlePanel import BattlePanel
 from warWindow import WarWindow
+from diplomacyWindow import DiplomacyWindow
 from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
 
@@ -83,6 +85,7 @@ class Graphics:
         self.hq_window = HQWindow(self)
         self.battle_panel = BattlePanel(self)
         self.war_window = WarWindow(self)
+        self.diplomacy_window = DiplomacyWindow(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
         # Load base map if available
@@ -854,6 +857,7 @@ class Graphics:
             11: "Mobilizing",
             12: "Strategic Redeployment",
             13: "Forming Up",
+            17: "Bombarding",
         }
         return labels.get(status_code, f"Status {status_code}")
 
@@ -1017,7 +1021,7 @@ class Graphics:
 
     def can_edit_unit_status(self, unit) -> bool:
         """Return True when status controls should be shown for the unit."""
-        return unit is not None and self._is_player_side_nation(getattr(unit, "nation", None))
+        return unit is not None and self.player_commands(unit)
 
     def get_unit_status_option_at_point(self, sx: int, sy: int) -> Optional[int]:
         """Return the status code for a clicked dropdown item, if any."""
@@ -1367,6 +1371,147 @@ class Graphics:
                 stack_rect.inflate_ip(max(6, unit_size // 6), max(6, unit_size // 6))
                 self._unit_stack_hitboxes.append((stack_rect, stack_unit_ids))
     
+    # --- Routes and battles on the map ---------------------------------------------
+
+    ROUTE_DONE = (236, 214, 120)
+    ROUTE_LEFT = (104, 170, 92)
+    ROUTE_SELECTED = (150, 214, 120)
+    ROUTE_OUTLINE = (20, 22, 18)
+
+    def _province_screen_center(self, province_id):
+        province = self.game.map.get_province_by_id(province_id)
+        if province is None:
+            return None
+        center = self._get_province_center(province)
+        return self.world_to_screen(center[0], center[1])
+
+    def draw_unit_routes(self) -> None:
+        """HoI-style arrows: the road each of our moving units takes, the stretch already
+        marched in gold, and an arrowhead at the destination. The selected unit's arrow also
+        says when it arrives."""
+        sim = getattr(self.game, "simulation", None)
+        if sim is None or not hasattr(sim, "route_info"):
+            return
+        selected = getattr(self.game, "unit_selected", 0)
+        width = max(2, min(6, self._get_unit_draw_size() // 14))
+        font = self._label_font(18)
+        for unit_id in [m[0] for m in list(sim.moviment_list) if m]:
+            unit = self._find_unit_by_id(unit_id)
+            if unit is None or not self._is_player_side_nation(getattr(unit, "nation", None)):
+                continue
+            info = sim.route_info(unit_id)
+            if info is None:
+                continue
+            points = [self._province_screen_center(pid) for pid in info["path"]]
+            if any(p is None for p in points):
+                continue
+            is_selected = unit_id == selected
+            color = self.ROUTE_SELECTED if is_selected else self.ROUTE_LEFT
+            pygame.draw.lines(self.screen, self.ROUTE_OUTLINE, False, points, width + 3)
+            pygame.draw.lines(self.screen, color, False, points, width)
+            # The stretch marched so far on the current step.
+            (x0, y0), (x1, y1) = points[0], points[1]
+            done = (int(x0 + (x1 - x0) * info["progress"]), int(y0 + (y1 - y0) * info["progress"]))
+            if info["progress"] > 0:
+                pygame.draw.line(self.screen, self.ROUTE_DONE, points[0], done, width)
+            pygame.draw.circle(self.screen, self.ROUTE_OUTLINE, done, width + 2)
+            pygame.draw.circle(self.screen, self.ROUTE_DONE, done, width + 1)
+            self._draw_arrowhead(points[-2], points[-1], color, width)
+            if is_selected:
+                text = (f"mobilizing {info['mobilizing']} h, arrives in {info['eta']} h" if info["mobilizing"]
+                        else f"arrives in {info['eta']} h")
+                label = font.render(text, True, (246, 240, 222))
+                unit_rect = self._unit_screen_rects.get(unit_id)
+                anchor = (unit_rect.centerx, unit_rect.bottom + 4) if unit_rect is not None else (points[0][0], points[0][1] + 12)
+                box = label.get_rect(midtop=anchor).inflate(8, 4)
+                pygame.draw.rect(self.screen, (24, 26, 22), box)
+                pygame.draw.rect(self.screen, color, box, 1)
+                self.screen.blit(label, label.get_rect(center=box.center))
+
+    def _draw_arrowhead(self, start, end, color, width):
+        import math
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        length = math.hypot(dx, dy)
+        if length < 1:
+            return
+        ux, uy = dx / length, dy / length
+        size = 4 * width + 6
+        back = (end[0] - ux * size, end[1] - uy * size)
+        left = (back[0] - uy * size * 0.6, back[1] + ux * size * 0.6)
+        right = (back[0] + uy * size * 0.6, back[1] - ux * size * 0.6)
+        pygame.draw.polygon(self.screen, self.ROUTE_OUTLINE, [end, left, right])
+        inner = [end, (left[0] * 0.85 + end[0] * 0.15, left[1] * 0.85 + end[1] * 0.15),
+                 (right[0] * 0.85 + end[0] * 0.15, right[1] * 0.85 + end[1] * 0.15)]
+        pygame.draw.polygon(self.screen, color, inner)
+
+    BATTLE_COLORS = {"Fighting": (214, 64, 48), "Shelling": (226, 132, 52), "Closing in": (220, 186, 70),
+                     "Searching": (170, 170, 170), "Marching in": (220, 186, 70)}
+
+    def draw_battle_markers(self) -> None:
+        """A badge over each battle we can see, saying what is going on there, and a red
+        arrow from every unit still marching in."""
+        sim = getattr(self.game, "simulation", None)
+        combat = getattr(sim, "combat", None) if sim is not None else None
+        if combat is None:
+            return
+        font = self._label_font(18)
+        unit_size = self._get_unit_draw_size()
+        for province_id, battle in list(combat.battles.items()):
+            ids = battle.sides["a"] + battle.sides["b"]
+            units = [u for u in (self._find_unit_by_id(i) for i in ids) if u is not None]
+            if not any(self._is_unit_visible_to_player(u) for u in units):
+                continue
+            center = self._province_screen_center(province_id)
+            if center is None:
+                continue
+            for unit in units:
+                if unit.id in battle.approaching and unit.location != province_id and self._is_unit_visible_to_player(unit):
+                    start = self._province_screen_center(unit.location)
+                    if start is not None:
+                        pygame.draw.line(self.screen, self.ROUTE_OUTLINE, start, center, 6)
+                        pygame.draw.line(self.screen, (214, 64, 48), start, center, 3)
+                        self._draw_arrowhead(start, center, (214, 64, 48), 3)
+            phase, detail = combat.battle_phase(battle)
+            color = self.BATTLE_COLORS.get(phase, (200, 200, 200))
+            text = f"{phase}" + (f" - {detail}" if detail else "")
+            label = font.render(text, True, (246, 240, 222))
+            box = label.get_rect(midbottom=(center[0], center[1] - unit_size // 2 - 8)).inflate(26, 6)
+            pygame.draw.rect(self.screen, (28, 24, 22), box)
+            pygame.draw.rect(self.screen, color, box, 2)
+            # crossed swords
+            x0, y0, size = box.left + 5, box.centery - 6, 12
+            for a, b in (((x0, y0), (x0 + size, y0 + size)), ((x0 + size, y0), (x0, y0 + size))):
+                pygame.draw.line(self.screen, color, a, b, 2)
+            self.screen.blit(label, label.get_rect(midleft=(box.left + 21, box.centery)))
+
+    def draw_bombardments(self) -> None:
+        """A dashed orange line from guns we can see to the province they shell, with a burst."""
+        sim = getattr(self.game, "simulation", None)
+        combat = getattr(sim, "combat", None) if sim is not None else None
+        if combat is None or not combat.bombardments:
+            return
+        color = (236, 140, 40)
+        for unit_id, province_id in list(combat.bombardments.items()):
+            unit = self._find_unit_by_id(unit_id)
+            if unit is None or not self._is_unit_visible_to_player(unit):
+                continue
+            start, end = self._province_screen_center(unit.location), self._province_screen_center(province_id)
+            if start is None or end is None:
+                continue
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            length = max(1.0, (dx * dx + dy * dy) ** 0.5)
+            dashes = int(length // 14)
+            for i in range(0, dashes, 2):
+                a = (start[0] + dx * i / dashes, start[1] + dy * i / dashes)
+                b = (start[0] + dx * (i + 1) / dashes, start[1] + dy * (i + 1) / dashes)
+                pygame.draw.line(self.screen, self.ROUTE_OUTLINE, a, b, 6)
+                pygame.draw.line(self.screen, color, a, b, 3)
+            for k in range(8):                      # a shell burst over the target
+                angle = k * 3.14159 / 4
+                tip = (end[0] + 11 * math.cos(angle), end[1] + 11 * math.sin(angle))
+                pygame.draw.line(self.screen, color, end, tip, 2)
+            pygame.draw.circle(self.screen, (250, 220, 120), (int(end[0]), int(end[1])), 4)
+
     def get_unit_at_point(self, wx: float, wy: float):
         """Get the unit at a given world position using cached screen rects."""
         test_sx, test_sy = self.world_to_screen(wx, wy)
@@ -1433,8 +1578,15 @@ class Graphics:
 
         return same_province_units[0]
 
+    def player_commands(self, unit) -> bool:
+        sim = getattr(self.game, "simulation", None)
+        if sim is None:
+            return self._is_player_side_nation(getattr(unit, "nation", None))
+        return sim.player_commands(unit)
+
     def get_units_in_screen_rect(self, selection_rect: pygame.Rect):
-        """Return visible units whose markers intersect the given screen-space rectangle."""
+        """Return the player's units whose markers intersect the given screen-space rectangle
+        (a box selects only units the player can give orders to)."""
         if selection_rect.width <= 0 or selection_rect.height <= 0:
             return []
 
@@ -1446,7 +1598,7 @@ class Graphics:
                 continue
 
             unit = self._find_unit_by_id(unit_id)
-            if unit is None or unit_id in found_ids:
+            if unit is None or unit_id in found_ids or not self.player_commands(unit):
                 continue
 
             found_units.append(unit)
@@ -1722,6 +1874,12 @@ class Graphics:
             if battle is not None:
                 stance = combat.STANCE_NAMES.get(battle.stance.get(unit.id), "deciding")
                 battle_text += f"  |  In battle: {stance} at {battle.distance}"
+            shelling = sim.combat.bombardments.get(unit.id) if getattr(sim, "combat", None) is not None else None
+            if shelling is not None:
+                target = sim.game_map.get_province_object_by_id(shelling)
+                battle_text += f"  |  Bombarding {getattr(target, 'name', shelling)}"
+            elif sim.combat is not None and sim.combat.guns(unit, sim.equipment_types):
+                battle_text += "  |  Ctrl+right click: bombard"
             blit_fitted_text(battle_text, data_y + (line_h * 15))
             blit_fitted_text(f"Vehicles: {getattr(unit, 'transport_V', 0)}", data_y + (line_h * 16))
             blit_fitted_text(f"Horse Wagons: {getattr(unit, 'transport_H', 0)}", data_y + (line_h * 17))
@@ -2193,11 +2351,14 @@ class Graphics:
         # Draw trains as separate markers.
         self.draw_trains()
 
-        # Draw units on top of everything
+        # The units, where ours are marching (over the counters, as in HoI), then battles.
         self.draw_units()
+        self.draw_unit_routes()
+        self.draw_bombardments()
+        self.draw_battle_markers()
 
         # Map mode buttons and legend (hidden under the logistics window).
-        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open:
+        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open:
             self._map_mode_button_rects = []
         else:
             self._draw_map_mode_bar()
@@ -2212,12 +2373,14 @@ class Graphics:
         self.people_window.draw_open_button()
         self.hq_window.draw_open_button()
         self.war_window.draw_open_button()
+        self.diplomacy_window.draw_open_button()
         self.logistics_window.draw()
         self.industry_window.draw()
         self.politics_window.draw()
         self.people_window.draw()
         self.hq_window.draw()
         self.war_window.draw()
+        self.diplomacy_window.draw()
 
         # Draw UI on top of all world elements
         self._draw_ui_overlay()

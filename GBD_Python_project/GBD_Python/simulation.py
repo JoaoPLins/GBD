@@ -12,6 +12,10 @@ from nations import Nation
 from politics import PoliticsManager, War
 from events import EventManager
 from combat import CombatManager
+from diplomacy import DiplomacyManager
+from morale import MoraleManager
+from prisoners import PrisonManager
+from incursions import IncursionManager
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -63,6 +67,8 @@ HUNGRY_DAYS = 2                 # a unit with less than this many days of supply
 RESERVE_RATION_DAYS = 3        # units dip into a province's target stockpile only to keep this many days
 # A rebel province flips at the rising if the party controls it or has this much support.
 REBEL_SUPPORT_TO_FLIP = 60
+# Every month a rising holds a province, this share of the party's supporters there volunteers.
+VOLUNTEER_RATE = 0.003
 
 class Simulation(threading.Thread):
 	"""Background simulation loop running independently from render framerate."""
@@ -130,6 +136,11 @@ class Simulation(threading.Thread):
 		self.start_logistics()
 		self.combat = CombatManager(self)
 		self.combat.issue_basic_load(self._all_units())
+		self.morale = MoraleManager(self)
+		self.prisons = PrisonManager(self)
+		self.incursions = IncursionManager(self)
+		self.demobilizing = {}          # unit id -> status it takes when it reaches home (demobilize)
+		self.diplomacy = DiplomacyManager(self).load()
 		self.nation_ais = create_nation_ais(self)
 
 		self.debug_logistics()
@@ -191,10 +202,14 @@ class Simulation(threading.Thread):
 					self.people_manager.update_month()
 					lifecycle.monthly_tick(self)
 					self.politics.monthly_tick()
+					self.diplomacy.monthly_tick()
 					self._monthly_ranks()
 					self._monthly_officers()
 					self._monthly_hq_commanders()
 					self.events.monthly_tick()
+					self.prisons.monthly_tick()
+					self.incursions.monthly_tick()
+					self._monthly_volunteers()
 					self.current_day = 1
 					self.current_month += 1
 					if self.current_month > 12:
@@ -211,6 +226,10 @@ class Simulation(threading.Thread):
 		if run_daily_province_tick:
 			self.game_map.run_daily_province_simulation(self.equipment_types)
 			self.politics.daily_tick()
+			with self._state_lock:
+				self.morale.daily_tick()
+				self.diplomacy.daily_tick()
+				self.incursions.daily_tick()
 
 		self._process_mobilization()
 		self._process_movements()
@@ -403,6 +422,38 @@ class Simulation(threading.Thread):
 				return idx
 		return None
 
+	MARCH_HOURS = 8      # moveunit: hours on the road before a rest
+	REST_HOURS = 6
+
+	def route_info(self, unit_id):
+		"""Where a unit is going, for the map: {"path": [here, next, ..., destination],
+		"progress": share of the current step done (0-1), "eta": hours to arrive,
+		"mobilizing": hours before it sets off}. None when it has no route."""
+		with self._state_lock:
+			movement_idx = self._find_movement_index(unit_id)
+			timer_idx = self._find_timer_index(unit_id)
+			unit = self._find_unit_by_id(unit_id)
+			if movement_idx is None or unit is None:
+				return None
+			path = list(self.moviment_list[movement_idx])[1:]
+			if not path or path[0] != unit.location:
+				path = [unit.location] + path
+			if len(path) < 2:
+				return None
+			step = self._movement_ticks_for_unit(unit)
+			left = self.moviment_time[timer_idx][1] if timer_idx is not None else step
+			progress = max(0.0, min(1.0, 1 - left / max(1, step)))
+			mobilizing = next((e[1] for e in self.mobilization_queue if e and e[0] == unit_id), 0)
+			marching = left + (len(path) - 2) * step
+			counter = getattr(unit, "counter", 0) or 0
+			if getattr(unit, "status", None) == 4:
+				resting_left, done = self.REST_HOURS - counter, 0
+			else:
+				resting_left, done = 0, counter if getattr(unit, "status", None) == 3 else 0
+			rests = (done + marching) // self.MARCH_HOURS
+			eta = mobilizing + resting_left + marching + rests * self.REST_HOURS
+			return {"path": path, "progress": progress, "eta": int(eta), "mobilizing": int(mobilizing)}
+
 	def _process_movements(self) -> None:
 		"""Tick movement countdowns for all queued units."""
 		with self._state_lock:
@@ -509,6 +560,7 @@ class Simulation(threading.Thread):
 				del self.moviment_time[timer_idx]
 				unit.status = 1
 				unit.counter = 0
+				self._demobilized_home(unit)
 				return False
 
 			next_province_id = movement[1]
@@ -557,6 +609,7 @@ class Simulation(threading.Thread):
 				del self.moviment_time[timer_idx]
 				unit.status = 1
 				unit.counter = 0
+				self._demobilized_home(unit)
 			else:
 				self.moviment_time[timer_idx][1] = self._movement_ticks_for_unit(unit)
 
@@ -1892,6 +1945,94 @@ class Simulation(threading.Thread):
 
 	# --- Wars ---------------------------------------------------------------
 
+	# --- Demobilization ----------------------------------------------------------------------
+
+	def command_units(self, hq):
+		"""The HQ and every unit under it, all the way down."""
+		found, stack, seen = [], [hq], set()
+		while stack:
+			unit = stack.pop(0)
+			if unit is None or unit.id in seen:
+				continue
+			seen.add(unit.id)
+			found.append(unit)
+			stack.extend(self.oob_children(unit))
+		return found
+
+	def quarters_capacity(self, province_id):
+		"""Soldiers the province's army bases and forts can quarter."""
+		province = self.game_map.get_province_object_by_id(province_id)
+		return sum(int(getattr(b, "soldier_capacity", 0) or 0) for b in getattr(province, "buildings", []) or [])
+
+	def can_demobilize(self, hq):
+		"""(may demobilize, why not): the player's HQ, at peace."""
+		if hq is None or getattr(hq, "type", None) != 5:
+			return False, "Only a headquarters can stand its command down."
+		if not self.player_commands(hq):
+			return False, "That isn't our command."
+		root = self._get_root_nation_tag(hq.nation)
+		if any(w.active and w.sides_of(root) is not None for w in self.wars):
+			return False, "Only at peace."
+		return True, ""
+
+	def demobilize(self, hq_id):
+		"""Every unit under the HQ marches home. There militia secure the province; the others
+		are quartered in its army bases and forts, artillery first, as far as there is room,
+		and the rest go into reserve. Returns (ok, message)."""
+		with self._state_lock:
+			hq = self._find_unit_by_id(hq_id)
+			ok, why = self.can_demobilize(hq)
+			if not ok:
+				return False, why
+			units = [u for u in self.command_units(hq) if getattr(u, "home", None) is not None]
+			by_home = {}
+			for unit in units:
+				by_home.setdefault(unit.home, []).append(unit)
+			marching = quartered = reserve = 0
+			for home, group in by_home.items():
+				staying = [u for u in self._all_units() if u.location == home and u.status == 2
+						   and u not in group]
+				room = self.quarters_capacity(home) - sum(int(u.soldiers) for u in staying)
+				# Artillery takes the quarters first, then the rest (bigger units first).
+				group.sort(key=lambda u: (u.type != 3, -int(u.soldiers), str(u.id)))
+				for unit in group:
+					if unit.type == 6:
+						status = 7                      # militia secure their home province
+					elif int(unit.soldiers) <= room:
+						status, room = 2, room - int(unit.soldiers)
+						quartered += 1
+					else:
+						status = 0
+						reserve += 1
+					if unit.location == home:
+						self.demobilizing[unit.id] = status
+						self._demobilized_home(unit)
+					elif self.pathing(unit.id, home):
+						self.demobilizing[unit.id] = status
+						marching += 1
+			text = (f"{hq.name} stands down {len(units)} units: {marching} march home, "
+					f"{quartered} quartered, {reserve} to reserve.")
+			self.politics.add_log(hq.nation, text)
+			return True, text
+
+	def _demobilized_home(self, unit):
+		"""A demobilizing unit that reached home takes its peace-time status."""
+		status = self.demobilizing.get(unit.id)
+		if status is None or unit.location != unit.home:
+			return
+		del self.demobilizing[unit.id]
+		mob = next((i for i, e in enumerate(self.mobilization_queue) if e and e[0] == unit.id), None)
+		if mob is not None:
+			del self.mobilization_queue[mob]
+		unit.counter = 0
+		unit.update_status(status)
+
+	def player_commands(self, unit):
+		"""Does the player command this unit? Only their own nation's units: playing Brazil
+		doesn't give them Rio Grande do Sul's."""
+		nation = getattr(unit, "nation", None)
+		return bool(nation) and nation == self.player_nation
+
 	def at_war(self, tag_a, tag_b):
 		"""True when the two nations (or their parent nations) are on opposite sides of an active war."""
 		a, b = self._get_root_nation_tag(tag_a), self._get_root_nation_tag(tag_b)
@@ -1903,7 +2044,8 @@ class Simulation(threading.Thread):
 			sides = war.sides_of(a)
 			if sides is not None and b in sides[1]:
 				return True
-		return False
+		incursions = getattr(self, "incursions", None)
+		return incursions is not None and incursions.clashing(a, b)    # a border clash
 
 	def blocked_for(self, nation_tag):
 		"""Province ids held by nations at war with nation_tag: supply never goes through them."""
@@ -2057,6 +2199,8 @@ class Simulation(threading.Thread):
 				self.set_player_nation(rebel_tag)
 
 			self._register_new_nation(rebel_tag)
+			if getattr(self, "diplomacy", None) is not None:
+				self.diplomacy.note_start(war)
 			self.politics.add_log(nation_tag, f"Civil war! The {party.short} rise: {len(rebel_provinces)} provinces, "
 										  f"{len(defecting)} units go over and {raised} volunteers take up arms.")
 			return war
@@ -2104,6 +2248,40 @@ class Simulation(threading.Thread):
 		if hq is not None:
 			hq.subordinate_units_ids = [u.id for u in group.units.values() if u.id != hq.id]
 		return raised
+
+	def _monthly_volunteers(self):
+		"""A rising at war recruits where it holds the land: supporters volunteer each month.
+		They join a rebel unit in the province, or gather until there are enough for a new one."""
+		pool = self.__dict__.setdefault("volunteer_pool", {})
+		for war in self.wars:
+			if not war.active or getattr(war, "kind", None) != "civil":
+				continue
+			for rebel_tag in war.side_b:
+				nation = self.nation_manager.get_nation(rebel_tag)
+				party_id = (getattr(nation, "extra", {}) or {}).get("party_id", getattr(war, "party_id", None))
+				group = self._army_group_for(rebel_tag)
+				for province in self.game_map.provinceObjects:
+					if province.iswater or self._get_root_nation_tag(province.controller) != rebel_tag:
+						continue
+					support = (getattr(province, "party_support", {}) or {}).get(party_id, 0)
+					men = int(int(getattr(province, "population", 0) or 0) * support / 100 * VOLUNTEER_RATE)
+					key = (rebel_tag, province.province_id)
+					pool[key] = pool.get(key, 0) + men
+					here = [u for u in self.get_unit_by_location(province.province_id)
+							if u.nation == rebel_tag and u.type in (1, 2, 3) and u.soldiers > 0]
+					if here:
+						unit = min(here, key=lambda u: (u.soldiers, str(u.id)))
+						unit.add_soldiers(pool.pop(key))
+					elif pool[key] >= RISING_MIN_SOLDIERS:
+						soldiers = pool.pop(key)
+						unit = create_unit(self.armies, name=f"{province.name} Volunteers", nation=rebel_tag,
+										   location=province.province_id, home=province.province_id, army=group.id,
+										   soldiers=soldiers, type_of_unit=2, leader_id=0, reserve=0, logistics=50,
+										   suply=soldiers * RISING_SUPPLY_DAYS, status=1)
+						hq = self._find_main_hq_unit_for_nation(rebel_tag)
+						if hq is not None and unit.id not in hq.subordinate_units_ids:
+							hq.subordinate_units_ids.append(unit.id)
+						self.politics.add_log(rebel_tag, f"{soldiers} volunteers rise in {province.name}.")
 
 	def _staff_go_over(self, nation_tag, rebel_tag, party_id, rebel_leader, head_of_state):
 		"""Officers waiting on the government's staff choose a side; those who rise join the rebel staff."""
@@ -2176,12 +2354,14 @@ class Simulation(threading.Thread):
 
 		return False
 	
-	def pathing(self, unit_id, destination_province_id):
-		"""Queue shortest path movement using A* over already-loaded nearby provinces."""
+	def pathing(self, unit_id, destination_province_id, avoid_enemy=False):
+		"""Queue shortest path movement using A* over already-loaded nearby provinces.
+		avoid_enemy: keep out of enemy-held provinces (the war AI gathering its army)."""
 		with self._state_lock:
 			unit = self._find_unit_by_id(unit_id)
 			if unit is None:
 				return []
+			self.demobilizing.pop(unit_id, None)       # new orders: it no longer heads home to stand down
 
 			start_province_id = unit.location
 			if start_province_id == destination_province_id:
@@ -2191,7 +2371,7 @@ class Simulation(threading.Thread):
 			if destination_province is None or self._is_water_province(destination_province):
 				return []
 			# Supply columns keep out of enemy-held provinces.
-			blocked = self.blocked_for(unit.nation) if getattr(unit, "type", None) == 4 else frozenset()
+			blocked = self.blocked_for(unit.nation) if (avoid_enemy or getattr(unit, "type", None) == 4) else frozenset()
 			if destination_province_id in blocked:
 				return []
 
@@ -2593,6 +2773,13 @@ class Simulation(threading.Thread):
 
 		for nation_ai in getattr(self, "nation_ais", {}).values():
 			nation_ai.daily_decisions()
+		if getattr(self, "ai_commands_player_army", False):
+			# Debug AIARMY: the war AI moves the player's army too.
+			from warAI import WarPlanner
+			tag = self.player_nation
+			if getattr(self, "player_war_planner", None) is None or self.player_war_planner.tag != tag:
+				self.player_war_planner = WarPlanner(self, tag)
+			self.player_war_planner.run()
 
 		for manager in self.logistic_man:
 			manager.routine()

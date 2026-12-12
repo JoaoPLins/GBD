@@ -60,6 +60,20 @@ def describe_effects(effects, faction_name=None):
     spec = effects.get("leader_opinion")
     if spec:
         parts.append(f"party leader {spec.get('value', 0):+g} opinion")
+    if effects.get("arrest"):
+        parts.append("Arrest; their faction resents it")
+    if effects.get("peace_refused"):
+        parts.append("The war goes on; they won't offer again for a month")
+    if effects.get("counter"):
+        parts.append("Open talks with their terms as a start")
+    spec = effects.get("incursion")
+    if spec:
+        parts.append("Disarm them and hold them until their war ends" if spec.get("choice") == "intern"
+                     else "A border clash: our units fight them on our land, no land changes hands")
+    spec = effects.get("peace")
+    if spec:
+        parts.append("Peace: " + (spec.get("label") or ", ".join(t.replace("_", " ") for t in spec.get("terms", ()))
+                                  or "white peace"))
     return ", ".join(parts) or "No effect"
 
 
@@ -145,6 +159,13 @@ class EventManager:
             self.apply(fired, 0)
         return fired
 
+    def offer(self, event, tag):
+        """Put a one-off event (made by the code, not events.json) before the player."""
+        fired = FiredEvent(event, tag, True)
+        self.pending.append(fired)
+        self.simulation.pause()
+        return fired
+
     # --- Choosing ----------------------------------------------------------------------
 
     def current(self):
@@ -192,4 +213,28 @@ class EventManager:
                                              spec.get("value", 0), months=spec.get("months", 12))
         manager.add_log(fired.nation, f"{fired.event.title}: {option.label}." if fired.for_player
                         else f"{fired.event.title}.")
+        diplomacy = getattr(self.simulation, "diplomacy", None)
+        for key in ("peace", "counter", "peace_refused"):
+            spec = effects.get(key)
+            if not spec or diplomacy is None:
+                continue
+            war = next((w for w in self.simulation.wars if w.id == spec.get("war") and w.active), None)
+            if war is None:
+                continue
+            if key == "peace":
+                diplomacy.accept_offer(war, spec.get("from"), spec.get("terms", ()))
+            elif key == "counter":
+                diplomacy.open_counter(war, spec.get("from"), spec.get("terms", ()))
+            else:
+                diplomacy.refuse_offer(war, spec.get("from"), spec.get("terms", ()))
+        spec = effects.get("incursion")
+        incursions = getattr(self.simulation, "incursions", None)
+        if spec and incursions is not None:
+            incursions.resolve(spec["host"], spec["intruder"], spec["province"], spec["choice"])
+        spec = effects.get("arrest")
+        prisons = getattr(self.simulation, "prisons", None)
+        if spec and prisons is not None:
+            person = self.simulation.people_manager.get_person(spec.get("person", 0))
+            if person is not None and person.alive and getattr(person, "prisoner_of", None) is None:
+                prisons.arrest(person, self.simulation.player_nation, spec.get("reason", ""))
         return option

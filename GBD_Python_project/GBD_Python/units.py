@@ -113,6 +113,7 @@ class Unit:
         13 - forming up (creating a new unit)
         14 - training (not implemented yet)
         15 - logistics work
+        17 - bombarding a neighbouring province (artillery: combat.BOMBARD)
         """
         if self.status == 0:
             return "Reserve"
@@ -146,6 +147,8 @@ class Unit:
             return "Training"  
         elif self.status == 15:
             return "Logistics Work"
+        elif self.status == 17:
+            return "Bombarding"
         else:
             return "Unknown Status"
         
@@ -211,6 +214,8 @@ class Unit:
             self.unit_spotting = [50,50]
         elif self.status == 15:
             self.unit_spotting = [10,10]
+        elif self.status == 17:
+            self.unit_spotting = [30,30]
 
 
     def update_dectectability(self):
@@ -247,6 +252,8 @@ class Unit:
             self.unit_dectectability = 100
         elif self.status == 15:
             self.unit_dectectability = 100
+        elif self.status == 17:
+            self.unit_dectectability = 150
 
     def return_home(self):
         #returns true if the unit is in its home province, false otherwise.

@@ -46,5 +46,10 @@
          "text": "The government can no longer govern without the Blancos' consent."}
       ]
     }
+  ],
+  "_comment_foreign": "Foreign influence in small nations: which major nation backs which factions, its starting influence (0-100), the base it drifts toward (plus the backed factions' share of power) and the intervention threshold: in a war, once the major's pressure (influence plus the crisis) reaches it, the major joins.",
+  "foreign_influence": [
+    {"nation": "URU", "major": "BRA", "backs": [1], "influence": 35, "base": 20, "threshold": 75},
+    {"nation": "URU", "major": "ARG", "backs": [4], "influence": 30, "base": 20, "threshold": 75}
   ]
 }
