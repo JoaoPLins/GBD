@@ -50,11 +50,9 @@ ARTILLERY = 3                       # unit type of guns: they shell the target f
 
 
 class WarPlanner(Saveable):
-    SAVE_KIND = "war_planner"
+    # Saved inside its owner (an ArmyAI, or the simulation for the player's army with AIARMY on),
+    # not as an entity: the player's planner and an AI's may plan for the same tag.
     NOT_SAVED = {"_dist_cache": "hop distances for one plan; run() clears it before every plan"}
-
-    def save_key(self):
-        return str(self.tag)
 
     def after_load(self, ctx):
         self._dist_cache = {}

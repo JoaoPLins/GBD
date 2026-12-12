@@ -30,7 +30,7 @@ The game is meant to be sandbox-like: scenarios are options, but wars and crises
 | Foreign powers | A few scripted events                                     | Europe, USA and neighbours as actors                                |
 | AI             | Simple war behaviour                                      | Peacetime decisions                                                 |
 | Map and UI     | Clean borders, zoomed-out start, one visual style         | New detailed map                                                    |
-| Other          | Save/load, nation selection if needed, working .exe       | Manual, broad refactor                                              |
+| Other          | Save/load (built), nation selection if needed, working .exe | Manual, broad refactor                                              |
 
 ## Systems
 
@@ -122,6 +122,15 @@ Built in `warAI.py` (`WarPlanner`), run daily by each nation's AI. Debug console
 - A rising raises volunteers every month in the provinces it holds (0.3% of the party's supporters), so holding land matters for the rebels.
 - If the Blancos take the government, a Colorado rising works the same way with the sides inverted.
 
+### Save and load
+
+Built in `savegame.py`, with Save and Load buttons beside the window tabs (`saveMenu.py`), F5 to quicksave and F9 to quickload. Saves are gzipped JSON in `GBD_Python_project/saves/` (not in git), with a `save_version`; an autosave is written on the first day of each game month and the last 3 are kept.
+
+- Every simulation class inherits `Saveable`: everything in `vars(obj)` is saved except what its `NOT_SAVED = {"field": "reason"}` lists. Shared objects (units, people, trains, provinces, nations, wars, battles, the managers) are saved once and named by kind and id elsewhere.
+- Something that can't be saved (a lock, a lambda, a pygame surface) or a list or object reachable from two places makes the save fail with the path to it, so nothing is lost quietly. Fix it by making it saveable or listing it in NOT_SAVED and rebuilding it in `after_load`.
+- Static data (map polygons, CSV and JSON catalogs) isn't saved: a load swaps the state into the running game, which keeps its own. A failed load leaves the game as it was.
+- The `random` state is saved, so a loaded game plays on exactly as the original would (tested in `tests/test_save_load.py`). Code must not let the order of a set decide anything: iterate it sorted.
+
 ### Map feedback
 
 - Player units on the move show their route, the progress of the current step and the arrival estimate (selected unit).
@@ -161,6 +170,7 @@ If time runs short, cut river boats first, then the number of events _(proposed)
 - Manual assignments reject non-automatic trains.
 - Two tests fail on an outdated fake army.
 - Check that supply use during every hour of rest is intended.
+- Save/load: a save names its classes by module, so renaming a saved class or attribute breaks older saves; bump `SAVE_VERSION` when that happens (there is no migration yet). Camera, open windows and selection are not saved. There is no main menu yet, so a save can only be loaded into a running game (F9 or Load).
 
 
 

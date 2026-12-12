@@ -83,7 +83,6 @@ class Simulation(threading.Thread, Saveable):
 		"on_player_nation_changed": "callback into the UI (set by Game)",
 		"debug_sink": "callback into the debug console",
 		"equipment_types": "static catalog from equipment.csv, loaded by every new game",
-		"_blocked_cache": "cache of blocked_for(), rebuilt on demand",
 	}
 
 	def save_key(self):
@@ -97,9 +96,6 @@ class Simulation(threading.Thread, Saveable):
 			self.pause()
 		else:
 			self.resume()
-
-	def after_load(self, ctx):
-		self.__dict__.pop("_blocked_cache", None)
 
 	def __init__(self, nation_manager, game_map, armies, trains=None, tick_seconds: float = 1.0, speed_multiplier: float = 1.0, equipment_types=None, player_nation="URU"):
 		super().__init__(daemon=True)

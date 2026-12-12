@@ -249,8 +249,8 @@ def test_not_saved_fields_are_rebuilt_after_loading(played):
     original, _, loaded, _ = played
     for obj in saved_objects(loaded):
         for name in type(obj).not_saved():
-            if name.startswith("_blocked") or name in ("debug_sink", "on_player_nation_changed"):
-                continue           # created on demand / set by the UI
+            if name in ("debug_sink", "on_player_nation_changed"):
+                continue           # set by the UI
             if isinstance(obj, Simulation) and not hasattr(original, name):
                 continue
             assert hasattr(obj, name), f"{type(obj).__name__}.{name} missing after load"
@@ -388,9 +388,12 @@ def test_events_round_trip(played):
 
 def test_ai_round_trip(played):
     original, data, loaded, _ = played
-    for kind in ("nation_ai", "army_ai", "government_ai", "war_planner"):
+    for kind in ("nation_ai", "army_ai", "government_ai"):
         assert entities(data, kind), f"no {kind} in the save"
         assert entities(data, kind) == entities(snapshot(loaded), kind)
+    planners = [ai.army.planner for ai in loaded.nation_ais.values() if ai.army.planner is not None]
+    assert planners and all(p.sim is loaded and p._dist_cache == {} for p in planners)
+    assert any(p.plan for p in planners)
 
 
 def test_map_round_trip(played):
@@ -498,3 +501,15 @@ def test_autosaves_keep_the_last_three(played, tmp_path):
     kept = sorted(p.name for p in tmp_path.glob("autosave_*"))
     assert len(kept) == 3
     assert kept[-1].startswith(f"autosave_{game.current_year:04d}-05")
+
+
+def test_the_players_war_planner_is_saved_with_the_ai_ones(played):
+    # AIARMY on: the player's army gets a WarPlanner of its own, beside the AI nations' planners.
+    _, data, _, _ = played
+    game = load_fresh(data)
+    game.ai_commands_player_army = True
+    tick(game, 48)
+    assert game.player_war_planner.tag == game.player_nation
+    again = load_fresh(snapshot(game))
+    assert again.ai_commands_player_army and again.player_war_planner.sim is again
+    assert again.player_war_planner.plan == game.player_war_planner.plan
