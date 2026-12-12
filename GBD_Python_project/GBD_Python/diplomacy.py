@@ -758,7 +758,7 @@ class DiplomacyManager(Saveable):
             self._revert_occupations(war)
             war.active = False
             war.ended = self._date()
-            war.terms = terms
+            war.terms = list(terms)          # its own copy: the treaty log keeps another
             for entry in self.influence:
                 if entry["intervened"] == war.id:
                     entry["intervened"] = None
@@ -770,7 +770,7 @@ class DiplomacyManager(Saveable):
             self.counters.pop(war.id, None)
             labels = ", ".join(TERMS[t]["label"] for t in terms) or "white peace"
             text = f"Peace in the {war.name} ({labels}). {text}"
-            self.treaties.append((self._date(), war.name, terms, text))
+            self.treaties.append((self._date(), war.name, list(terms), text))
             for side_tag in set(war.side_a + war.side_b):
                 self._log(side_tag, text)
         return text

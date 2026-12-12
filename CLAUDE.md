@@ -130,7 +130,8 @@ Built in `savegame.py`, with Save and Load buttons beside the window tabs (`save
 - A `.gbs` is `GBS\0`, a short JSON header (date, nation, when saved) for the Load list, then the save as gzipped JSON with a `save_version`.
 
 - Every simulation class inherits `Saveable`: everything in `vars(obj)` is saved except what its `NOT_SAVED = {"field": "reason"}` lists. Shared objects (units, people, trains, provinces, nations, wars, battles, the managers) are saved once and named by kind and id elsewhere.
-- Something that can't be saved (a lock, a lambda, a pygame surface) or a list or object reachable from two places makes the save fail with the path to it, so nothing is lost quietly. Fix it by making it saveable or listing it in NOT_SAVED and rebuilding it in `after_load`.
+- Something that can't be saved (a lock, a lambda, a pygame surface) makes the save fail with the path to it, so nothing is lost quietly. A list or object reachable from two places fails the tests (strict), but a player's save writes it as two copies and prints `[save] warning: ...`, so the player can always save. Fix a warning by copying the value where it is stored twice, making it an entity, or listing one place in NOT_SAVED and rebuilding it in `after_load`.
+- A save names its classes by module; the loader imports the game's modules it needs (`savegame.GAME_MODULES`), since some (warAI) are only imported once used. `tests/data/autosave_1904-09-01.gbs` is a real autosave the tests load and play on.
 - Static data (map polygons, CSV and JSON catalogs) isn't saved: a load swaps the state into the running game, which keeps its own. A failed load leaves the game as it was.
 - The `random` state is saved, so a loaded game plays on exactly as the original would (tested in `tests/test_save_load.py`). Code must not let the order of a set decide anything: iterate it sorted.
 

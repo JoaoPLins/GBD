@@ -33,6 +33,7 @@ a game built the normal way, and keeps that game's static data.
 """
 
 import gzip
+import importlib
 import json
 import os
 import sys
@@ -145,6 +146,23 @@ class Saveable:
         return obj
 
 
+# The game modules that hold saved classes. A save may name a class whose module the running game
+# hasn't imported yet (warAI is imported only once a war needs it), so the loader imports it.
+GAME_MODULES = ("ai", "combat", "diplomacy", "events", "gameMap", "incursions", "morale", "nations",
+                "people", "politics", "prisoners", "provinces", "simulation", "units", "warAI")
+
+
+def find_class(name):
+    """The Saveable class a save names ("module.Class"), or None if the game has no such class."""
+    cls = _CLASSES.get(name)
+    if cls is None and isinstance(name, str) and "." in name:
+        module = name.rsplit(".", 1)[0]
+        if module in GAME_MODULES:
+            importlib.import_module(module)
+            cls = _CLASSES.get(name)
+    return cls
+
+
 def class_name(cls):
     return f"{cls.__module__}.{cls.__qualname__}"
 
@@ -161,7 +179,11 @@ _SCALARS = (bool, int, float, str, type(None))
 class SaveContext:
     """Turns objects into plain data, collecting the entities met on the way."""
 
-    def __init__(self):
+    def __init__(self, strict=True):
+        # strict: a value reachable from two places is an error (tests). Not strict (the game's
+        # own saves): it is written as a copy and noted in `warnings`, so a player can always save.
+        self.strict = strict
+        self.warnings = []
         self.entities = {}          # (kind, key) -> object
         self.entity_data = {}       # kind -> {key: {"cls": ..., "f": ...}}
         self._queue = deque()
@@ -171,6 +193,10 @@ class SaveContext:
     def _met(self, value, path):
         first = self._seen.get(id(value))
         if first is not None:
+            if not self.strict:
+                self.warnings.append(f"{type(value).__name__} reachable from both {first} and {path}; "
+                                     f"saved as two copies")
+                return
             raise SaveError(
                 f"{type(value).__name__} reachable from both {first} and {path}: after loading "
                 f"they would be two separate copies. Make it an entity (SAVE_KIND) or leave one "
@@ -250,20 +276,21 @@ class SaveContext:
 
 
 def collect_entities(root):
-    """Every entity reachable from root, as {(kind, key): object}."""
-    ctx = SaveContext()
+    """Every entity reachable from root, as {(kind, key): object}. Only gathers: never strict."""
+    ctx = SaveContext(strict=False)
     ctx.ref(root, "root")
     ctx.drain()
     return ctx.entities
 
 
-def build_save(sim, extra=None):
-    """The whole game as plain data (call while holding sim.state_lock)."""
-    ctx = SaveContext()
+def build_save(sim, extra=None, strict=True, warnings=None):
+    """The whole game as plain data (call while holding sim.state_lock). With strict=False a
+    value shared by two places is saved as two copies and described in `warnings` (a list)."""
+    ctx = SaveContext(strict=strict)
     root = ctx.ref(sim, "sim")
     ctx.drain()
     version, internal, gauss = random.getstate()
-    return {
+    data = {
         "save_version": SAVE_VERSION,
         "meta": {
             "date": [sim.current_year, sim.current_month, sim.current_day, sim.current_hour],
@@ -275,6 +302,9 @@ def build_save(sim, extra=None):
         "entities": ctx.entity_data,
         "extra": ctx.encode(extra or {}, "extra"),
     }
+    if warnings is not None:
+        warnings.extend(ctx.warnings)
+    return data
 
 
 # --- Loading --------------------------------------------------------------------------------
@@ -309,7 +339,7 @@ class LoadContext:
                 raise SaveError(f"{path}: the save names {kind} {key!r}, which it doesn't contain")
             return obj
         if "$obj" in value:
-            cls = _CLASSES.get(value["$obj"])
+            cls = find_class(value["$obj"])
             if cls is None:
                 raise SaveError(f"{path}: unknown class {value['$obj']} in the save")
             obj = self.new(cls)
@@ -388,7 +418,7 @@ def load_into(sim, data):
         plan = []
         for kind, items in entities.items():
             for key, item in items.items():
-                cls = _CLASSES.get(item.get("cls"))
+                cls = find_class(item.get("cls"))
                 if cls is None:
                     raise SaveError(f"The save has a {item.get('cls')}, which this game doesn't know.")
                 if (kind, key) == (root_kind, root_key):
@@ -567,10 +597,15 @@ def read_save(path):
         raise SaveError(f"{path.name} could not be read ({error}).") from error
 
 
-def save_game(sim, path, extra=None):
-    """Write the game to path. Holds the simulation lock while it takes the snapshot."""
+def save_game(sim, path, extra=None, strict=False):
+    """Write the game to path. Holds the simulation lock while it takes the snapshot.
+    Not strict by default: a player's save never fails over a shared list (see build_save);
+    each one is printed as a warning so it can be fixed in the code."""
+    warnings = []
     with sim.state_lock:
-        data = build_save(sim, extra)
+        data = build_save(sim, extra, strict=strict, warnings=warnings)
+    for warning in warnings:
+        print(f"[save] warning: {warning}")
     return write_save(data, path)
 
 

@@ -13,7 +13,9 @@ import io
 import json
 import os
 import random
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -577,3 +579,63 @@ def test_the_load_list_has_saves_and_autosaves_newest_first(played, tmp_path):
     listed = savegame.list_saves(tmp_path)
     assert listed == [auto, first]
     assert savegame.is_autosave(auto) and not savegame.is_autosave(first)
+
+
+# --- Found in play -----------------------------------------------------------------------------
+
+def test_a_game_saves_after_peace_is_made(played):
+    # The peace stored one terms list in both the war and the treaty log: saving failed after it.
+    _, data, _, _ = played
+    game = load_fresh(data)
+    war = next(w for w in game.wars if w.kind == "civil" and w.active)
+    quiet(game.diplomacy.make_peace, war, "URU", ["we_surrender", "amnesty"])
+    assert not war.active
+    after_peace = snapshot(game)                       # strict: raises if anything is shared
+    again = load_fresh(after_peace)
+    assert differences(after_peace, snapshot(again)) == []
+
+
+def test_a_real_autosave_loads_and_saves_through_the_peace_that_broke_saving():
+    """A player's autosave (1 Sep 1904); on 7 Sep the Blancos surrender and saving used to fail."""
+    state = random.getstate()
+    try:
+        data = savegame.read_save(Path(__file__).parent / "data" / "autosave_1904-09-01.gbs")
+        game = build_sim()
+        quiet(savegame.load_into, game, data)
+        assert (game.current_day, game.current_month, game.current_year) == (1, 9, 1904)
+        game.resume()
+        while (game.current_month, game.current_day, game.current_hour) < (9, 9, 23):
+            tick(game, 1)
+        assert not any(w.active for w in game.wars) and game.diplomacy.treaties
+        saved = snapshot(game)                         # strict
+        assert differences(saved, snapshot(load_fresh(saved))) == []
+    finally:
+        random.setstate(state)
+
+
+def test_a_save_names_classes_the_running_game_has_not_imported_yet(played, monkeypatch):
+    # warAI is imported only once a war needs a planner; a save made later must still load
+    # into a game that was just started.
+    _, data, _, _ = played
+    game = load_fresh(data)
+    classes = {k: v for k, v in savegame._CLASSES.items() if not k.startswith("warAI.")}
+    monkeypatch.setattr(savegame, "_CLASSES", classes)
+    monkeypatch.delitem(sys.modules, "warAI", raising=False)
+    quiet(savegame.load_into, game, copy.deepcopy(data))
+    assert any(ai.army.planner is not None for ai in game.nation_ais.values())
+
+
+def test_a_players_save_never_fails_over_a_shared_list(played, tmp_path):
+    # Tests are strict about values shared by two places; the game's own saves write a copy
+    # and print a warning, so the player can always save.
+    _, data, _, _ = played
+    game = load_fresh(data)
+    first, second = list(game._all_units())[:2]
+    second.officers = first.officers
+    with pytest.raises(SaveError, match="two separate copies"):
+        savegame.build_save(game)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        path = savegame.save_game(game, savegame.save_path("lenient", tmp_path))
+    assert path.exists() and "[save] warning" in out.getvalue()
+    quiet(savegame.load_game, game, path)
