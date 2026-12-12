@@ -238,8 +238,10 @@ def test_every_saveable_class_is_checked_by_the_scenario(played):
     # Field coverage only checks classes the scenario has objects of; make sure that's all of them.
     original, _, _, _ = played
     met = {savegame.class_name(type(obj)) for obj in saved_objects(original)}
-    game_classes = {name for name, cls in savegame.saveable_classes().items()
-                    if not name.startswith(("test_", "conftest"))}
+    # (Some tests also import the game as the GBD_Python package: those are second copies of the
+    # same classes, which the game itself never uses.)
+    game_classes = {name for name in savegame.saveable_classes()
+                    if not name.startswith(("test_", "conftest", "GBD_Python."))}
     assert game_classes - met == set()
 
 

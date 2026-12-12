@@ -198,13 +198,13 @@ class SaveContext:
         if isinstance(value, tuple):
             return {"$t": [self.encode(v, f"{path}[{i}]", by_value) for i, v in enumerate(value)]}
         if isinstance(value, frozenset):
-            return {"$fset": [self.encode(v, f"{path}{{}}", by_value) for v in value]}
+            return {"$fset": self._set_items(value, path, by_value)}
         if not by_value and isinstance(value, (list, dict, set, deque)):
             self._met(value, path)
         if isinstance(value, list):
             return [self.encode(v, f"{path}[{i}]", by_value) for i, v in enumerate(value)]
         if isinstance(value, set):
-            return {"$set": [self.encode(v, f"{path}{{}}", by_value) for v in value]}
+            return {"$set": self._set_items(value, path, by_value)}
         if isinstance(value, deque):
             return {"$deque": [self.encode(v, f"{path}[]", by_value) for v in value], "maxlen": value.maxlen}
         if isinstance(value, defaultdict):
@@ -219,6 +219,13 @@ class SaveContext:
             return {"$map": self._pairs(value, path, by_value)}
         raise SaveError(f"{path}: can't save a {type(value).__module__}.{type(value).__name__}. "
                         f"Make the class Saveable or list the field in NOT_SAVED.")
+
+    def _set_items(self, items, path, by_value):
+        # A set's order depends on its history, which a rebuilt set doesn't share: write it
+        # sorted so the same set always saves the same way. (The game itself must not depend
+        # on a set's order; combat.py iterates its sets sorted.)
+        encoded = [self.encode(v, f"{path}{{}}", by_value) for v in items]
+        return sorted(encoded, key=lambda v: json.dumps(v, sort_keys=True))
 
     def _pairs(self, mapping, path, by_value):
         return [[self.encode(k, f"{path}{{key}}", by_value), self.encode(v, f"{path}[{k!r}]", by_value)]
