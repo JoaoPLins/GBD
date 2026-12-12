@@ -1,6 +1,7 @@
 import random
 
 from equipment import add_stock, remove_stock
+from savegame import Saveable
 
 BUILDING_NAMES = {
     1: "Port", 2: "Shipyard", 3: "Civil industry", 4: "Farm", 5: "Army base", 6: "Airbase",
@@ -13,7 +14,7 @@ MILITARY_INDUSTRY_POINTS = 15000
 
 
 
-class building:
+class building(Saveable):
     def __init__(self,building_id,building_type,province_id):
         self.building_id = building_id
         self.building_type = building_type
@@ -168,7 +169,12 @@ class building:
             #mine 
             pass
 
-class Province:
+class Province(Saveable):
+    SAVE_KIND = "province"
+
+    def save_key(self):
+        return str(self.province_id)
+
     def __init__(self,province_id,name,owner,controller,iswater,iscoastal,terrain):
         
         #comes from mapdata 

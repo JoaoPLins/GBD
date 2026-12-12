@@ -29,6 +29,7 @@ again (that would restart its mobilization). The player's own army is never move
 the debug console's AIARMY is on.
 """
 from collections import deque
+from savegame import Saveable
 
 FIELD_TYPES_EXCLUDED = (4, 5, 6)    # supply columns, HQs, militia guards
 GATHER_SHARE = 0.7                  # share of the field army at staging before it advances
@@ -48,7 +49,16 @@ HUNGRY_SHARE = 0.75                 # what a hungry unit counts for, ours or the
 ARTILLERY = 3                       # unit type of guns: they shell the target from staging
 
 
-class WarPlanner:
+class WarPlanner(Saveable):
+    SAVE_KIND = "war_planner"
+    NOT_SAVED = {"_dist_cache": "hop distances for one plan; run() clears it before every plan"}
+
+    def save_key(self):
+        return str(self.tag)
+
+    def after_load(self, ctx):
+        self._dist_cache = {}
+
     def __init__(self, simulation, tag):
         self.sim = simulation
         self.tag = tag

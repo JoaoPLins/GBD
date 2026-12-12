@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from equipment import add_stock, remove_stock
+from savegame import Saveable
 
 #totalUnits = 0
 
@@ -10,8 +11,10 @@ from equipment import add_stock, remove_stock
 LOGISTICS_SOLDIER_CARRY = 30
 
 
-class Unit:
+class Unit(Saveable):
     """Represents a single military unit."""
+    SAVE_KIND = "unit"
+
     
     def __init__(self, unit_id, name, nation, location, home, army, soldiers, type_of_unit, leader_id, reserve, logistics, suply, status):
         """
@@ -566,7 +569,9 @@ class NavyUnits:
         self.counter = 0
     
     
-class trainUnits:
+class trainUnits(Saveable):
+    SAVE_KIND = "train"
+
 
     def __init__(self, id, health, speed, lvl, location, nation, status=0, loaded_units=None):
         self.id = id
@@ -705,7 +710,7 @@ class trainUnits:
         return self.troopsCapacity
     
 
-class UnitGroup:
+class UnitGroup(Saveable):
     """Represents a group/army of units that can be managed together."""
     
     def __init__(self, group_id, nation):

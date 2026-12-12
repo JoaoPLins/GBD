@@ -3,8 +3,36 @@ import csv
 from collections import deque
 from shapely.geometry import Point, Polygon
 from provinces import Province
+from savegame import Saveable
 
-class Map():
+class Map(Saveable):
+    SAVE_KIND = "map"
+    NOT_SAVED = {
+        "provinces": "static map data from provinces.geojson (polygons, neighbours, centers); "
+                     "its changing keys (owner, controller) are saved as $extra.province_data",
+        "_province_index": "index of provinces by id, rebuilt from it",
+        "_province_objects_index": "index of provinceObjects by id, rebuilt from it",
+    }
+    # Keys of a province dict that come from the map files and never change.
+    STATIC_PROVINCE_KEYS = ("polygons", "nearby_provinces", "center")
+
+    def save_key(self):
+        return "map"
+
+    def save_extra(self):
+        return {"province_data": {
+            str(p["id"]): {k: v for k, v in p.items() if k not in self.STATIC_PROVINCE_KEYS}
+            for p in self.provinces}}
+
+    def load_extra(self, extra, ctx):
+        for key, values in extra.get("province_data", {}).items():
+            province = self._province_index.get(int(key))
+            if province is not None:
+                province.update(values)
+
+    def after_load(self, ctx):
+        self._province_objects_index = {p.province_id: p for p in self.provinceObjects}
+
     def __init__(self, center_x, center_y):
         self.center_x = center_x
         self.center_y = center_y
@@ -366,7 +394,24 @@ class Map():
         return []
     
 
-class Rails: 
+class Rails(Saveable):
+    SAVE_KIND = "rails"
+    NOT_SAVED = {
+        "_rail_index": "index of rails by id, rebuilt from rails",
+        "_province_rail_index": "index of rail ids by province, rebuilt from rails",
+    }
+
+    def save_key(self):
+        return "rails"
+
+    def after_load(self, ctx):
+        self._rail_index = {}
+        self._province_rail_index = {}
+        for rail in self.rails:
+            self._rail_index[rail["id"]] = rail
+            for province_id in rail["points"]:
+                self._province_rail_index.setdefault(province_id, []).append(rail["id"])
+
     def __init__(self):
         self.rails = []
         self._rail_index = {}

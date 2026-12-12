@@ -20,6 +20,7 @@ from guards import place_guard_units
 import lifecycle
 import ranks
 from units import UnitGroup, create_unit
+from savegame import Saveable
 
 # Appointing or relieving a commander is something your character does: it costs action points.
 COMMAND_CHANGE_AP = 1
@@ -70,8 +71,35 @@ REBEL_SUPPORT_TO_FLIP = 60
 # Every month a rising holds a province, this share of the party's supporters there volunteers.
 VOLUNTEER_RATE = 0.003
 
-class Simulation(threading.Thread):
+class Simulation(threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
+	SAVE_KIND = "sim"
+	NOT_SAVED = {
+		**{name: "threading.Thread internals; the thread is the running game's, not the save's"
+		   for name in vars(threading.Thread())},
+		"_state_lock": "a threading.RLock: belongs to the running game",
+		"_stop_event": "threading.Event for shutting the thread down",
+		"_pause_event": "threading.Event; the pause state is saved as $extra.paused",
+		"on_player_nation_changed": "callback into the UI (set by Game)",
+		"debug_sink": "callback into the debug console",
+		"equipment_types": "static catalog from equipment.csv, loaded by every new game",
+		"_blocked_cache": "cache of blocked_for(), rebuilt on demand",
+	}
+
+	def save_key(self):
+		return "sim"
+
+	def save_extra(self):
+		return {"paused": self.is_paused()}
+
+	def load_extra(self, extra, ctx):
+		if extra.get("paused"):
+			self.pause()
+		else:
+			self.resume()
+
+	def after_load(self, ctx):
+		self.__dict__.pop("_blocked_cache", None)
 
 	def __init__(self, nation_manager, game_map, armies, trains=None, tick_seconds: float = 1.0, speed_multiplier: float = 1.0, equipment_types=None, player_nation="URU"):
 		super().__init__(daemon=True)
@@ -2784,7 +2812,12 @@ class Simulation(threading.Thread):
 		for manager in self.logistic_man:
 			manager.routine()
 
-class logisticsManager:
+class logisticsManager(Saveable):
+	SAVE_KIND = "logistics"
+
+	def save_key(self):
+		return str(self.nation)
+
 	
 	# Units ask for ammo once they have spent this share of a full load.
 	AMMO_REQUEST_SHARE = 0.25

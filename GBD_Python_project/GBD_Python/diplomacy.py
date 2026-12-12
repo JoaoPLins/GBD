@@ -30,6 +30,7 @@ from pathlib import Path
 
 from events import Event, EventOption
 from politics import DEFAULT_POLITICS_JSON
+from savegame import Saveable
 
 MAJOR, MINOR = "major", "minor"
 
@@ -95,7 +96,12 @@ def _clip(value, low, high):
     return max(low, min(high, value))
 
 
-class DiplomacyManager:
+class DiplomacyManager(Saveable):
+    SAVE_KIND = "diplomacy"
+
+    def save_key(self):
+        return "diplomacy"
+
     def __init__(self, simulation):
         self.sim = simulation
         self.influence = []          # dicts: nation, major, backs, influence, base, threshold, intervened

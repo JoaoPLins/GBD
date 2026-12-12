@@ -1,6 +1,7 @@
 import csv
 import random
 from pathlib import Path
+from savegame import Saveable
 
 DEFAULT_NAMES_CSV = Path(__file__).resolve().parent.parent / "QgizFiles" / "names.csv"
 # Share of generated people who are women. Not historical accuracy, just some variety.
@@ -33,7 +34,17 @@ def load_names(csv_path=DEFAULT_NAMES_CSV):
                 names.setdefault(language, {"first": [], "first_f": [], "family": []})[kind].append(name)
     return names
 
-class PeopleManager:
+class PeopleManager(Saveable):
+    SAVE_KIND = "people"
+    NOT_SAVED = {"names": "static name lists from names.csv, loaded by every new game"}
+
+    def save_key(self):
+        return "people"
+
+    def after_load(self, ctx):
+        if ctx.created(self):
+            self.names = load_names()
+
     def __init__(self):
         #self.people = {} # dictionary to store people objects with their id think it might be useful? not sure yet. crossed out cuz it might just be a waste of space.
         self.people_list = [0] # list to store people objects for easy access and iteration
@@ -281,7 +292,9 @@ class PeopleManager:
         # this will be called every month to simulate the people, for now it just calls the simulate_people method, but we can add more logic here later if needed.
         return random.randint(1, 100) # for now just return a random number, this will be used to determine the outcome of certain actions and events in the game, based on the person's skills, loyalty, influence, and other factors.
 
-class People:
+class People(Saveable):
+    SAVE_KIND = "person"
+
     def __init__(self, id,name,familyName,birthday,month,alive,nation,home,party,loyalty,influence,type,Personality):
         '''
         Args
