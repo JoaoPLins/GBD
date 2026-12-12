@@ -1942,6 +1942,17 @@ class Simulation(threading.Thread):
 
 	# --- Wars ---------------------------------------------------------------
 
+	def player_commands(self, unit):
+		"""Does the player command this unit? Their own nation's units, and when they play a
+		nation with states (BRA), the states' units too (those march with the parent)."""
+		nation = getattr(unit, "nation", None)
+		if not nation:
+			return False
+		if nation == self.player_nation:
+			return True
+		return (self._get_root_nation_tag(self.player_nation) == self.player_nation
+				and self._get_root_nation_tag(nation) == self.player_nation)
+
 	def at_war(self, tag_a, tag_b):
 		"""True when the two nations (or their parent nations) are on opposite sides of an active war."""
 		a, b = self._get_root_nation_tag(tag_a), self._get_root_nation_tag(tag_b)

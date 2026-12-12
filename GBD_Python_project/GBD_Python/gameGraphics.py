@@ -1021,7 +1021,7 @@ class Graphics:
 
     def can_edit_unit_status(self, unit) -> bool:
         """Return True when status controls should be shown for the unit."""
-        return unit is not None and self._is_player_side_nation(getattr(unit, "nation", None))
+        return unit is not None and self.player_commands(unit)
 
     def get_unit_status_option_at_point(self, sx: int, sy: int) -> Optional[int]:
         """Return the status code for a clicked dropdown item, if any."""
@@ -1578,8 +1578,15 @@ class Graphics:
 
         return same_province_units[0]
 
+    def player_commands(self, unit) -> bool:
+        sim = getattr(self.game, "simulation", None)
+        if sim is None:
+            return self._is_player_side_nation(getattr(unit, "nation", None))
+        return sim.player_commands(unit)
+
     def get_units_in_screen_rect(self, selection_rect: pygame.Rect):
-        """Return visible units whose markers intersect the given screen-space rectangle."""
+        """Return the player's units whose markers intersect the given screen-space rectangle
+        (a box selects only units the player can give orders to)."""
         if selection_rect.width <= 0 or selection_rect.height <= 0:
             return []
 
@@ -1591,7 +1598,7 @@ class Graphics:
                 continue
 
             unit = self._find_unit_by_id(unit_id)
-            if unit is None or unit_id in found_ids:
+            if unit is None or unit_id in found_ids or not self.player_commands(unit):
                 continue
 
             found_units.append(unit)

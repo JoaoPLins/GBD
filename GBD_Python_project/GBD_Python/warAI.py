@@ -136,10 +136,11 @@ class WarPlanner:
         """Our fighting units, never the player's own (unless the debug console's AIARMY is on)."""
         root = self._root(self.tag)
         sim = self.sim
-        player = None if getattr(sim, "ai_commands_player_army", False) else getattr(sim, "player_nation", None)
+        ai_army = getattr(sim, "ai_commands_player_army", False)
         return [u for u in sim._all_units()
                 if self._root(u.nation) == root and getattr(u, "soldiers", 0) > 0
-                and getattr(u, "type", None) not in FIELD_TYPES_EXCLUDED and u.nation != player]
+                and getattr(u, "type", None) not in FIELD_TYPES_EXCLUDED
+                and (ai_army or not sim.player_commands(u))]
 
     def hungry(self, unit):
         combat = getattr(self.sim, "combat", None)

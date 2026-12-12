@@ -189,3 +189,28 @@ def test_the_war_ai_counts_hungry_enemies_for_less(sim):
     for unit in sim.get_unit_by_location(province):
         unit.out_of_supply = True
     assert planner.defense(province, {"BLA"}) < fed
+
+
+def test_the_player_commands_their_own_units_and_their_states(sim):
+    unit = lambda tag: type("U", (), {"nation": tag})()
+    sim.player_nation = "URU"
+    assert sim.player_commands(unit("URU")) and not sim.player_commands(unit("ARG"))
+    sim.player_nation = "BRA"                       # a nation with states: RGS marches with it
+    assert sim.player_commands(unit("RGS")) and sim.player_commands(unit("BRA"))
+    sim.player_nation = "RGS"                       # a state: the rest of Brazil is the AI's
+    assert sim.player_commands(unit("RGS")) and not sim.player_commands(unit("BRA"))
+
+
+def test_a_box_selects_only_the_players_units(sim):
+    import pygame
+    graphics = type("G", (), {})()
+    from gameGraphics import Graphics
+    mine = next(u for u in sim._all_units() if u.nation == sim.player_nation)
+    theirs = next(u for u in sim._all_units() if sim._get_root_nation_tag(u.nation) != sim.player_nation)
+    graphics.game = type("Game", (), {"simulation": sim, "armies": sim.armies})()
+    graphics._unit_draw_order = [mine.id, theirs.id]
+    graphics._unit_screen_rects = {mine.id: pygame.Rect(0, 0, 10, 10), theirs.id: pygame.Rect(5, 5, 10, 10)}
+    graphics._find_unit_by_id = lambda unit_id: sim._find_unit_by_id(unit_id)
+    graphics.player_commands = lambda unit: Graphics.player_commands(graphics, unit)
+    found = Graphics.get_units_in_screen_rect(graphics, pygame.Rect(0, 0, 20, 20))
+    assert [u.id for u in found] == [mine.id]

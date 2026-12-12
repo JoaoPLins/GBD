@@ -245,11 +245,12 @@ class IncursionManager:
     def _send_troops(self, host, province_id):
         """The host's AI marches its fighting units close by on the incursion."""
         near = self._within(province_id, ATTACK_HOPS)
-        player = None if getattr(self.sim, "ai_commands_player_army", False) else self.sim.player_nation
+        ai_army = getattr(self.sim, "ai_commands_player_army", False)
         moved = 0
         combat = getattr(self.sim, "combat", None)
         for unit in self.sim._all_units():
-            if (self._root(unit.nation) != host or unit.nation == player or unit.location not in near
+            if (self._root(unit.nation) != host or (not ai_army and self.sim.player_commands(unit))
+                    or unit.location not in near
                     or unit.location == province_id or getattr(unit, "type", None) not in (1, 2, 3)
                     or getattr(unit, "soldiers", 0) <= 0):
                 continue

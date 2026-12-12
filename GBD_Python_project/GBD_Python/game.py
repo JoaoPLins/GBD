@@ -170,7 +170,7 @@ class Game:
             return False
         selected_ids = list(getattr(self, "unit_multi_selected", [])) or [self.unit_selected]
         columns = [self.graphics.get_unit_by_id(i) for i in selected_ids]
-        columns = [c for c in columns if c is not None and c.id != target.id]
+        columns = [c for c in columns if c is not None and c.id != target.id and self.simulation.player_commands(c)]
         if not columns or any(getattr(c, "type", None) != 4 for c in columns):
             return False
         messages = []
@@ -188,7 +188,7 @@ class Game:
         with self.simulation._state_lock:
             for unit_id in selected_ids:
                 unit = self.graphics.get_unit_by_id(unit_id)
-                if unit is None:
+                if unit is None or not self.simulation.player_commands(unit):
                     continue
                 ok, text = combat.order_bombard(unit.id, province_id)
                 if not ok:
@@ -745,6 +745,8 @@ class Game:
                                     failed_ids.append(unit_id)
                                     continue
 
+                                if not self.simulation.player_commands(unit):
+                                    continue           # someone else's unit: look, don't touch
                                 if unit.status in (0, 11, 13):
                                     blocked_ids.append(unit.id)
                                     continue
