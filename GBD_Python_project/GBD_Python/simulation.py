@@ -139,6 +139,7 @@ class Simulation(threading.Thread):
 		self.morale = MoraleManager(self)
 		self.prisons = PrisonManager(self)
 		self.incursions = IncursionManager(self)
+		self.demobilizing = {}          # unit id -> status it takes when it reaches home (demobilize)
 		self.diplomacy = DiplomacyManager(self).load()
 		self.nation_ais = create_nation_ais(self)
 
@@ -559,6 +560,7 @@ class Simulation(threading.Thread):
 				del self.moviment_time[timer_idx]
 				unit.status = 1
 				unit.counter = 0
+				self._demobilized_home(unit)
 				return False
 
 			next_province_id = movement[1]
@@ -607,6 +609,7 @@ class Simulation(threading.Thread):
 				del self.moviment_time[timer_idx]
 				unit.status = 1
 				unit.counter = 0
+				self._demobilized_home(unit)
 			else:
 				self.moviment_time[timer_idx][1] = self._movement_ticks_for_unit(unit)
 
@@ -1942,6 +1945,88 @@ class Simulation(threading.Thread):
 
 	# --- Wars ---------------------------------------------------------------
 
+	# --- Demobilization ----------------------------------------------------------------------
+
+	def command_units(self, hq):
+		"""The HQ and every unit under it, all the way down."""
+		found, stack, seen = [], [hq], set()
+		while stack:
+			unit = stack.pop(0)
+			if unit is None or unit.id in seen:
+				continue
+			seen.add(unit.id)
+			found.append(unit)
+			stack.extend(self.oob_children(unit))
+		return found
+
+	def quarters_capacity(self, province_id):
+		"""Soldiers the province's army bases and forts can quarter."""
+		province = self.game_map.get_province_object_by_id(province_id)
+		return sum(int(getattr(b, "soldier_capacity", 0) or 0) for b in getattr(province, "buildings", []) or [])
+
+	def can_demobilize(self, hq):
+		"""(may demobilize, why not): the player's HQ, at peace."""
+		if hq is None or getattr(hq, "type", None) != 5:
+			return False, "Only a headquarters can stand its command down."
+		if not self.player_commands(hq):
+			return False, "That isn't our command."
+		root = self._get_root_nation_tag(hq.nation)
+		if any(w.active and w.sides_of(root) is not None for w in self.wars):
+			return False, "Only at peace."
+		return True, ""
+
+	def demobilize(self, hq_id):
+		"""Every unit under the HQ marches home. There militia secure the province; the others
+		are quartered in its army bases and forts, artillery first, as far as there is room,
+		and the rest go into reserve. Returns (ok, message)."""
+		with self._state_lock:
+			hq = self._find_unit_by_id(hq_id)
+			ok, why = self.can_demobilize(hq)
+			if not ok:
+				return False, why
+			units = [u for u in self.command_units(hq) if getattr(u, "home", None) is not None]
+			by_home = {}
+			for unit in units:
+				by_home.setdefault(unit.home, []).append(unit)
+			marching = quartered = reserve = 0
+			for home, group in by_home.items():
+				staying = [u for u in self._all_units() if u.location == home and u.status == 2
+						   and u not in group]
+				room = self.quarters_capacity(home) - sum(int(u.soldiers) for u in staying)
+				# Artillery takes the quarters first, then the rest (bigger units first).
+				group.sort(key=lambda u: (u.type != 3, -int(u.soldiers), str(u.id)))
+				for unit in group:
+					if unit.type == 6:
+						status = 7                      # militia secure their home province
+					elif int(unit.soldiers) <= room:
+						status, room = 2, room - int(unit.soldiers)
+						quartered += 1
+					else:
+						status = 0
+						reserve += 1
+					if unit.location == home:
+						self.demobilizing[unit.id] = status
+						self._demobilized_home(unit)
+					elif self.pathing(unit.id, home):
+						self.demobilizing[unit.id] = status
+						marching += 1
+			text = (f"{hq.name} stands down {len(units)} units: {marching} march home, "
+					f"{quartered} quartered, {reserve} to reserve.")
+			self.politics.add_log(hq.nation, text)
+			return True, text
+
+	def _demobilized_home(self, unit):
+		"""A demobilizing unit that reached home takes its peace-time status."""
+		status = self.demobilizing.get(unit.id)
+		if status is None or unit.location != unit.home:
+			return
+		del self.demobilizing[unit.id]
+		mob = next((i for i, e in enumerate(self.mobilization_queue) if e and e[0] == unit.id), None)
+		if mob is not None:
+			del self.mobilization_queue[mob]
+		unit.counter = 0
+		unit.update_status(status)
+
 	def player_commands(self, unit):
 		"""Does the player command this unit? Only their own nation's units: playing Brazil
 		doesn't give them Rio Grande do Sul's."""
@@ -2276,6 +2361,7 @@ class Simulation(threading.Thread):
 			unit = self._find_unit_by_id(unit_id)
 			if unit is None:
 				return []
+			self.demobilizing.pop(unit_id, None)       # new orders: it no longer heads home to stand down
 
 			start_province_id = unit.location
 			if start_province_id == destination_province_id:

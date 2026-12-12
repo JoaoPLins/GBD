@@ -141,6 +141,9 @@ class HQWindow(LogisticsWindow):
     def relieve(self) -> None:
         self.message = self.simulation().relieve_commander(self.selected_id, by=self.player())
 
+    def demobilize(self, hq_id) -> None:
+        self.message = self.simulation().demobilize(hq_id)
+
     def toggle_commander_list(self) -> None:
         self.choosing_commander = not self.choosing_commander
         self.adding_officer = False
@@ -295,6 +298,14 @@ class HQWindow(LogisticsWindow):
             self._button(pygame.Rect(bx, y, w, line_h + 2), label, action, accent=accent, enabled=enabled)
             bx += w + 6
         y += line_h + 10
+        if getattr(unit, "type", None) == 5:
+            can, why = sim.can_demobilize(unit)
+            label = "Demobilize (all units under it go home)"
+            button = pygame.Rect(area.left, y, font.size(label)[0] + 20, line_h + 2)
+            self._button(button, label, lambda: self.demobilize(unit.id), accent=CANCEL_ACCENT, enabled=can)
+            self._text(why or "Guns quartered first, then the rest; reserve if no room.",
+                       (button.right + 8, y + 2), theme.PANEL_TEXT_DIM, width=area.right - button.right - 8)
+            y += line_h + 10
         if self.picking_parent:
             self._text("Click the unit it should answer to in the tree.", (area.left, y), GOOD, width=area.width)
             y += line_h

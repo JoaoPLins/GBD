@@ -43,6 +43,7 @@ One tick is one hour. Pause and several 3 speeds, maybe 4.
 - Quartered units take 72 hours to mobilize, other non-ready states 12, ready units leave at once.
 - Units march about 7 hours, rest 6, and move province by province.
 - The player sees the route, mobilization time left and arrival estimate _(proposed)_.
+- Demobilize (HQ window, on an HQ, at peace only): every unit under the HQ marches home. Militia secure their province; the others are quartered in the home's army bases and forts (artillery first, then bigger units) as far as there is room, and the rest go into reserve. New orders cancel it for that unit.
 
 ### Logistics
 
