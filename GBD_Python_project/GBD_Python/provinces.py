@@ -1,5 +1,16 @@
 import random
 
+from equipment import add_stock, remove_stock
+
+BUILDING_NAMES = {
+    1: "Port", 2: "Shipyard", 3: "Civil industry", 4: "Farm", 5: "Army base", 6: "Airbase",
+    7: "Military industry", 8: "Fuel industry", 9: "Fort", 10: "Warehouse", 11: "City center", 12: "Mine",
+}
+
+# Daily output of a level-1 building at 100% efficiency.
+CIVIL_INDUSTRY_SUPLY = 8000
+MILITARY_INDUSTRY_POINTS = 15000
+
 
 
 class building:
@@ -8,6 +19,7 @@ class building:
         self.building_type = building_type
         self.province_id = province_id
         self.health = 100
+        self.repair_wait = 0      # days before repairs start after a battle (combat.py)
         self.production = random.randint(50,100) #this is the production effitiency of the building, it will be used to calculate productionlevel of the buidling will depend on the charcter but for now it is not implemented.
         self.charcter_id = 0 #this will be the id of the one managing this building, they will influence the production of the building and the province,and the loyalty as well. but for now it is not implemented.
         self.building_level = 1 #this is the level of the building, it will influence the production of the building and the province, but for now it is not implemented.
@@ -17,6 +29,10 @@ class building:
 
         self.soldiers = 0 #this is the ammount of soldiers in the building, it will be used to calculate the recruitment and the defence of the province, but for now it is not implemented.
         self.ammo_storage = 0
+        # Equipment kept in this building, by equipment id: {equipment_id: count}.
+        self.equipment = {}
+        # Military industry: points put toward each equipment id that don't yet make a whole piece.
+        self.production_progress = {}
         self.suply_storage = 0
 
         if self.building_type == 5 : 
@@ -30,7 +46,40 @@ class building:
         if self.building_type == 10:
             self.storage_capacity = 1000 * self.building_level
         
-    def production_update(self):
+    @property
+    def name(self):
+        return BUILDING_NAMES.get(self.building_type, f"Building {self.building_type}")
+
+    def production_factor(self):
+        # A shelled building makes less until it is repaired (combat.CombatManager.repair_buildings).
+        return self.building_level * (self.production / 100) * (getattr(self, "health", 100) / 100)
+
+    def military_output_points(self):
+        """Military industry output per day, shared between ammo and equipment."""
+        if self.building_type != 7:
+            return 0
+        return int(MILITARY_INDUSTRY_POINTS * self.production_factor())
+
+    def produce_equipment(self, mix, equipment_types):
+        """Turn this factory's equipment share of the day into pieces; returns {id: pieces made}.
+
+        mix is {equipment_id: percent}. Points that don't yet make a whole piece carry over."""
+        made = {}
+        points = self.military_output_points()
+        for equipment_id, percent in mix.items():
+            item = equipment_types.get(equipment_id)
+            if item is None or percent <= 0 or points <= 0:
+                continue
+            cost = max(1, item.cost)
+            progress = self.production_progress.get(equipment_id, 0) + points * percent // 100
+            pieces = progress // cost
+            self.production_progress[equipment_id] = progress - pieces * cost
+            if pieces:
+                add_stock(self.equipment, equipment_id, pieces)
+                made[equipment_id] = pieces
+        return made
+
+    def production_update(self, ammo_percent=100):
         # Keep production as a multiplier in [0.5, 1.0] with current random setup.
         production_factor = self.building_level * (self.production / 100)
 
@@ -46,8 +95,8 @@ class building:
             # farm produces food directly
             produced_food = int(50 * production_factor)
         elif self.building_type == 7:
-            # military industry produces ammo that is stored in this building
-            self.ammo_storage += int(15000 * production_factor)
+            # military industry: its ammo share of the day is stored in this building
+            self.ammo_storage += self.military_output_points() * ammo_percent // 100
         elif self.building_type == 8:
             # fuel industry produces fuel directly
             produced_fuel = int(500 * production_factor)
@@ -164,6 +213,8 @@ class Province:
         self.fuel = 0
         self.food = 0
         self.ammo = 0
+        # Ammo brought in by trains and columns, kept outside the buildings' own stores.
+        self.ammo_depot = 0
 
         #here its just for calculating the recruitment ammount; this is broken, gonna implement differently. 
         self.units_in_here = []
@@ -182,7 +233,68 @@ class Province:
 
         self.logistic_hub = False
 
-    def sim_update(self):
+        # What the military industry makes besides ammo: {equipment_id: percent of output}.
+        self.equipment_production = {}
+
+    # --- Military production mix ---------------------------------------------
+    # equipment_production is {equipment_id: percent}; ammo gets what's left of 100%.
+
+    @property
+    def ammo_production_percent(self):
+        return max(0, 100 - sum(self.equipment_production.values()))
+
+    def set_equipment_production(self, equipment_id, percent):
+        """Set an equipment's share of military output; ammo gives or takes the difference.
+        The share is capped so the total never goes above 100%. Returns the share set."""
+        current = self.equipment_production.get(equipment_id, 0)
+        percent = max(0, min(int(percent), current + self.ammo_production_percent))
+        if percent:
+            self.equipment_production[equipment_id] = percent
+        else:
+            self.equipment_production.pop(equipment_id, None)
+        return percent
+
+    def military_output_points(self):
+        return sum(b.military_output_points() for b in self.buildings)
+
+    # Militia at home are fed by home: farms first, then what the town spares, then a share of
+    # the province's industrial supply (taken from the stock the army would otherwise get).
+    TOWN_FEEDS_PER_PERSON = 0.001       # a town of 20,000 keeps 20 guards fed
+    MILITIA_SUPLY_SHARE = 0.05          # of the daily civil industry output
+
+    def daily_food_estimate(self):
+        """Food the province's farms make in a day."""
+        return sum(int(50 * b.production_factor()) for b in self.buildings if b.building_type == 4)
+
+    def daily_town_food(self):
+        """Rations the townsfolk can spare for their own militia each day."""
+        return int(int(self.population or 0) * self.TOWN_FEEDS_PER_PERSON)
+
+    def daily_militia_suply(self):
+        """Supply from local industry that can go to the militia each day."""
+        made = sum(int(CIVIL_INDUSTRY_SUPLY * b.production_factor()) for b in self.buildings if b.building_type == 3)
+        return int(made * self.MILITIA_SUPLY_SHARE)
+
+    def militia_upkeep(self):
+        """Men a day the province can feed as militia: (farms, town, industry, total)."""
+        farms, town, industry = self.daily_food_estimate(), self.daily_town_food(), self.daily_militia_suply()
+        return farms, town, industry, farms + town + industry
+
+    def daily_production_estimate(self, equipment_types):
+        """What this province makes in a day: supply, ammo, and pieces per equipment id."""
+        points = self.military_output_points()
+        equipment = {}
+        for equipment_id, percent in self.equipment_production.items():
+            item = equipment_types.get(equipment_id)
+            if item is not None:
+                equipment[equipment_id] = points * percent / 100 / max(1, item.cost)
+        return {
+            "suply": sum(int(CIVIL_INDUSTRY_SUPLY * b.production_factor()) for b in self.buildings if b.building_type == 3),
+            "ammo": points * self.ammo_production_percent // 100,
+            "equipment": equipment,
+        }
+
+    def sim_update(self, equipment_types=None):
         #this is where we will update the province day tick, it will calculate the the new suply, the new fuel and food, and so on. 
         #first check the production of the buildings.
         produced_food = 0
@@ -190,8 +302,11 @@ class Province:
         produced_suply = 0
         recruits = 0
 
+        ammo_percent = self.ammo_production_percent
         for building in self.buildings:
-            food_gain, fuel_gain, suply_gain  = building.production_update()
+            food_gain, fuel_gain, suply_gain  = building.production_update(ammo_percent)
+            if equipment_types and self.equipment_production:
+                building.produce_equipment(self.equipment_production, equipment_types)
             produced_food += food_gain
             produced_fuel += fuel_gain
             produced_suply += suply_gain
@@ -218,7 +333,7 @@ class Province:
         
 
         # Province totals are derived from building storage.
-        self.ammo = sum(b.ammo_storage for b in self.buildings)
+        self.ammo = sum(b.ammo_storage for b in self.buildings) + int(getattr(self, "ammo_depot", 0) or 0)
         self.suply += produced_suply
         self.spoil_excess_suply()
 
@@ -262,6 +377,30 @@ class Province:
     def kill_soldiers(self, soldiers):
         self.province_soldiers -= soldiers
     
+    def take_ammo(self, amount):
+        """Take up to amount of ammo, from the depot first and then the buildings' stores;
+        returns what was taken."""
+        depot = int(getattr(self, "ammo_depot", 0) or 0)
+        taken = min(depot, max(0, int(amount)))
+        self.ammo_depot = depot - taken
+        for building in self.buildings:
+            if taken >= amount:
+                break
+            stored = int(getattr(building, "ammo_storage", 0) or 0)
+            take = min(stored, amount - taken)
+            if take > 0:
+                building.ammo_storage = stored - take
+                taken += take
+        self.ammo = sum(int(getattr(b, "ammo_storage", 0) or 0) for b in self.buildings) + self.ammo_depot
+        return taken
+
+    def add_ammo(self, amount):
+        """Ammo delivered to the province goes to its depot."""
+        amount = max(0, int(amount))
+        self.ammo_depot = int(getattr(self, "ammo_depot", 0) or 0) + amount
+        self.ammo = int(getattr(self, "ammo", 0) or 0) + amount
+        return amount
+
     def transfer_suply(self, suply):
         self.suply -= suply        
 
@@ -374,6 +513,43 @@ class Province:
     def add_suply(self,suply_amount):
         
         self.suply += suply_amount
+
+    # Equipment is kept in buildings; the province's stock is the total of its buildings.
+    EQUIPMENT_STORAGE_PREFERENCE = (10, 5, 9)  # warehouse, army base, fort
+
+    @property
+    def equipment(self):
+        """All equipment stored in this province's buildings: {equipment_id: count}."""
+        total = {}
+        for built in self.buildings:
+            for equipment_id, count in built.equipment.items():
+                total[equipment_id] = total.get(equipment_id, 0) + count
+        return total
+
+    def equipment_storage_building(self):
+        """The building new equipment goes into: a warehouse, else an army base, else a fort."""
+        for building_type in self.EQUIPMENT_STORAGE_PREFERENCE:
+            for built in self.buildings:
+                if built.building_type == building_type:
+                    return built
+        return None
+
+    def add_equipment(self, equipment_id, count):
+        """Store equipment in the province's storage building; returns how many were stored
+        (0 if the province has no warehouse, army base or fort to keep it in)."""
+        storage = self.equipment_storage_building()
+        if storage is None:
+            return 0
+        return add_stock(storage.equipment, equipment_id, count)
+
+    def remove_equipment(self, equipment_id, count):
+        """Take up to count out of the province's buildings; returns how many were taken."""
+        taken = 0
+        for built in self.buildings:
+            if taken >= count:
+                break
+            taken += remove_stock(built.equipment, equipment_id, count - taken)
+        return taken
 
     def set_logistic_hub(self, enabled=True):
         self.logistic_hub = bool(enabled)

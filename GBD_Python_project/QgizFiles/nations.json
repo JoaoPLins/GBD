@@ -2,6 +2,8 @@
   "nations": [
     {
       "tag": "BRA",
+      "class": "major",
+      "language": "pt",
       "name": "Brazil",
       "type": "nation",
       "color": "(34, 139, 34)",
@@ -14,6 +16,8 @@
     },
     {
       "tag": "ARG",
+      "class": "major",
+      "language": "es",
       "name": "Argentina",
       "type": "nation",
       "color": "(140, 200, 255)",
@@ -26,6 +30,8 @@
     },
     {
       "tag": "URU",
+      "class": "minor",
+      "language": "es",
       "name": "Uruguay",
       "type": "nation",
       "color": "(140, 80, 200)",
@@ -38,6 +44,8 @@
     },
     {
       "tag": "COR",
+      "class": "minor",
+      "language": "es",
       "name": "Corrientes",
       "type": "province",
       "color": "(140, 200, 255)",
@@ -49,6 +57,8 @@
     },
     {
       "tag": "ETR",
+      "class": "minor",
+      "language": "es",
       "name": "Entre Ríos",
       "type": "province",
       "color": "(140, 200, 255)",
@@ -59,6 +69,8 @@
     },
     {
       "tag": "RGS",
+      "class": "minor",
+      "language": "pt",
       "name": "Rio Grande do Sul",
       "type": "state",
       "color": "(245, 210, 70)",

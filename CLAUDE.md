@@ -10,7 +10,9 @@ You play a character in either the government or the army. Each can influence th
 
 ## Demo goal (February 2027)
 
-Play as the **army** in a 1909 Uruguayan conflict (alternate history), on the map of Uruguay, Rio Grande do Sul and northern Argentina. The demo should show that supply, distance and loyalty decide a war.
+Play as the **army** in the 1904 Uruguayan civil war between the Colorados (government) and the Blancos (Aparicio Saravia's rising), on the map of Uruguay, Rio Grande do Sul and northern Argentina. The demo should show that supply, distance and loyalty decide a war.
+
+The game is meant to be sandbox-like: scenarios are options, but wars and crises should grow out of the political and loyalty systems rather than be railroaded by events. Events push the same numbers the systems use.
 
 **Core loop:** receive goals and money from the government → appoint commanders → procure the weapons your army uses → build up a stockpile(buildings can hold them) → supply and move forces → resolve fights → report results and handle the next crisis.
 
@@ -24,7 +26,7 @@ Play as the **army** in a 1909 Uruguayan conflict (alternate history), on the ma
 | Logistics      | Auto and manual orders                                    | Standing routes                                                     |
 | Rivers         | Water types, ship draft, river supply with 1–2 ship types | Blockades, more ships                                               |
 | Commanders     | Stalling and refusal                                      | Own initiative, revolt, defection                                   |
-| Politics       | Budget, goals, events, confidence                         | Family ties, parties, Brazil's states and oligarchies               |
+| Politics       | Parties, factions, balance of power, character actions; budget, goals, events, confidence | Family ties, Brazil's states and oligarchies |
 | Foreign powers | A few scripted events                                     | Europe, USA and neighbours as actors                                |
 | AI             | Simple war behaviour                                      | Peacetime decisions                                                 |
 | Map and UI     | Clean borders, zoomed-out start, one visual style         | New detailed map                                                    |
@@ -41,6 +43,7 @@ One tick is one hour. Pause and several 3 speeds, maybe 4.
 - Quartered units take 72 hours to mobilize, other non-ready states 12, ready units leave at once.
 - Units march about 7 hours, rest 6, and move province by province.
 - The player sees the route, mobilization time left and arrival estimate _(proposed)_.
+- Demobilize (HQ window, on an HQ, at peace only): every unit under the HQ marches home. Militia secure their province; the others are quartered in the home's army bases and forts (artillery first, then bigger units) as far as there is room, and the rest go into reserve. New orders cancel it for that unit.
 
 ### Logistics
 
@@ -54,6 +57,10 @@ One order system for trains and boats, with two authors: the player and the AI.
 
 Start with strength, supply, terrain and commander, plus some randomness _(proposed)_. Add the other rolls one at a time after playtesting.
 
+- A unit ordered in whose commander won't charge yet holds off at the edge of the province: it stays in the battle (scouting, guns firing, counted by its friends) and goes in once the odds are good. After 24 hours with no better odds, or with a commander under 30 loyalty, the attack is called off.
+- Hungry units (out of supply) fight at 0.75, lose 1.5× the morale, and a broken hungry unit may surrender (40%).
+- Artillery can bombard a neighbouring province (Ctrl + right click): by day, while the shells last, hitting units and buildings.
+
 ### Commanders
 
 People already have loyalty, influence, party and personality. Assign them to units.
@@ -62,6 +69,63 @@ People already have loyalty, influence, party and personality. Assign them to un
 - Disloyal ones may refuse.
 - Personality colours the response: aggressive, defensive, balanced or opportunistic.
 - Every delay or refusal arrives as a message with a reason.
+
+### Politics
+
+Crusader Kings style characters with a Hearts of Iron IV balance of power between the parties. Data in `QgizFiles/politics.json` and `QgizFiles/party_support.csv`.
+
+- Each nation with parties has a balance of power bar (Uruguay: Colorados at -100, Blancos at +100) that drifts monthly toward popular support, elite influence and government patronage. The range it sits in moves tension.
+- Parties hold factions (for example the Colorados' army faction, where the player starts). Every person belongs to a party and a faction.
+- Opinions between characters are a sum of visible reasons plus modifiers that fade. Loyalty to the state and to the party drift with the politics.
+- Past the revolt threshold the opposition leader may rise: a rebel nation is created, commanders choose sides by opinion and loyalty, provinces the party holds go over, volunteers rise. The player follows their party.
+- People window: the player approaches, talks to, converts and recruits characters.
+
+### Diplomacy
+
+Built in `diplomacy.py`, shown in the Diplomacy window (D). Data in `QgizFiles/nations.json` ("class") and `QgizFiles/politics.json` ("foreign_influence").
+
+- Nations are major (Argentina, Brazil) or small (Uruguay, and the provinces and states).
+- In a small nation, majors back factions (Brazil the Batllistas, Argentina the Saravistas). Their influence drifts monthly toward a base plus the power those factions hold.
+- In a war, a major's pressure is its influence plus the crisis (the war, its side losing, the other major going in). At its threshold it joins on its factions' side.
+- Sue for peace, then negotiate: release prisoners, surrender (either side), amnesty, power sharing. The enemy accepts a deal worth no more to you than your war score plus their weariness and low morale, minus the rebels' resolve.
+- The government handles diplomacy. The player (army) takes it over only while their faction is the biggest in their party.
+- Weekly, the AI behind each side sues when its morale is below 35 or it has under 0.35 men per enemy, offering the best terms the enemy would take (surrender only when desperate). An offer to the player who holds diplomacy comes as an event: accept, fight on, or counter-offer (talks open with their terms; they take anything worth no more to you than their own offer).
+- A small nation at war asks the major backing its side for rifles and ammo (monthly; the player only while holding diplomacy). They land in a province on the shared border, or will come by ship once shipping exists.
+- Every attempt is kept in `diplomacy.history`; the debug console's DIPLOLOG shows it.
+- Incursions (`incursions.py`): troops of a nation at war still on a neutral nation's land after a day make the host choose. Intern them (men and officers held until their war ends, weapons left behind) or drive them out (a border clash: they fight on the host's land, no land changes hands, until the intruders are gone). Each incursion adds 10 to the host's pressure to intervene, halving monthly. The AI interns troops of the side it backs, drives others out when it has 1.5× their men close by, and otherwise interns. On the player's land the player decides (an event).
+
+### Prisoners
+
+Built in `prisoners.py`, shown in the War window's Prisoners tab.
+
+- Officers taken in battle or arrested are held by the captor. A guard may ask the player to arrest a suspect (low loyalty, against the player, or an opposition officer): an event.
+- Court-martial: release, pardon and enlist, demote and enlist, discharge, execute. Each costs 1 AP and moves the opinion of the prisoner and their faction.
+
+### Morale
+
+Built in `morale.py`.
+
+- A nation's morale is the median morale of its fighting units (a little higher at peace, so it recovers). Every unit drifts toward it, down as well as up.
+- Speeches lift every unit's morale: the player's from the War window (AP and influence, weekly), and leaders at war on their own once morale sinks. Commanders rally units far below the nation.
+- Speeches are small and lift no unit past 60. After the first month of war every side loses morale daily (0.2, up to 0.8 when losing), so long wars end in talks.
+
+### War AI
+
+Built in `warAI.py` (`WarPlanner`), run daily by each nation's AI. Debug console: `PLAN [nation]`, `AIARMY on|off` (the AI also commands the player's army).
+
+- Main body: where most of the field army stands within 3 hops (through our own land). Units that close gather there; units further away are garrisons and hold.
+- Goal: the enemy capital (a rising's is its Main HQ) if the main body has 1.5× the enemy in and next to it. Otherwise a border with the major backing our side (Argentina for the Blancos, Brazil for the Colorados), and once we have one, the nearest ground.
+- The main body attacks the frontier province nearest the goal that it can take (1.3× the defenders in and next to it), once gathered (or after a week). Units without ammo count for 0.3.
+- It keeps 1.5× what the fight needs; the surplus and the garrisons take provinces they can take alone (friendly border and empty provinces first), so a big army splits instead of chasing.
+- Hungry units count for 0.75, ours and theirs, so the AI goes for starving enemies. Guns at staging bombard the target.
+- The war AI never moves the player's units (only with the console's AIARMY on). Each nation moves only its own units: Brazil doesn't move Rio Grande do Sul's (how states' units work is still to be designed).
+- A rising raises volunteers every month in the provinces it holds (0.3% of the party's supporters), so holding land matters for the rebels.
+- If the Blancos take the government, a Colorado rising works the same way with the sides inverted.
+
+### Map feedback
+
+- Player units on the move show their route, the progress of the current step and the arrival estimate (selected unit).
+- Battles show a badge with their phase (Searching, Marching in, Closing in, Shelling, Fighting) and arrows from approaching units.
 
 ### Government _(proposed for the demo)_
 
@@ -93,7 +157,7 @@ If time runs short, cut river boats first, then the number of events _(proposed)
 
 - `__main__.py` calls `game.draw()`, which doesn't exist.
 - The simulation thread shares data with drawing without full locking.
-- Combat functions are empty.
+- Combat (combat.py) is a first pass. Ammo moves by train and column, but only to units already short of it (no stockpiling ahead of a fight yet).
 - Manual assignments reject non-automatic trains.
 - Two tests fail on an outdated fake army.
 - Check that supply use during every hour of rest is intended.

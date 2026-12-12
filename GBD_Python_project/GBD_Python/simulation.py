@@ -1,16 +1,82 @@
+import json
 import threading
 import time
+from pathlib import Path
 import heapq
 import random
 
 from people import PeopleManager
 from ai import create_nation_ais
+from equipment import load_equipment
+from nations import Nation
+from politics import PoliticsManager, War
+from events import EventManager
+from combat import CombatManager
+from diplomacy import DiplomacyManager
+from morale import MoraleManager
+from prisoners import PrisonManager
+from incursions import IncursionManager
+from guards import place_guard_units
+import lifecycle
+import ranks
+from units import UnitGroup, create_unit
+
+# Appointing or relieving a commander is something your character does: it costs action points.
+COMMAND_CHANGE_AP = 1
+APPOINTED_OPINION = 10
+RELIEVED_OPINION = -20
+# Raising a unit costs influence: UNIT_IP_BASE + target size / UNIT_IP_PER_MEN, x1.5 for artillery.
+# Officers: one per OFFICER_MEN men in a unit (HQs: per HQ_OFFICER_MEN men commanded).
+OFFICER_MEN = 100
+HQ_OFFICER_MEN = 200
+OFFICER_INFLUENCE = 1         # a commander's influence per officer under him
+OFFICER_OPINION = 5           # an officer's opinion of his commander
+OFFICER_REQUEST_CHANCE = 0.5  # a month, for a commander short of officers
+HOME_ARMY_HQ_NAME = "Home Army HQ"
+MILITARY_BUILDING_TYPES = (5, 6, 9)    # army base (quarters), airbase, fort
+BUILDING_COMMAND_SHARE = 2             # a building's soldiers count this many times less than a unit's
+COMMISSION_IP = 20                     # influence to commission someone with no job
+COMMISSION_OPINION = -15               # what the officer corps thinks of a bought commission
+RANKS_RISE_IP = 10                     # influence to raise a soldier to lieutenant
+RANKS_RISE_OPINION = -5                # the academy men look down on him
+RANKS_RISE_GRATITUDE = 15              # he owes the one who raised him
+RANKS_RISE_MIN_SOLDIERS = 50           # a unit this small has no veteran to spare
+HQ_ACTION_CHANCE = 0.5                 # a month an NPC HQ commander looks over their command
+HQ_DISLIKE = -15                       # opinion of a commander below which they want them out
+HQ_DEFY_LOYALTY = 30                   # below this loyalty they replace even the player's appointees
+MEDDLE_OPINION = -10                   # the player changed a commander under their HQ
+MEDDLE_OFFICER_OPINION = -5            # ... or an officer
+MEDDLE_TRUST = 40                      # an HQ commander who likes the player this much doesn't mind
+UNIT_IP_BASE = 5
+UNIT_IP_PER_MEN = 50
+UNIT_IP_TYPE_FACTOR = {3: 1.5}
+
+PLAYER_CHARACTERS_JSON = Path(__file__).resolve().parent.parent / "QgizFiles" / "player_characters.json"
+
+# A civil war rising: the smallest volunteer unit a rebel province raises.
+RISING_MIN_SOLDIERS = 100
+RISING_SUPPLY_DAYS = 3
+# Rebels live off the land: each day a province they hold feeds this much supply per inhabitant,
+# shared by every rebel unit in it. A big army in one province goes hungry; spread out, it eats.
+FORAGE_PER_PERSON = 0.05
+SUPPLY_COLUMN_SIZE = 200        # men an AI HQ raises a supply column to
+SUPPLY_COLUMN_MIN_RECRUITS = 50
+SUPPLY_COLUMN_UNITS = 4         # an AI HQ keeps about one column per this many units under it
+SUPPLY_COLUMN_COOLDOWN_DAYS = 14
+HUNGRY_DAYS = 2                 # a unit with less than this many days of supply is undersupplied
+RESERVE_RATION_DAYS = 3        # units dip into a province's target stockpile only to keep this many days
+# A rebel province flips at the rising if the party controls it or has this much support.
+REBEL_SUPPORT_TO_FLIP = 60
+# Every month a rising holds a province, this share of the party's supporters there volunteers.
+VOLUNTEER_RATE = 0.003
 
 class Simulation(threading.Thread):
 	"""Background simulation loop running independently from render framerate."""
 
-	def __init__(self, nation_manager, game_map, armies, trains=None, tick_seconds: float = 1.0, speed_multiplier: float = 1.0):
+	def __init__(self, nation_manager, game_map, armies, trains=None, tick_seconds: float = 1.0, speed_multiplier: float = 1.0, equipment_types=None, player_nation="URU"):
 		super().__init__(daemon=True)
+		# {equipment_id: EquipmentType} from equipment.csv; loaded here if the caller didn't.
+		self.equipment_types = equipment_types if equipment_types is not None else load_equipment()
 		self.nation_manager = nation_manager
 		self.game_map = game_map
 		self.armies = armies
@@ -39,17 +105,42 @@ class Simulation(threading.Thread):
 		self.suply_list = []
 
 		#load player
-		self.player_nation = "URU"
+		self.player_nation = player_nation or "URU"
 		self.player_home = 1 #this will be relevant after.  
 
 		self.people_manager = PeopleManager()
-		self.people_manager.create_player("PlayerName", "PlayerFamilyName", 1886, 12, self.player_nation, self.player_home, 1, 100, 100, 1, 0)
+		self.people_manager.nation_languages = {
+			nation.tag: nation.extra.get("language", "es") for nation in self.nation_manager.get_all_nations()
+		}
+		self.create_player_character()
 		self._people_generated = False
 		self.generate_people()
+		self.wars = []
+		self.on_player_nation_changed = None   # set by Game: called with the new tag
+		self.debug_sink = None                 # set by the debug console: called with (kind, tag, text)
+		self.politics = PoliticsManager(self).load()
+		self.politics.load_province_support(self.game_map)
+		self.politics.setup_people(self.people_manager, self.game_map)
+		self.assign_ranks()
+		self.events = EventManager(self)
 		self.set_player_job()
-		self.starter_jobs()
+		self.guards = place_guard_units(self.armies, self.game_map, self.nation_manager)
 		self.starting_oob()
+		self._build_home_army()
+		self.starter_jobs()
+		self.fill_officer_pool()
+		self._fit_player_rank()
+		for unit in self._all_units():
+			if hasattr(unit, "officers"):         # tests may use stand-in units
+				self.update_leadership(unit)
 		self.start_logistics()
+		self.combat = CombatManager(self)
+		self.combat.issue_basic_load(self._all_units())
+		self.morale = MoraleManager(self)
+		self.prisons = PrisonManager(self)
+		self.incursions = IncursionManager(self)
+		self.demobilizing = {}          # unit id -> status it takes when it reaches home (demobilize)
+		self.diplomacy = DiplomacyManager(self).load()
 		self.nation_ais = create_nation_ais(self)
 
 		self.debug_logistics()
@@ -105,8 +196,20 @@ class Simulation(threading.Thread):
 				self.current_hour = 0
 				self.current_day += 1
 				run_daily_province_tick = True
+				if self.current_day % 7 == 0:
+					self._weekly_hq_logistics()
 				if self.current_day > 30:
 					self.people_manager.update_month()
+					lifecycle.monthly_tick(self)
+					self.politics.monthly_tick()
+					self.diplomacy.monthly_tick()
+					self._monthly_ranks()
+					self._monthly_officers()
+					self._monthly_hq_commanders()
+					self.events.monthly_tick()
+					self.prisons.monthly_tick()
+					self.incursions.monthly_tick()
+					self._monthly_volunteers()
 					self.current_day = 1
 					self.current_month += 1
 					if self.current_month > 12:
@@ -121,17 +224,22 @@ class Simulation(threading.Thread):
 			# - self.armies
 
 		if run_daily_province_tick:
-			self.game_map.run_daily_province_simulation()
+			self.game_map.run_daily_province_simulation(self.equipment_types)
+			self.politics.daily_tick()
+			with self._state_lock:
+				self.morale.daily_tick()
+				self.diplomacy.daily_tick()
+				self.incursions.daily_tick()
 
 		self._process_mobilization()
 		self._process_movements()
 		self._process_train_movements()
 		self.Unit_spotting()
+		with self._state_lock:
+			self.combat.tick()
 		self.Unit_tick()
 		self.train_tick()
 		self.Autonumous_logi()
-
-		#self.combat()
 
 	#this might require a name change
 	def _process_mobilization(self) -> None:
@@ -180,6 +288,39 @@ class Simulation(threading.Thread):
 				return owner
 
 		return None
+
+	def create_player_character(self, json_path=None):
+		"""The player's person (always person 1): a placeholder from player_characters.json for their
+		nation, or a random officer, until character creation exists."""
+		path = Path(json_path) if json_path else PLAYER_CHARACTERS_JSON
+		spec = {}
+		if path.exists():
+			with open(path, encoding="utf-8") as handle:
+				spec = (json.load(handle).get("characters") or {}).get(self.player_nation) or {}
+		gender = str(spec.get("gender", "m"))
+		first_name, family_name = self.people_manager.random_name(self.player_nation, gender)
+		home = int(spec.get("home", self.player_home) or self.player_home)
+		self.player_home = home
+		person = self.people_manager.create_player(
+			spec.get("name", first_name), spec.get("family", family_name),
+			int(spec.get("born", 1866)), int(spec.get("month", 1)), self.player_nation, home,
+			int(spec.get("party", 0) or 0), int(spec.get("loyalty", 100)), int(spec.get("influence", 50)), 1, 0)
+		person.gender = gender
+		person.title = str(spec.get("title", ""))
+		person.rank = ranks.rank_from_title(person.title)
+		person.bio = str(spec.get("bio", ""))
+		person.faction = int(spec.get("faction", 0) or 0)
+		person.party_loyalty = int(spec.get("party_loyalty", 80))
+		person.action_points = float(spec.get("action_points", 3))
+		person.influence_points = float(spec.get("influence_points", 25))
+		person.leads_faction = bool(spec.get("leads_faction", False))
+		person.workethic = int(spec.get("workethic", person.workethic))
+		skills = spec.get("skills") or {}
+		for key, attr in (("army", "skill_army"), ("politics", "skill_politics"),
+						  ("admin", "skill_admin"), ("engineer", "skill_engineer")):
+			if key in skills:
+				setattr(person, attr, int(skills[key]))
+		return person
 
 	def generate_people(self):
 		"""Startup seeding: 100 in capitals, then 1% of each province population."""
@@ -280,6 +421,38 @@ class Simulation(threading.Thread):
 			if timer_entry and timer_entry[0] == str(train_id):
 				return idx
 		return None
+
+	MARCH_HOURS = 8      # moveunit: hours on the road before a rest
+	REST_HOURS = 6
+
+	def route_info(self, unit_id):
+		"""Where a unit is going, for the map: {"path": [here, next, ..., destination],
+		"progress": share of the current step done (0-1), "eta": hours to arrive,
+		"mobilizing": hours before it sets off}. None when it has no route."""
+		with self._state_lock:
+			movement_idx = self._find_movement_index(unit_id)
+			timer_idx = self._find_timer_index(unit_id)
+			unit = self._find_unit_by_id(unit_id)
+			if movement_idx is None or unit is None:
+				return None
+			path = list(self.moviment_list[movement_idx])[1:]
+			if not path or path[0] != unit.location:
+				path = [unit.location] + path
+			if len(path) < 2:
+				return None
+			step = self._movement_ticks_for_unit(unit)
+			left = self.moviment_time[timer_idx][1] if timer_idx is not None else step
+			progress = max(0.0, min(1.0, 1 - left / max(1, step)))
+			mobilizing = next((e[1] for e in self.mobilization_queue if e and e[0] == unit_id), 0)
+			marching = left + (len(path) - 2) * step
+			counter = getattr(unit, "counter", 0) or 0
+			if getattr(unit, "status", None) == 4:
+				resting_left, done = self.REST_HOURS - counter, 0
+			else:
+				resting_left, done = 0, counter if getattr(unit, "status", None) == 3 else 0
+			rests = (done + marching) // self.MARCH_HOURS
+			eta = mobilizing + resting_left + marching + rests * self.REST_HOURS
+			return {"path": path, "progress": progress, "eta": int(eta), "mobilizing": int(mobilizing)}
 
 	def _process_movements(self) -> None:
 		"""Tick movement countdowns for all queued units."""
@@ -387,9 +560,17 @@ class Simulation(threading.Thread):
 				del self.moviment_time[timer_idx]
 				unit.status = 1
 				unit.counter = 0
+				self._demobilized_home(unit)
 				return False
 
 			next_province_id = movement[1]
+			if getattr(unit, "type", None) == 4 and next_province_id in self.blocked_for(unit.nation):
+				# A supply column won't march into enemy-held land: stop; its order finds another way.
+				del self.moviment_list[movement_idx]
+				del self.moviment_time[timer_idx]
+				unit.status = 1
+				unit.counter = 0
+				return False
 			if unit.is_spotted():
 				for spotter_id in list(unit.return_spoted_by()):
 					unit_looking = self._find_unit_by_id(spotter_id)
@@ -398,8 +579,7 @@ class Simulation(threading.Thread):
 							unit.spoted_by.remove(spotter_id)
 						continue
 					if unit_looking.location == next_province_id:
-						#maybe fire battle, lets see for now 
-						print("hi, battle may occur to be implemented")
+						pass   # marching into the spotter: combat.CombatManager.find_battles opens the battle
 					elif unit.location == unit_looking.location:
 						print("unit see the other unit running away")
 					else:
@@ -409,8 +589,10 @@ class Simulation(threading.Thread):
 						print(f"{unit_looking.name} no longer spots {unit.name} after it moved to province {next_province_id}.")
 				for aspoted in unit.units_spoted:
 					theUnit = self._find_unit_by_id(aspoted)
+					if theUnit is None:
+						continue
 					if theUnit.location == next_province_id:
-						print("wow a battle might start! cool.")
+						pass   # combat.CombatManager.find_battles opens the battle
 					elif theUnit.location == unit.location:
 						print(f"{unit.name} is still spotting {theUnit.name} after it moved to province {next_province_id} running away.")
 					else:
@@ -427,6 +609,7 @@ class Simulation(threading.Thread):
 				del self.moviment_time[timer_idx]
 				unit.status = 1
 				unit.counter = 0
+				self._demobilized_home(unit)
 			else:
 				self.moviment_time[timer_idx][1] = self._movement_ticks_for_unit(unit)
 
@@ -463,6 +646,13 @@ class Simulation(threading.Thread):
 				return False
 
 			next_province_id = movement[1]
+			if next_province_id in self.blocked_for(getattr(train, "nation", None)):
+				# The line ahead fell to the enemy: stop here; its order finds another way or fails.
+				del self.train_moviment_list[movement_idx]
+				del self.train_moviment_time[timer_idx]
+				train.status = 0
+				train.route = []
+				return False
 			train.location = next_province_id
 			del movement[1]
 
@@ -554,6 +744,16 @@ class Simulation(threading.Thread):
 
 		return nearby_objects
 
+	def drawable_suply(self, province, unit):
+		"""Supply a unit may take from a province: what's above the province's target, or, from
+		the reserve, only enough to keep RESERVE_RATION_DAYS of rations. A target is a stockpile
+		the player wants kept, not a store for units to fill their wagons from."""
+		stock = max(0, int(province.return_suply()))
+		target = max(0, int(getattr(province, "target_suply", 0) or 0))
+		above = max(0, stock - target)
+		short = max(0, unit.ration_reserve(days=RESERVE_RATION_DAYS) - int(getattr(unit, "suply", 0) or 0))
+		return max(above, min(stock, short))
+
 	def _get_richest_supply_province(self, province_objects):
 		"""Return the province object with the highest available supply."""
 		richest = None
@@ -610,7 +810,7 @@ class Simulation(threading.Thread):
 		elif province.return_suply() > 0:
 			#for now it won't take into account other units in the same province... to change this to let the player set prioririties or home priority.
 			unit.calculate_logistic_request()
-			take = min(unit.suply_request, province.return_suply(), unit.free_suply_capacity())
+			take = min(unit.suply_request, self.drawable_suply(province, unit), unit.free_suply_capacity())
 			if unit.type == 4:
 				# A logistics unit only takes its own rations from a province; cargo is
 				# loaded by its assignment, so it never soaks back up what it just unloaded.
@@ -626,7 +826,8 @@ class Simulation(threading.Thread):
 			source_province = self._get_richest_supply_province(nearby_provinces)
 
 			if source_province is not None and unit.suply_request > 0 and max_delivery > 0:
-				delivery_amount = min(max_delivery, source_province.return_suply(), unit.suply_request, unit.free_suply_capacity())
+				delivery_amount = min(max_delivery, self.drawable_suply(source_province, unit), unit.suply_request,
+									  unit.free_suply_capacity())
 				if delivery_amount > 0 and self.Suply_tick:
 					print(f"Unit {unit.name} is requesting {delivery_amount} supply from nearby province {source_province.province_id}.")
 					unit.add_suply(delivery_amount)
@@ -636,6 +837,8 @@ class Simulation(threading.Thread):
 		if self.Suply_tick:
 			if unit.eats_local_food():
 				self._feed_from_local_food(unit, province)
+			elif self.forages(unit, province):
+				self._forage(unit, province)
 			else:
 				unit.use_suply()
 
@@ -648,11 +851,102 @@ class Simulation(threading.Thread):
 	
 
 	def _feed_from_local_food(self, unit, province):
-		"""Daily meal from the province's food stock; whatever is missing comes from the unit's own supply."""
+		"""Daily meal at home: the province's food stock, then what the town spares today, then
+		the province's supply stock; whatever is still missing comes from the unit's own supply."""
 		needed = max(0, int(unit.suply_consumption))
 		from_food = min(needed, max(0, int(getattr(province, "food", 0) or 0)))
 		province.food -= from_food
-		unit.use_suply(needed - from_food)
+		needed -= from_food
+		if needed and hasattr(province, "daily_town_food"):
+			day = (self.current_year, self.current_month, self.current_day)
+			if getattr(province, "_town_food_day", None) != day:
+				province._town_food_day = day
+				province.town_food_left = province.daily_town_food()
+			from_town = min(needed, province.town_food_left)
+			province.town_food_left -= from_town
+			needed -= from_town
+		if needed:
+			from_stock = min(needed, max(0, int(getattr(province, "suply", 0) or 0)))
+			province.suply -= from_stock
+			needed -= from_stock
+		unit.use_suply(needed)
+
+	def forages(self, unit, province):
+		"""Rebel units live off the land in provinces their side holds."""
+		if province is None or province.controller != getattr(unit, "nation", None):
+			return False
+		nation = self.nation_manager.get_nation(unit.nation) if self.nation_manager is not None else None
+		return nation is not None and nation.type == "rebel"
+
+	def _forage(self, unit, province):
+		"""Daily meal from the countryside; whatever it can't give comes from the unit's own supply."""
+		day = (self.current_year, self.current_month, self.current_day)
+		if getattr(province, "_forage_day", None) != day:
+			province._forage_day = day
+			province.forage_left = int(int(getattr(province, "population", 0) or 0) * FORAGE_PER_PERSON)
+		needed = max(0, int(unit.suply_consumption))
+		from_land = min(needed, province.forage_left)
+		province.forage_left -= from_land
+		unit.use_suply(needed - from_land)
+
+	def producible_equipment(self, nation_tag):
+		"""Equipment a nation's factories can make: made by it or its parent nation, and invented by now."""
+		tags = {nation_tag, self._get_root_nation_tag(nation_tag)}
+		return [
+			item for item in sorted(self.equipment_types.values(), key=lambda e: e.id)
+			if item.can_be_produced_by(tags, self.current_year)
+		]
+
+	def set_equipment_production(self, province_id, equipment_id, percent):
+		"""Set the share (0-100%) of a province's military industry spent on one equipment;
+		ammo gets the rest. Refused for equipment the province's controller can't make.
+		Returns the share actually set."""
+		province = self.game_map.get_province_object_by_id(province_id)
+		if province is None:
+			return 0
+		allowed = {item.id for item in self.producible_equipment(province.controller)}
+		if int(equipment_id) not in allowed:
+			return province.equipment_production.get(int(equipment_id), 0)
+		with self._state_lock:
+			return province.set_equipment_production(int(equipment_id), percent)
+
+	def equipment_stock(self, nation_tag):
+		"""A nation's equipment: {equipment_id: {"units": n, "provinces": n, "total": n}}.
+
+		"units" is what its units carry; "provinces" is what is stored in the buildings
+		of the provinces it controls."""
+		stock = {}
+
+		def add(equipment_id, where, count):
+			entry = stock.setdefault(equipment_id, {"units": 0, "provinces": 0, "total": 0})
+			entry[where] += count
+			entry["total"] += count
+
+		for army in self.armies.values():
+			for unit in army.units.values():
+				if unit.nation == nation_tag:
+					for equipment_id, count in unit.equipment.items():
+						add(equipment_id, "units", count)
+		for province in getattr(self.game_map, "provinceObjects", []):
+			if province.controller == nation_tag:
+				for equipment_id, count in province.equipment.items():
+					add(equipment_id, "provinces", count)
+		return stock
+
+	def equip_unit_from_province(self, unit_id, equipment_id, count):
+		"""Hand count of equipment_id from the province's stock to a unit standing in it.
+
+		Returns how many were moved (less than asked if the province holds fewer)."""
+		equipment_id = int(equipment_id)
+		if equipment_id not in self.equipment_types:
+			print(f"Unknown equipment id {equipment_id}.")
+			return 0
+		unit = self._find_unit_by_id(unit_id)
+		if unit is None:
+			return 0
+		province = self.game_map.get_province_object_by_id(unit.location)
+		with self._state_lock:
+			return unit.take_equipment_from(province, equipment_id, count)
 
 	def train_simulation(self, train_id):
 		train = self._find_train_by_id(train_id)
@@ -698,6 +992,1343 @@ class Simulation(threading.Thread):
 		
 		
 
+	# --- Order of battle -------------------------------------------------------
+
+	def oob_parent(self, unit_id):
+		"""The unit this one is under, or None."""
+		for unit in self._all_units():
+			if unit_id in (getattr(unit, "subordinate_units_ids", None) or []):
+				return unit
+		return None
+
+	def oob_children(self, unit):
+		children = []
+		for child_id in getattr(unit, "subordinate_units_ids", None) or []:
+			child = self._find_unit_by_id(child_id)
+			if child is not None:
+				children.append(child)
+		return children
+
+	def oob_tree(self, nation_tag):
+		"""[(unit, depth)] for a nation, parents before their units; units under nobody are roots."""
+		units = [u for u in self._all_units() if u.nation == nation_tag]
+		ids = {u.id for u in units}
+		has_parent = set()
+		for unit in units:
+			has_parent.update(c for c in (unit.subordinate_units_ids or []) if c in ids)
+		roots = [u for u in units if u.id not in has_parent]
+		roots.sort(key=lambda u: (str(u.name).strip().lower() != "main hq", str(u.name)))
+		rows, seen = [], set()
+
+		def walk(unit, depth):
+			if unit.id in seen:
+				return
+			seen.add(unit.id)
+			rows.append((unit, depth))
+			for child in self.oob_children(unit):
+				if child.nation == nation_tag:
+					walk(child, depth + 1)
+
+		for root in roots:
+			walk(root, 0)
+		return rows
+
+	def _oob_descendant_ids(self, unit):
+		found, stack = set(), list(self.oob_children(unit))
+		while stack:
+			child = stack.pop()
+			if child.id in found:
+				continue
+			found.add(child.id)
+			stack.extend(self.oob_children(child))
+		return found
+
+	def attach_unit(self, unit_id, parent_id):
+		"""Put a unit under another unit of its nation. Returns (ok, message)."""
+		unit = self._find_unit_by_id(unit_id)
+		parent = self._find_unit_by_id(parent_id) if parent_id else None
+		if unit is None:
+			return False, "No such unit."
+		if parent_id and parent is None:
+			return False, "No such unit to attach to."
+		if parent is not None:
+			if parent.id == unit.id:
+				return False, "A unit can't command itself."
+			if parent.nation != unit.nation:
+				return False, "Units of another nation."
+			if parent.id in self._oob_descendant_ids(unit):
+				return False, f"{parent.name} is already under {unit.name}."
+		with self._state_lock:
+			old = self.oob_parent(unit.id)
+			if old is not None:
+				old.subordinate_units_ids.remove(unit.id)
+			if parent is not None:
+				parent.subordinate_units_ids.append(unit.id)
+		if parent is None:
+			return True, f"{unit.name} now answers to nobody."
+		return True, f"{unit.name} placed under {parent.name}."
+
+	def _nation_people_tags(self, nation_tag):
+		"""People keep their nation in a civil war: a rebel nation draws on the nation it broke from."""
+		nation = self.nation_manager.get_nation(nation_tag) if self.nation_manager is not None else None
+		rebel_of = nation.extra.get("rebel_of") if nation is not None else None
+		party_id = nation.extra.get("party_id") if nation is not None else None
+		return {rebel_of or nation_tag}, party_id
+
+	def commander_candidates(self, unit):
+		"""Army people of the unit's side who could lead it: free, or already an officer of this unit."""
+		tags, party_id = self._nation_people_tags(unit.nation)
+		main = self.main_hq_for(unit.nation)
+		free_postings = {0, None, "", unit.id} | ({main.id} if main is not None else set())   # staff officers too
+		candidates = []
+		for person in self.people_manager.people_list[1:]:
+			if person is None or not person.alive or person.Personality == 0 or person.type != 1:
+				continue
+			if person.nation not in tags or person.age < ranks.ADULT_AGE or person.id == getattr(unit, "leader_id", 0):
+				continue
+			if party_id and person.party != party_id:
+				continue
+			if getattr(person, "Unit", 0) not in free_postings:
+				continue
+			candidates.append(person)
+		needed = self.required_rank(unit)
+		candidates.sort(key=lambda p: ((p.rank or 0) < needed, -p.skill_army, -p.loyalty))
+		return candidates
+
+	# --- Ranks -------------------------------------------------------------
+
+	def assign_ranks(self):
+		"""Starting ranks for army people, a pyramid per nation (the player's comes from their title)."""
+		by_nation = {}
+		for person in self.people_manager.people_list[1:]:
+			if person is None or person.Personality == 0 or person.type != 1:
+				continue
+			if person.age < ranks.ADULT_AGE:
+				ranks.set_rank(person, None)
+			else:
+				by_nation.setdefault(person.nation, []).append(person)
+		for people in by_nation.values():
+			for person_id, rank in ranks.pyramid_ranks(people).items():
+				ranks.set_rank(self.people_manager.get_person(person_id), rank)
+
+	def command_men(self, unit):
+		"""Men under a unit's commander: its own and all its subordinate units'."""
+		total = int(getattr(unit, "soldiers", 0) or 0)
+		for unit_id in self._oob_descendant_ids(unit):
+			child = self._find_unit_by_id(unit_id)
+			if child is not None:
+				total += int(getattr(child, "soldiers", 0) or 0)
+		return total
+
+	def required_rank(self, unit):
+		return ranks.required_rank(self.command_men(unit))
+
+	def dismissal_cost(self, unit):
+		"""Influence it costs to remove a unit's commander: more for bigger commands."""
+		return ranks.dismiss_cost(self.required_rank(unit))
+
+	def can_command(self, person, unit):
+		if person.age < ranks.ADULT_AGE or person.rank is None:
+			return False, f"{person.name} {person.familyName} is too young to command."
+		needed = self.required_rank(unit)
+		if person.rank < needed:
+			return False, f"{unit.name} needs a {ranks.rank_name(needed)}; promote them first."
+		return True, ""
+
+	def promotion(self, person, by):
+		"""(new rank, influence cost, ok, why) for promoting person one rank."""
+		if person.rank is None:
+			return None, 0, False, "Only officers can be promoted."
+		new = person.rank + 1
+		cost = ranks.promote_cost(new)
+		if new >= len(ranks.RANKS):
+			return new, cost, False, "Already a General."
+		if by is not None and by.rank is not None and new >= by.rank:
+			return new, cost, False, f"You can promote up to {ranks.rank_name(by.rank - 1)}."
+		if by is not None and by.influence_points < cost:
+			return new, cost, False, f"Needs {cost} influence."
+		return new, cost, True, ""
+
+	def promote(self, person_id, by=None):
+		person = self.people_manager.get_person(person_id)
+		if person is None:
+			return False, "No such person."
+		new, cost, ok, why = self.promotion(person, by)
+		if not ok:
+			return False, why
+		with self._state_lock:
+			if by is not None:
+				by.influence_points -= cost
+				self.politics.add_opinion_modifier(person, by.id, "Promoted me", ranks.PROMOTED_OPINION, months=24)
+			ranks.set_rank(person, new)
+		return True, f"{person.name} {person.familyName} is promoted to {ranks.rank_name(new)}."
+
+	# --- Officers --------------------------------------------------------------
+	# A unit's commander can have officers under him: one per OFFICER_MEN men (HQs: per
+	# HQ_OFFICER_MEN men commanded). They raise the unit's leadership and the commander's
+	# influence. Officers without a posting serve on the Main HQ staff, which has no cap.
+
+	def main_hq_for(self, nation_tag):
+		return self._find_main_hq_unit_for_nation(nation_tag)
+
+	def officer_cap(self, unit):
+		"""Most officers the unit can have; None for a Main HQ (the staff takes everyone)."""
+		main = self.main_hq_for(unit.nation)
+		if main is not None and main.id == unit.id:
+			return None
+		if getattr(unit, "type", None) == 5:
+			return max(1, round(self.command_men(unit) / HQ_OFFICER_MEN))
+		return max(1, round(int(getattr(unit, "soldiers", 0) or 0) / OFFICER_MEN))   # 599 men still get 6
+
+	def officers_of(self, unit):
+		people = self.people_manager
+		return [p for p in (people.get_person(i) for i in getattr(unit, "officers", None) or []) if p is not None]
+
+	def _effective_skill(self, person):
+		return person.skill_army
+
+	def pick_person(self, chooser, candidates):
+		"""Whom someone in power picks for a post, by their work ethic (People.workethic):
+		high picks the best for the job, low picks friends, low and opportunistic picks whoever
+		strengthens their position. In between it's a blend."""
+		candidates = list(candidates)
+		if not candidates:
+			return None
+		if chooser is None:
+			return max(candidates, key=self._effective_skill)
+		ethic = max(0, min(100, getattr(chooser, "workethic", 50))) / 100
+		opportunist = chooser.Personality == 4
+
+		def personal(person):
+			if opportunist:     # loyal allies of weight: their own faction, influential people
+				return min(100, person.influence * 0.7 + (30 if chooser.faction and person.faction == chooser.faction else 0))
+			return (self.politics.opinion(person, chooser) + 100) / 2      # friends: who likes them
+
+		return max(candidates, key=lambda p: ethic * self._effective_skill(p) + (1 - ethic) * personal(p))
+
+	def update_leadership(self, unit):
+		"""Leadership 0-100: half from the commander, half from the officers (their average,
+		scaled by how full the officer posts are). Both weighted by work ethic."""
+		leader = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+		command = self._effective_skill(leader) if leader is not None else 0
+		officers = self.officers_of(unit)
+		cap = self.officer_cap(unit) or max(1, len(officers))
+		staff = (sum(self._effective_skill(p) for p in officers) / len(officers)) if officers else 0
+		fill = min(1.0, len(officers) / cap)
+		unit.leadership = int(round(0.5 * command + 0.5 * staff * fill))
+		return unit.leadership
+
+	def _detach_person(self, person):
+		"""Take someone off whatever unit or building they serve in."""
+		if getattr(person, "building", None):
+			self._leave_building(person, to_staff=False)
+		unit = self._find_unit_by_id(person.Unit) if getattr(person, "Unit", 0) else None
+		if unit is not None:
+			if person.id in unit.officers:
+				unit.officers.remove(person.id)
+				commander = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+				if commander is not None and commander.Personality != 0:
+					commander.influence = max(0, commander.influence - OFFICER_INFLUENCE)
+				self.update_leadership(unit)
+			if getattr(unit, "leader_id", 0) == person.id:
+				unit.set_unit_leader(0)
+				self.update_leadership(unit)
+		person.Unit = 0
+		person.give_job(0)
+
+	def _post_officer(self, unit, person):
+		self._detach_person(person)
+		unit.officers.append(person.id)
+		person.Unit = unit.id
+		person.give_job(1)
+		commander = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+		if commander is not None and commander.Personality != 0:
+			commander.influence = min(100, commander.influence + OFFICER_INFLUENCE)
+		if commander is not None and commander.id != person.id:
+			self.politics.add_opinion_modifier(person, commander.id, "My commander", OFFICER_OPINION, months=12)
+		self.update_leadership(unit)
+
+	def can_be_officer(self, person, unit):
+		if person.type != 1 or person.Personality == 0 or not person.alive:
+			return False, "Only army officers."
+		if person.age < ranks.ADULT_AGE or person.rank is None:
+			return False, f"{person.name} {person.familyName} is still at the academy."
+		tags, party_id = self._nation_people_tags(unit.nation)
+		if person.nation not in tags or (party_id and person.party != party_id):
+			return False, f"{person.name} {person.familyName} serves another army."
+		posted = self._find_unit_by_id(person.Unit) if getattr(person, "Unit", 0) else None
+		if posted is not None and getattr(posted, "leader_id", 0) == person.id:
+			return False, f"{person.name} {person.familyName} commands {posted.name}."
+		if person.id in unit.officers:
+			return False, "Already serves there."
+		cap = self.officer_cap(unit)
+		if cap is not None and len(unit.officers) >= cap:
+			return False, f"{unit.name} has all the officers its size allows ({cap})."
+		return True, ""
+
+	def add_officer(self, unit_id, person_id, by=None):
+		unit = self._find_unit_by_id(unit_id)
+		person = self.people_manager.get_person(person_id)
+		if unit is None or person is None:
+			return False, "No such unit or person."
+		ok, why = self.can_be_officer(person, unit)
+		if not ok:
+			return False, why
+		with self._state_lock:
+			self._post_officer(unit, person)
+			angry = self._meddled(unit, by, officer=True)
+		return True, f"{person.name} {person.familyName} joins {unit.name} as an officer.{self._meddle_note(angry)}"
+
+	def remove_officer(self, unit_id, person_id, by=None):
+		"""Send an officer back to the Main HQ staff."""
+		unit = self._find_unit_by_id(unit_id)
+		person = self.people_manager.get_person(person_id)
+		if unit is None or person is None or person.id not in unit.officers:
+			return False, "Not an officer of this unit."
+		main = self.main_hq_for(unit.nation)
+		if main is None or main.id == unit.id:
+			return False, "The Main HQ staff is where free officers serve."
+		with self._state_lock:
+			self._post_officer(main, person)
+			angry = self._meddled(unit, by, officer=True)
+		return True, f"{person.name} {person.familyName} returns to the Main HQ staff.{self._meddle_note(angry)}"
+
+	def officer_pool(self, nation_tag):
+		main = self.main_hq_for(nation_tag)
+		return self.officers_of(main) if main is not None else []
+
+	def fill_officer_pool(self):
+		"""Adult officers with no posting join their nation's Main HQ staff."""
+		for person in self.people_manager.people_list[1:]:
+			if person is None or not person.alive or person.type != 1 or person.Personality == 0:
+				continue
+			if person.age < ranks.ADULT_AGE or person.rank is None or getattr(person, "Unit", 0) not in (0, None, ""):
+				continue
+			if getattr(person, "building", None):
+				continue
+			main = self.main_hq_for(person.nation)
+			if main is not None:
+				self._post_officer(main, person)
+
+	def _monthly_officers(self):
+		"""Commanders ask the Main HQ for officers (more often the harder they work)."""
+		self.fill_officer_pool()
+		for unit in self._all_units():
+			leader = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+			cap = self.officer_cap(unit)
+			if leader is None or leader.Personality == 0 or cap is None or len(unit.officers) >= cap:
+				continue
+			if random.random() >= OFFICER_REQUEST_CHANCE:
+				continue
+			pool = [p for p in self.officer_pool(unit.nation) if self.can_be_officer(p, unit)[0]]
+			pick = self.pick_person(leader, pool)
+			if pick is not None:
+				self._post_officer(unit, pick)
+		for unit in self._all_units():
+			self.update_leadership(unit)
+
+	# --- From the ranks -----------------------------------------------------------
+
+	def can_raise_from_ranks(self, unit, by=None):
+		if unit is None:
+			return False, "No such unit."
+		if int(getattr(unit, "soldiers", 0) or 0) < RANKS_RISE_MIN_SOLDIERS:
+			return False, f"Needs at least {RANKS_RISE_MIN_SOLDIERS} soldiers to pick a veteran from."
+		if by is not None and by.Personality == 0:
+			if self._get_root_nation_tag(unit.nation) != self._get_root_nation_tag(self.player_nation):
+				return False, "Not your army."
+			if by.influence_points < RANKS_RISE_IP:
+				return False, f"Needs {RANKS_RISE_IP} influence."
+		return True, ""
+
+	def raise_from_ranks(self, unit_id, by=None):
+		"""Make the unit's best sergeant a lieutenant: a new officer with field experience but no
+		academy. The unit loses a soldier; the academy men look down on him. Returns (ok, msg, person)."""
+		unit = self._find_unit_by_id(unit_id)
+		ok, why = self.can_raise_from_ranks(unit, by)
+		if not ok:
+			return False, why, None
+		tags, party_id = self._nation_people_tags(unit.nation)
+		nation_tag = next(iter(tags))
+		people = self.people_manager
+		with self._state_lock:
+			if by is not None and by.Personality == 0:
+				by.influence_points -= RANKS_RISE_IP
+			home = getattr(unit, "home", None) or unit.location
+			gender = "m"
+			name, family = people.random_name(nation_tag, gender)
+			person = people.create_person(name, family, self.current_year - random.randint(24, 40),
+										  random.randint(1, 12), nation_tag, home, party_id or 0,
+										  random.randint(50, 90), random.randint(0, 10), 1, random.randint(1, 4))
+			person.skill_army = random.randint(30, 75)      # learned in the field, not at the academy
+			person.from_ranks = True
+			if not party_id:
+				province = self.game_map.get_province_object_by_id(home)
+				support = getattr(province, "party_support", {}) or {}
+				parties = self.politics.nations[nation_tag].parties if nation_tag in self.politics.nations else []
+				if parties:
+					weights = [max(0.1, support.get(pid, 100 / len(parties))) for pid in parties]
+					person.party = random.choices(parties, weights=weights)[0]
+			person.faction = self.politics.pick_faction(person)
+			person.type = 1
+			ranks.set_rank(person, 0)
+			unit.soldiers = max(0, int(unit.soldiers) - 1)
+			if by is not None:
+				self.politics.add_opinion_modifier(person, by.id, "Raised me from the ranks", RANKS_RISE_GRATITUDE, months=36)
+			for officer in people.people_list[1:]:
+				if (officer is not None and officer.alive and officer.type == 1 and officer.rank is not None
+						and officer.nation == nation_tag and officer.id != person.id and officer.Personality != 0
+						and not getattr(officer, "from_ranks", False)):
+					self.politics.add_opinion_modifier(officer, person.id, "Rose from the ranks",
+													   RANKS_RISE_OPINION, months=24)
+			cap = self.officer_cap(unit)
+			if cap is None or len(unit.officers) < cap:
+				self._post_officer(unit, person)
+				where = unit.name
+			else:
+				main = self.main_hq_for(unit.nation)
+				if main is not None:
+					self._post_officer(main, person)
+				where = "the Main HQ staff (the unit has all its officers)"
+			angry = self._meddled(unit, by, officer=True)
+		return True, f"Sergeant {person.name} {person.familyName} is made a Lieutenant and joins {where}.{self._meddle_note(angry)}", person
+
+	# --- HQ commanders ------------------------------------------------------------
+	# A commander holding an HQ runs the units under it: fills empty commands, replaces
+	# commanders they dislike (never the player's appointees unless they're really disloyal),
+	# finds officers, commissioning civilians or raising sergeants when the staff runs dry.
+
+	def hq_commanders_over(self, unit):
+		"""NPC commanders of the HQs above this unit, nearest first."""
+		found, seen = [], set()
+		parent = self.oob_parent(unit.id)
+		while parent is not None and parent.id not in seen:
+			seen.add(parent.id)
+			if getattr(parent, "type", None) == 5:
+				leader = self.people_manager.get_person(getattr(parent, "leader_id", 0) or 0)
+				if leader is not None and leader.Personality != 0:
+					found.append(leader)
+			parent = self.oob_parent(parent.id)
+		return found
+
+	def _meddled(self, unit, by, officer=False):
+		"""The player changed someone in a unit under an NPC's HQ: those commanders may resent it."""
+		if by is None or by.Personality != 0:
+			return []
+		angry = []
+		for leader in self.hq_commanders_over(unit):
+			if self.politics.opinion(leader, by) >= MEDDLE_TRUST:
+				continue
+			mods = leader.opinion_modifiers.setdefault(by.id, [])
+			mods[:] = [m for m in mods if m[0] != "Meddled with my command"]
+			self.politics.add_opinion_modifier(leader, by.id, "Meddled with my command",
+											   MEDDLE_OFFICER_OPINION if officer else MEDDLE_OPINION, months=12)
+			angry.append(leader)
+		return angry
+
+	# --- Supply columns ------------------------------------------------------------
+	# A logistics unit works first for the unit it sits under in the order of battle (and
+	# the units under that one); under an HQ it works first for the HQ's units.
+
+	def logistics_served_ids(self, logistics_unit):
+		"""Ids of the units this logistics unit works for first, or an empty set."""
+		parent = self.oob_parent(logistics_unit.id)
+		if parent is None:
+			return set()
+		served = {parent.id} | self._oob_descendant_ids(parent)
+		served.discard(logistics_unit.id)
+		return served
+
+	def assign_logistics_to_unit(self, logistics_id, unit_id):
+		"""Set a logistics unit to work for a unit: it goes under that unit in the OOB."""
+		column = self._find_unit_by_id(logistics_id)
+		unit = self._find_unit_by_id(unit_id)
+		if column is None or unit is None:
+			return False, "No such unit."
+		if getattr(column, "type", None) != 4:
+			return False, f"{column.name} isn't a logistics unit."
+		if getattr(unit, "type", None) == 4:
+			return False, "A logistics unit can't work for another logistics unit."
+		if self._get_root_nation_tag(unit.nation) != self._get_root_nation_tag(column.nation):
+			return False, f"{unit.name} isn't one of ours."
+		ok, text = self.attach_unit(column.id, unit.id)
+		if not ok:
+			return False, text
+		return True, f"{column.name} now works for {unit.name}."
+
+	def hungry(self, unit):
+		"""Undersupplied: out of supply, or under HUNGRY_DAYS of it (militia at home eat locally)."""
+		if getattr(unit, "type", None) in (4, 5) or unit.eats_local_food():
+			return False
+		daily = max(1, int(getattr(unit, "suply_consumption", 0) or getattr(unit, "soldiers", 0) or 0))
+		return bool(getattr(unit, "out_of_supply", False)) or int(getattr(unit, "suply", 0) or 0) < daily * HUNGRY_DAYS
+
+	def _weekly_hq_logistics(self):
+		"""NPC HQ commanders raise a supply column when a unit under them goes hungry. AI nations
+		do the same for their units under no HQ. The player's own commands are left to the player."""
+		player_root = self._get_root_nation_tag(self.player_nation)
+		groups = []
+		for hq, leader in list(self._hq_units()):
+			under = [self._find_unit_by_id(i) for i in self._oob_descendant_ids(hq)]
+			groups.append((hq, leader, hq.nation, [u for u in under if u is not None]))
+		covered = {u.id for _hq, _leader, _tag, under in groups for u in under} | {hq.id for hq, *_ in groups}
+		loose = {}
+		for unit in self._all_units():
+			if unit.id in covered or self._get_root_nation_tag(unit.nation) == player_root:
+				continue
+			loose.setdefault(unit.nation, []).append(unit)
+		groups.extend((None, None, tag, units) for tag, units in loose.items())
+
+		today = self.current_day_number()
+		for hq, leader, tag, under in groups:
+			holder = hq if hq is not None else self.__dict__.setdefault("_nation_column_days", {})
+			last = getattr(hq, "last_column_day", -999) if hq is not None else holder.get(tag, -999)
+			if today - last < SUPPLY_COLUMN_COOLDOWN_DAYS:
+				continue
+			columns = [u for u in under if getattr(u, "type", None) == 4]
+			fighting = [u for u in under if getattr(u, "type", None) not in (4, 5)]
+			hungry = sorted((u for u in fighting if self.hungry(u)), key=lambda u: int(getattr(u, "suply", 0) or 0))
+			if not hungry or len(columns) >= 1 + len(fighting) // SUPPLY_COLUMN_UNITS:
+				continue
+			# The hungriest unit that has no column working for it.
+			has_column = set()
+			for column in columns:
+				parent = self.oob_parent(column.id)
+				if parent is not None and getattr(parent, "type", None) != 5:
+					has_column |= self.logistics_served_ids(column)
+			target = next((u for u in hungry if u.id not in has_column), None)
+			if target is None:
+				continue
+			column = self.raise_supply_column(tag, target)
+			if column is None:
+				continue
+			if hq is not None:
+				hq.last_column_day = today
+				who = f"{self._person_name(leader)} ({hq.name})"
+			else:
+				holder[tag] = today
+				who = tag
+			self.politics.add_log(self._get_root_nation_tag(tag), f"{who} raises {column.name} to supply {target.name}.")
+
+	def current_day_number(self):
+		return (self.current_year * 12 + self.current_month) * 30 + self.current_day
+
+	def raise_supply_column(self, nation_tag, target):
+		"""Raise a logistics unit from the recruits of a province near the target and put it
+		under the target. Returns the unit, or None if no province near has the men."""
+		manager = self._get_logistics_manager(self._get_root_nation_tag(nation_tag)) or self._get_logistics_manager(nation_tag)
+		best = None
+		for province in self.game_map.provinceObjects:
+			if province.iswater or province.controller != nation_tag:
+				continue
+			recruits = int(getattr(province, "province_recruits", 0) or 0)
+			if recruits < SUPPLY_COLUMN_MIN_RECRUITS:
+				continue
+			hops = manager._distance_hops(province.province_id, target.location) if manager is not None else 0
+			if hops == float("inf"):
+				continue
+			key = (not getattr(province, "logistic_hub", False), hops)
+			if best is None or key < best[0]:
+				best = (key, province)
+		if best is None:
+			return None
+		province = best[1]
+		start = min(100, SUPPLY_COLUMN_SIZE, int(province.province_recruits))
+		group = self._army_group_for(nation_tag)
+		number = 1 + sum(1 for u in self._all_units() if u.nation == nation_tag and getattr(u, "type", None) == 4)
+		with self._state_lock:
+			column = create_unit(self.armies, name=f"{province.name} Supply Column {number}", nation=nation_tag,
+								 location=province.province_id, home=province.province_id, army=group.id,
+								 soldiers=start, type_of_unit=4, leader_id=0, reserve=0,
+								 logistics=max(50, start // 2), suply=start * 3, status=1)
+			column.targetsize = SUPPLY_COLUMN_SIZE
+			province.add_soldiers(start)
+			province.units_in_here.append(column.id)
+			province.units_from_here.append(column.id)
+			self.attach_unit(column.id, target.id)
+		return column
+
+	def _meddle_note(self, angry):
+		if not angry:
+			return ""
+		return " " + ", ".join(self._person_name(p) for p in angry) + " resents the meddling."
+
+	def _hq_units(self):
+		for unit in self._all_units():
+			if getattr(unit, "type", None) != 5:
+				continue
+			leader = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+			if leader is not None and leader.Personality != 0 and leader.alive:
+				yield unit, leader
+
+	def _monthly_hq_commanders(self):
+		for hq, leader in list(self._hq_units()):
+			if random.random() >= HQ_ACTION_CHANCE:
+				continue
+			under = [self._find_unit_by_id(i) for i in self._oob_descendant_ids(hq)]
+			under = [u for u in under if u is not None and u.nation == hq.nation]
+			if self._hq_fill_command(hq, leader, under):
+				continue
+			if self._hq_replace_command(hq, leader, under):
+				continue
+			self._hq_find_officer(hq, leader, under)
+
+	def _hq_candidates(self, unit):
+		return [p for p in self.commander_candidates(unit) if self.can_command(p, unit)[0]]
+
+	def _hq_appoint(self, hq, leader, unit, person):
+		with self._state_lock:
+			self._detach_person(person)
+			unit.set_unit_leader(person.id)
+			unit.appointed_by = leader.id
+			person.Unit = unit.id
+			person.give_job(1)
+			self.update_leadership(unit)
+			self.politics.add_opinion_modifier(person, leader.id, "Gave me a command", APPOINTED_OPINION, months=12)
+
+	def _hq_fill_command(self, hq, leader, under):
+		for unit in under:
+			if getattr(unit, "leader_id", 0):
+				continue
+			pick = self.pick_person(leader, self._hq_candidates(unit))
+			if pick is None:
+				continue
+			self._hq_appoint(hq, leader, unit, pick)
+			self.politics.add_log(self._get_root_nation_tag(hq.nation),
+								  f"{self._person_name(leader)} ({hq.name}) gives {unit.name} to {self._person_name(pick)}.")
+			return True
+		return False
+
+	def _hq_replace_command(self, hq, leader, under):
+		player = self.people_manager.get_player()
+		for unit in under:
+			current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+			if current is None or current.Personality == 0 or current.id == leader.id:
+				continue
+			if self.politics.opinion(leader, current) >= HQ_DISLIKE:
+				continue
+			players_man = player is not None and getattr(unit, "appointed_by", 0) == player.id
+			if players_man and leader.loyalty >= HQ_DEFY_LOYALTY:
+				continue
+			options = [p for p in self._hq_candidates(unit) if self.politics.opinion(leader, p) > HQ_DISLIKE]
+			pick = self.pick_person(leader, options)
+			if pick is None:
+				continue
+			with self._state_lock:
+				self._relieved_to_staff(unit, current)
+				self.politics.add_opinion_modifier(current, leader.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+			self._hq_appoint(hq, leader, unit, pick)
+			tag = self._get_root_nation_tag(hq.nation)
+			if players_man:
+				self.politics.add_log(tag, f"{self._person_name(leader)} defies you: your appointee {self._person_name(current)} "
+										   f"is replaced by {self._person_name(pick)} in {unit.name}.")
+				self.politics.add_opinion_modifier(player, leader.id, "Overruled my appointment", -15, months=12)
+			else:
+				self.politics.add_log(tag, f"{self._person_name(leader)} replaces {self._person_name(current)} with "
+										   f"{self._person_name(pick)} in {unit.name}.")
+			return True
+		return False
+
+	def _hq_find_officer(self, hq, leader, under):
+		"""Officers for a short unit under the HQ: the staff first, then a civilian commission
+		(low work ethic: a friend) or a sergeant raised from the ranks (high work ethic)."""
+		short = [u for u in [hq] + under
+				 if self.officer_cap(u) is not None and len(u.officers) < self.officer_cap(u)]
+		if not short:
+			return False
+		unit = min(short, key=lambda u: len(u.officers) / max(1, self.officer_cap(u)))
+		tag = self._get_root_nation_tag(hq.nation)
+		if self.main_hq_for(unit.nation) is not None:
+			pool = [p for p in self.officer_pool(unit.nation) if self.can_be_officer(p, unit)[0]]
+			if pool:
+				return False      # the monthly requests to the Main HQ cover it
+		else:                     # no staff: officers with no posting
+			free = [p for p in self.people_manager.people_list[1:]
+					if p is not None and getattr(p, "Unit", 0) in (0, None, "") and not getattr(p, "building", None)
+					and self.can_be_officer(p, unit)[0]]
+			pick = self.pick_person(leader, free)
+			if pick is not None:
+				with self._state_lock:
+					self._post_officer(unit, pick)
+				return True
+		if random.random() * 100 < getattr(leader, "workethic", 50):
+			ok, _msg, person = self.raise_from_ranks(unit.id, by=leader)
+			if ok:
+				self.politics.add_log(tag, f"{self._person_name(leader)} raises {self._person_name(person)} from the ranks of {unit.name}.")
+			return ok
+		tags, party_id = self._nation_people_tags(unit.nation)
+		civilians = [p for p in self.people_manager.people_list[1:]
+					 if p is not None and p.nation in tags and (not party_id or p.party == party_id)
+					 and self.can_commission(p, None)[0]]
+		pick = self.pick_person(leader, civilians)
+		if pick is None:
+			return False
+		self.commission(pick.id, by=None)
+		self.politics.add_opinion_modifier(pick, leader.id, "Gave me a commission", APPOINTED_OPINION, months=24)
+		if self.can_be_officer(pick, unit)[0]:
+			with self._state_lock:
+				self._post_officer(unit, pick)
+		self.politics.add_log(tag, f"{self._person_name(leader)} commissions {self._person_name(pick)} into {unit.name}. The officers grumble.")
+		return True
+
+	def _person_name(self, person):
+		return f"{person.name} {person.familyName}" if person is not None else "nobody"
+
+	# --- Military buildings -------------------------------------------------------
+	# Army bases (quarters), forts and airbases have a commander (building.charcter_id).
+	# The rank they need follows the soldiers the building holds.
+
+	def military_buildings(self, nation_tag):
+		"""[(province, building)] of the military buildings in provinces the nation controls."""
+		found = []
+		provinces = self.game_map.provinceObjects
+		provinces = provinces.values() if isinstance(provinces, dict) else provinces
+		for province in sorted(provinces, key=lambda p: p.province_id):
+			if getattr(province, "controller", None) != nation_tag:
+				continue
+			for item in province.buildings:
+				if item.building_type in MILITARY_BUILDING_TYPES:
+					found.append((province, item))
+		return found
+
+	def find_building(self, province_id, building_id):
+		province = self.game_map.get_province_object_by_id(province_id)
+		if province is None:
+			return None, None
+		return province, next((b for b in province.buildings if b.building_id == building_id), None)
+
+	def building_rank(self, item):
+		"""A garrison post counts as half a field command of the same size: quarters for 1,000 need a
+		Major, a fort for 500 a Captain."""
+		return ranks.required_rank(max(item.soldier_capacity // BUILDING_COMMAND_SHARE, 100))
+
+	def building_candidates(self, province, item):
+		"""Officers of the nation holding the building who could command it: free or on the staff."""
+		main = self.main_hq_for(province.controller)
+		free = {0, None, ""} | ({main.id} if main is not None else set())
+		tags, party_id = self._nation_people_tags(province.controller)
+		people = [p for p in self.people_manager.people_list[1:]
+				  if p is not None and p.alive and p.type == 1 and p.Personality != 0 and p.nation in tags
+				  and (not party_id or p.party == party_id) and p.rank is not None
+				  and getattr(p, "Unit", 0) in free and not getattr(p, "building", None)]
+		needed = self.building_rank(item)
+		people.sort(key=lambda p: ((p.rank or 0) < needed, -p.skill_army))
+		return people
+
+	def appoint_building_commander(self, province_id, building_id, person_id, by=None):
+		province, item = self.find_building(province_id, building_id)
+		person = self.people_manager.get_person(person_id)
+		if item is None or person is None:
+			return False, "No such building or person."
+		if person not in self.building_candidates(province, item):
+			return False, f"{person.name} {person.familyName} can't take this post."
+		if (person.rank or 0) < self.building_rank(item):
+			return False, f"The {item.name.lower()} needs a {ranks.rank_name(self.building_rank(item))}; promote them first."
+		current = self.people_manager.get_person(item.charcter_id) if item.charcter_id else None
+		cost = ranks.dismiss_cost(self.building_rank(item)) if current is not None else 0
+		with self._state_lock:
+			ok, why = self._pay_for_command_change(by, cost)
+			if not ok:
+				return False, why
+			if current is not None:
+				self._leave_building(current)
+				if by is not None:
+					self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+					self.politics.dismissal_backlash(current, by)
+			self._detach_person(person)
+			item.charcter_id = person.id
+			person.building = (province.province_id, item.building_id)
+			person.give_job(1)
+			if by is not None:
+				self.politics.add_opinion_modifier(person, by.id, "Gave me a command", APPOINTED_OPINION, months=12)
+		return True, f"{person.name} {person.familyName} takes command of the {item.name.lower()} at {province.name}."
+
+	def relieve_building_commander(self, province_id, building_id, by=None):
+		province, item = self.find_building(province_id, building_id)
+		current = self.people_manager.get_person(item.charcter_id) if item is not None and item.charcter_id else None
+		if current is None:
+			return False, "Nobody commands it."
+		with self._state_lock:
+			ok, why = self._pay_for_command_change(by, ranks.dismiss_cost(self.building_rank(item)))
+			if not ok:
+				return False, why
+			self._leave_building(current)
+			if by is not None:
+				self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+				self.politics.dismissal_backlash(current, by)
+		return True, f"{current.name} {current.familyName} is relieved of the {item.name.lower()} at {province.name}."
+
+	def _leave_building(self, person, to_staff=True):
+		post = getattr(person, "building", None)
+		if post:
+			_, item = self.find_building(*post)
+			if item is not None and item.charcter_id == person.id:
+				item.charcter_id = 0
+		person.building = None
+		person.give_job(0)
+		main = self.main_hq_for(person.nation)
+		if to_staff and main is not None:
+			self._post_officer(main, person)
+
+	# --- Commissions: civilians bought into the officer corps -------------------
+
+	def can_commission(self, person, by):
+		if person is None or not person.alive or person.Personality == 0:
+			return False, "No such person."
+		if person.type == 1:
+			return False, "Already in the army."
+		if person.age < ranks.ADULT_AGE:
+			return False, "Too young."
+		if getattr(person, "job", 0):
+			return False, "They already have a job."
+		if self.politics.leaders_of(person):
+			return False, "A leader won't take a lieutenant's commission."
+		if by is not None and person.nation != by.nation:
+			return False, "Not of your nation."
+		if by is not None and by.influence_points < COMMISSION_IP:
+			return False, f"Needs {COMMISSION_IP} influence."
+		return True, ""
+
+	def commission(self, person_id, by=None):
+		"""Give someone with no job a lieutenant's commission. Costs influence, and the officer
+		corps resents someone who didn't come up through the academy."""
+		person = self.people_manager.get_person(person_id)
+		ok, why = self.can_commission(person, by)
+		if not ok:
+			return False, why
+		with self._state_lock:
+			if by is not None:
+				by.influence_points -= COMMISSION_IP
+				self.politics.add_opinion_modifier(person, by.id, "Gave me a commission", APPOINTED_OPINION, months=24)
+			person.type = 1
+			person.commissioned = True
+			ranks.set_rank(person, 0)
+			for officer in self.people_manager.people_list[1:]:
+				if (officer is not None and officer.alive and officer.type == 1 and officer.rank is not None
+						and officer.nation == person.nation and officer.id != person.id and officer.Personality != 0):
+					self.politics.add_opinion_modifier(officer, person.id, "Bought his commission",
+													   COMMISSION_OPINION, months=24)
+			main = self.main_hq_for(person.nation)
+			if main is not None:
+				self._post_officer(main, person)
+		return True, f"{person.name} {person.familyName} is commissioned a Lieutenant. The officers grumble."
+
+	def _fit_player_rank(self):
+		"""The player holds at least the rank their command needs."""
+		player = self.people_manager.get_player()
+		unit = self._find_unit_by_id(getattr(player, "Unit", 0)) if player is not None else None
+		if unit is not None and (player.rank or 0) < self.required_rank(unit):
+			ranks.set_rank(player, self.required_rank(unit))
+
+	# --- Home Army --------------------------------------------------------------
+
+	def _build_home_army(self):
+		"""A Home Army HQ per nation with militia, under its Main HQ, with every militia under it."""
+		by_nation = {}
+		for unit in self._all_units():
+			if getattr(unit, "type", None) == 6:
+				by_nation.setdefault(unit.nation, []).append(unit)
+		for nation_tag, militia in sorted(by_nation.items()):
+			main = self.main_hq_for(nation_tag)
+			if any(u.nation == nation_tag and u.name == HOME_ARMY_HQ_NAME for u in self._all_units()):
+				continue
+			location = main.location if main is not None else militia[0].home
+			hq = create_unit(self.armies, name=HOME_ARMY_HQ_NAME, nation=nation_tag, location=location, home=location,
+							 army=main.army if main is not None else militia[0].army, soldiers=50, type_of_unit=5,
+							 leader_id=0, reserve=0, logistics=20, suply=200, status=1)
+			militia_ids = {u.id for u in militia}
+			for unit in self._all_units():
+				unit.subordinate_units_ids = [i for i in (unit.subordinate_units_ids or []) if i not in militia_ids]
+			hq.subordinate_units_ids = sorted(militia_ids, key=str)
+			if main is not None:
+				main.subordinate_units_ids.append(hq.id)
+			province = self.game_map.get_province_object_by_id(location)
+			if province is not None:
+				province.units_in_here.append(hq.id)
+				province.units_from_here.append(hq.id)
+
+	def _monthly_ranks(self):
+		"""Cadets who came of age become lieutenants; nobody under age keeps a command."""
+		for person in self.people_manager.people_list[1:]:
+			if person is None or person.Personality == 0 or person.type != 1:
+				continue
+			if person.rank is None and person.age >= ranks.ADULT_AGE:
+				ranks.set_rank(person, 0)
+			elif person.age < ranks.ADULT_AGE and getattr(person, "Unit", 0):
+				self._detach_person(person)
+		for unit in self._all_units():
+			leader = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+			if leader is not None and leader.Personality != 0 and leader.age < ranks.ADULT_AGE:
+				unit.set_unit_leader(0)
+				leader.Unit = 0
+				leader.give_job(0)
+
+	def unit_creation_cost(self, target_size, type_of_unit):
+		"""Influence it costs to raise a unit."""
+		factor = UNIT_IP_TYPE_FACTOR.get(int(type_of_unit), 1.0)
+		return int(round((UNIT_IP_BASE + max(0, int(target_size)) / UNIT_IP_PER_MEN) * factor))
+
+	def _pay_for_command_change(self, by, ip=0):
+		if by is None:
+			return True, ""
+		if by.action_points < COMMAND_CHANGE_AP:
+			return False, f"Needs {COMMAND_CHANGE_AP} action point."
+		if by.influence_points < ip:
+			return False, f"Needs {ip} influence to remove the current commander."
+		by.action_points -= COMMAND_CHANGE_AP
+		by.influence_points -= ip
+		return True, ""
+
+	def appoint_commander(self, unit_id, person_id, by=None):
+		"""Give a unit a new commander. by: the person doing it (the player pays action points)."""
+		unit = self._find_unit_by_id(unit_id)
+		person = self.people_manager.get_person(person_id)
+		if unit is None or person is None:
+			return False, "No such unit or person."
+		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+		if current is not None and current.Personality == 0:
+			return False, "You command this unit yourself."
+		if person not in self.commander_candidates(unit):
+			return False, f"{person.name} {person.familyName} can't take this command."
+		ok, why = self.can_command(person, unit)
+		if not ok:
+			return False, why
+		with self._state_lock:
+			ok, why = self._pay_for_command_change(by, self.dismissal_cost(unit) if current is not None else 0)
+			if not ok:
+				return False, why
+			if current is not None:
+				self._relieved_to_staff(unit, current)
+				if by is not None:
+					self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+					self.politics.dismissal_backlash(current, by)
+			self._detach_person(person)
+			unit.set_unit_leader(person.id)
+			person.Unit = unit.id
+			person.give_job(1)
+			self.update_leadership(unit)
+			unit.appointed_by = by.id if by is not None else 0
+			if by is not None:
+				self.politics.add_opinion_modifier(person, by.id, "Gave me a command", APPOINTED_OPINION, months=12)
+			angry = self._meddled(unit, by)
+		return True, f"{person.name} {person.familyName} takes command of {unit.name}.{self._meddle_note(angry)}"
+
+	def relieve_commander(self, unit_id, by=None):
+		unit = self._find_unit_by_id(unit_id)
+		if unit is None:
+			return False, "No such unit."
+		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+		if current is None:
+			return False, "The unit has no commander."
+		if current.Personality == 0:
+			return False, "You command this unit yourself."
+		with self._state_lock:
+			ok, why = self._pay_for_command_change(by, self.dismissal_cost(unit))
+			if not ok:
+				return False, why
+			self._relieved_to_staff(unit, current)
+			if by is not None:
+				self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
+				self.politics.dismissal_backlash(current, by)
+			angry = self._meddled(unit, by)
+		return True, f"{current.name} {current.familyName} is relieved of command.{self._meddle_note(angry)}"
+
+	def _relieved_to_staff(self, unit, person):
+		"""A relieved commander joins the Main HQ staff (or has no posting if there's none)."""
+		unit.set_unit_leader(0)
+		person.Unit = 0
+		person.give_job(0)
+		main = self.main_hq_for(unit.nation)
+		if main is not None and main.id != unit.id and person.type == 1 and person.rank is not None:
+			self._post_officer(main, person)
+		self.update_leadership(unit)
+
+	# --- Wars ---------------------------------------------------------------
+
+	# --- Demobilization ----------------------------------------------------------------------
+
+	def command_units(self, hq):
+		"""The HQ and every unit under it, all the way down."""
+		found, stack, seen = [], [hq], set()
+		while stack:
+			unit = stack.pop(0)
+			if unit is None or unit.id in seen:
+				continue
+			seen.add(unit.id)
+			found.append(unit)
+			stack.extend(self.oob_children(unit))
+		return found
+
+	def quarters_capacity(self, province_id):
+		"""Soldiers the province's army bases and forts can quarter."""
+		province = self.game_map.get_province_object_by_id(province_id)
+		return sum(int(getattr(b, "soldier_capacity", 0) or 0) for b in getattr(province, "buildings", []) or [])
+
+	def can_demobilize(self, hq):
+		"""(may demobilize, why not): the player's HQ, at peace."""
+		if hq is None or getattr(hq, "type", None) != 5:
+			return False, "Only a headquarters can stand its command down."
+		if not self.player_commands(hq):
+			return False, "That isn't our command."
+		root = self._get_root_nation_tag(hq.nation)
+		if any(w.active and w.sides_of(root) is not None for w in self.wars):
+			return False, "Only at peace."
+		return True, ""
+
+	def demobilize(self, hq_id):
+		"""Every unit under the HQ marches home. There militia secure the province; the others
+		are quartered in its army bases and forts, artillery first, as far as there is room,
+		and the rest go into reserve. Returns (ok, message)."""
+		with self._state_lock:
+			hq = self._find_unit_by_id(hq_id)
+			ok, why = self.can_demobilize(hq)
+			if not ok:
+				return False, why
+			units = [u for u in self.command_units(hq) if getattr(u, "home", None) is not None]
+			by_home = {}
+			for unit in units:
+				by_home.setdefault(unit.home, []).append(unit)
+			marching = quartered = reserve = 0
+			for home, group in by_home.items():
+				staying = [u for u in self._all_units() if u.location == home and u.status == 2
+						   and u not in group]
+				room = self.quarters_capacity(home) - sum(int(u.soldiers) for u in staying)
+				# Artillery takes the quarters first, then the rest (bigger units first).
+				group.sort(key=lambda u: (u.type != 3, -int(u.soldiers), str(u.id)))
+				for unit in group:
+					if unit.type == 6:
+						status = 7                      # militia secure their home province
+					elif int(unit.soldiers) <= room:
+						status, room = 2, room - int(unit.soldiers)
+						quartered += 1
+					else:
+						status = 0
+						reserve += 1
+					if unit.location == home:
+						self.demobilizing[unit.id] = status
+						self._demobilized_home(unit)
+					elif self.pathing(unit.id, home):
+						self.demobilizing[unit.id] = status
+						marching += 1
+			text = (f"{hq.name} stands down {len(units)} units: {marching} march home, "
+					f"{quartered} quartered, {reserve} to reserve.")
+			self.politics.add_log(hq.nation, text)
+			return True, text
+
+	def _demobilized_home(self, unit):
+		"""A demobilizing unit that reached home takes its peace-time status."""
+		status = self.demobilizing.get(unit.id)
+		if status is None or unit.location != unit.home:
+			return
+		del self.demobilizing[unit.id]
+		mob = next((i for i, e in enumerate(self.mobilization_queue) if e and e[0] == unit.id), None)
+		if mob is not None:
+			del self.mobilization_queue[mob]
+		unit.counter = 0
+		unit.update_status(status)
+
+	def player_commands(self, unit):
+		"""Does the player command this unit? Only their own nation's units: playing Brazil
+		doesn't give them Rio Grande do Sul's."""
+		nation = getattr(unit, "nation", None)
+		return bool(nation) and nation == self.player_nation
+
+	def at_war(self, tag_a, tag_b):
+		"""True when the two nations (or their parent nations) are on opposite sides of an active war."""
+		a, b = self._get_root_nation_tag(tag_a), self._get_root_nation_tag(tag_b)
+		if not a or not b or a == b:
+			return False
+		for war in self.wars:
+			if not war.active:
+				continue
+			sides = war.sides_of(a)
+			if sides is not None and b in sides[1]:
+				return True
+		incursions = getattr(self, "incursions", None)
+		return incursions is not None and incursions.clashing(a, b)    # a border clash
+
+	def blocked_for(self, nation_tag):
+		"""Province ids held by nations at war with nation_tag: supply never goes through them."""
+		wars = tuple(w.id for w in self.wars if w.active)
+		if not wars or not nation_tag:
+			return frozenset()
+		key = (self._get_root_nation_tag(nation_tag), wars, getattr(self.game_map, "control_version", 0))
+		cache = self.__dict__.setdefault("_blocked_cache", {})
+		if key not in cache:
+			if len(cache) > 32:
+				cache.clear()
+			cache[key] = frozenset(p.province_id for p in self.game_map.provinceObjects
+								   if not p.iswater and self.at_war(p.controller, nation_tag))
+		return cache[key]
+
+	def _all_units(self):
+		units = []
+		for army in self.armies.values():
+			units.extend(army.units.values())
+		return units
+
+	def _army_group_for(self, nation_tag):
+		for group_id, group in self.armies.items():
+			if getattr(group, "nation", None) == nation_tag:
+				return group
+		numeric = [k for k in self.armies if isinstance(k, int)]
+		group_id = (max(numeric) + 1) if numeric else f"{nation_tag}_army"
+		self.armies[group_id] = UnitGroup(group_id, nation_tag)
+		return self.armies[group_id]
+
+	def remove_unit(self, unit):
+		"""Strike a unit off (it surrendered or was disbanded): out of its army, the order of
+		battle (its own units go to its parent), movement queues and supply orders."""
+		with self._state_lock:
+			parent = self.oob_parent(unit.id)
+			children = list(getattr(unit, "subordinate_units_ids", None) or [])
+			for group in self.armies.values():
+				if unit.id in group.units:
+					group.remove_unit(unit.id)
+			for other in self._all_units():
+				subordinates = getattr(other, "subordinate_units_ids", None)
+				if subordinates and unit.id in subordinates:
+					subordinates.remove(unit.id)
+			if parent is not None:
+				parent.subordinate_units_ids.extend(c for c in children if c not in parent.subordinate_units_ids)
+			for lst in (self.moviment_list, self.moviment_time, self.mobilization_queue):
+				lst[:] = [entry for entry in lst if not entry or entry[0] != unit.id]
+			for other in self._all_units():
+				if unit.id in getattr(other, "units_spoted", []):
+					other.pop_the_unit_from_unit_spoted(unit.id)
+				if unit.id in getattr(other, "spoted_by", []):
+					other.spoted_by.remove(unit.id)
+			for manager in self.logistic_man:
+				for key in ("logistics_unit_id", "destination_unit_id"):
+					manager._cancel_open_assignments_for(manager.manual_logistics_assignments, key, unit.id, "unit-gone")
+
+	def transfer_unit(self, unit, nation_tag):
+		"""Hand a unit to another nation (a defection or a rising)."""
+		for group in self.armies.values():
+			if unit.id in group.units:
+				group.remove_unit(unit.id)
+		for other in self._all_units():
+			subordinates = getattr(other, "subordinate_units_ids", None)
+			if subordinates and unit.id in subordinates:
+				subordinates.remove(unit.id)
+		group = self._army_group_for(nation_tag)
+		unit.nation = nation_tag
+		unit.army = group.id
+		group.add_unit(unit)
+
+	def _unit_joins_rising(self, unit, party_id, rebel_leader, head_of_state):
+		commander = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+		if commander is None:
+			return False
+		if commander.Personality == 0:     # the player's own unit follows the player's party
+			return commander.party == party_id
+		if rebel_leader is None or head_of_state is None:
+			return commander.party == party_id
+		return self.politics.joins_rising(commander, rebel_leader, head_of_state)
+
+	def start_civil_war(self, nation_tag, party_id):
+		"""party_id rises against nation_tag's government. Returns the War, or None.
+
+		A rebel nation is made from the party. Commanders of the party who prefer the
+		rebel leader take their units over; provinces the party controls (or where it
+		has REBEL_SUPPORT_TO_FLIP support) go over unless a loyal unit holds them, and
+		their militia go with them. Each rebel province raises volunteers."""
+		politics = self.politics.nation_politics(nation_tag)
+		party = self.politics.party(party_id)
+		if politics is None or party is None or politics.civil_war is not None:
+			return None
+		if party_id not in politics.parties or party_id == politics.ruling_party:
+			return None
+
+		with self._state_lock:
+			people = self.people_manager
+			rebel_leader = people.get_person(party.leader_id)
+			head_of_state = people.get_person(politics.head_of_state)
+			rebel_tag = party.rebel_tag or f"{nation_tag}{party_id}R"
+			capital = rebel_leader.home if rebel_leader is not None else None
+			if self.nation_manager.get_nation(rebel_tag) is None:
+				self.nation_manager.nations[rebel_tag] = Nation(
+					tag=rebel_tag, name=party.rebel_name or f"{party.short} rebels", nation_type="rebel",
+					capital_id=str(capital) if capital else None, government="revolutionary junta",
+					parties=[party.name], color="(%d, %d, %d)" % tuple(party.color[:3]), rebel_of=nation_tag, party_id=party_id,
+				)
+
+			war = War(id=len(self.wars) + 1, name=f"{party.short} rising", side_a=[nation_tag], side_b=[rebel_tag],
+					  kind="civil", started=(self.current_year, self.current_month, self.current_day),
+					  nation=nation_tag, party_id=party_id)
+			self.wars.append(war)
+			politics.civil_war = war
+
+			# 1. Commanders choose a side.
+			government_units = [u for u in self._all_units() if getattr(u, "nation", None) == nation_tag]
+			defecting = [u for u in government_units if self._unit_joins_rising(u, party_id, rebel_leader, head_of_state)]
+			defecting_ids = {u.id for u in defecting}
+
+			# 2. Provinces the party holds go over unless a loyal unit stands in them.
+			loyal_locations = {u.location for u in government_units if u.id not in defecting_ids}
+			rebel_provinces = []
+			for province in self.game_map.provinceObjects:
+				if province.iswater or province.controller != nation_tag:
+					continue
+				claim = (getattr(province, "political_control", 0) == party_id
+						 or (getattr(province, "party_support", {}) or {}).get(party_id, 0) >= REBEL_SUPPORT_TO_FLIP)
+				if claim and province.province_id not in loyal_locations:
+					self.game_map.set_province_controller(province.province_id, rebel_tag)
+					province.logistic_hub = False
+					rebel_provinces.append(province)
+			rebel_ids = {p.province_id for p in rebel_provinces}
+
+			# Militia with no commander serve the province they come from.
+			for unit in government_units:
+				if unit.id in defecting_ids or getattr(unit, "type", None) != 6:
+					continue
+				if getattr(unit, "home", None) in rebel_ids and not getattr(unit, "leader_id", 0):
+					defecting.append(unit)
+					defecting_ids.add(unit.id)
+
+			for unit in defecting:
+				self.transfer_unit(unit, rebel_tag)
+
+			# 3. The rising: a headquarters for the leader and volunteers in every rebel province.
+			raised = self._raise_rebels(rebel_tag, party_id, rebel_leader, rebel_provinces, politics.rising_rate)
+			self._staff_go_over(nation_tag, rebel_tag, party_id, rebel_leader, head_of_state)
+
+			# 4. The player follows their own party.
+			player = people.get_player()
+			if self.player_nation == nation_tag and player is not None and player.party == party_id:
+				self.set_player_nation(rebel_tag)
+
+			self._register_new_nation(rebel_tag)
+			if getattr(self, "diplomacy", None) is not None:
+				self.diplomacy.note_start(war)
+			self.politics.add_log(nation_tag, f"Civil war! The {party.short} rise: {len(rebel_provinces)} provinces, "
+										  f"{len(defecting)} units go over and {raised} volunteers take up arms.")
+			return war
+
+	def _raise_rebels(self, rebel_tag, party_id, rebel_leader, rebel_provinces, rising_rate):
+		"""Create the rebel Main HQ and volunteer units. Returns how many soldiers were raised."""
+		taken = {getattr(u, "leader_id", 0) for u in self._all_units()}
+		group = self._army_group_for(rebel_tag)
+		hq_location = rebel_leader.home if rebel_leader is not None else None
+		if hq_location not in {p.province_id for p in rebel_provinces}:
+			hq_location = rebel_provinces[0].province_id if rebel_provinces else hq_location
+		hq_units = []
+		if hq_location is not None and self._find_main_hq_unit_for_nation(rebel_tag) is None:
+			hq = create_unit(self.armies, name="Main HQ", nation=rebel_tag, location=hq_location, home=hq_location,
+							 army=group.id, soldiers=100, type_of_unit=5,
+							 leader_id=rebel_leader.id if rebel_leader is not None else 0,
+							 reserve=0, logistics=150, suply=300, status=1)
+			if rebel_leader is not None:
+				self._detach_person(rebel_leader)
+				rebel_leader.Unit = hq.id
+				rebel_leader.give_job(1)
+			hq_units.append(hq)
+
+		raised = 0
+		for province in rebel_provinces:
+			support = (getattr(province, "party_support", {}) or {}).get(party_id, 0)
+			soldiers = int(int(getattr(province, "population", 0) or 0) * support / 100 * rising_rate)
+			soldiers = max(RISING_MIN_SOLDIERS, soldiers // 50 * 50)
+			commander = next((p for p in self.people_manager.get_people_in_province(province.province_id)
+							  if p.party == party_id and p.type == 1 and p.id not in taken and p.age >= 18), None)
+			unit = create_unit(self.armies, name=f"{province.name} Volunteers", nation=rebel_tag,
+							   location=province.province_id, home=province.province_id, army=group.id,
+							   soldiers=soldiers, type_of_unit=2, leader_id=commander.id if commander else 0,
+							   reserve=0, logistics=50, suply=soldiers * RISING_SUPPLY_DAYS, status=1)
+			if commander is not None:
+				taken.add(commander.id)
+				self._detach_person(commander)
+				commander.Unit = unit.id
+				commander.give_job(1)
+				if (commander.rank or 0) < self.required_rank(unit):
+					ranks.set_rank(commander, self.required_rank(unit))
+			raised += soldiers
+
+		hq = self._find_main_hq_unit_for_nation(rebel_tag)
+		if hq is not None:
+			hq.subordinate_units_ids = [u.id for u in group.units.values() if u.id != hq.id]
+		return raised
+
+	def _monthly_volunteers(self):
+		"""A rising at war recruits where it holds the land: supporters volunteer each month.
+		They join a rebel unit in the province, or gather until there are enough for a new one."""
+		pool = self.__dict__.setdefault("volunteer_pool", {})
+		for war in self.wars:
+			if not war.active or getattr(war, "kind", None) != "civil":
+				continue
+			for rebel_tag in war.side_b:
+				nation = self.nation_manager.get_nation(rebel_tag)
+				party_id = (getattr(nation, "extra", {}) or {}).get("party_id", getattr(war, "party_id", None))
+				group = self._army_group_for(rebel_tag)
+				for province in self.game_map.provinceObjects:
+					if province.iswater or self._get_root_nation_tag(province.controller) != rebel_tag:
+						continue
+					support = (getattr(province, "party_support", {}) or {}).get(party_id, 0)
+					men = int(int(getattr(province, "population", 0) or 0) * support / 100 * VOLUNTEER_RATE)
+					key = (rebel_tag, province.province_id)
+					pool[key] = pool.get(key, 0) + men
+					here = [u for u in self.get_unit_by_location(province.province_id)
+							if u.nation == rebel_tag and u.type in (1, 2, 3) and u.soldiers > 0]
+					if here:
+						unit = min(here, key=lambda u: (u.soldiers, str(u.id)))
+						unit.add_soldiers(pool.pop(key))
+					elif pool[key] >= RISING_MIN_SOLDIERS:
+						soldiers = pool.pop(key)
+						unit = create_unit(self.armies, name=f"{province.name} Volunteers", nation=rebel_tag,
+										   location=province.province_id, home=province.province_id, army=group.id,
+										   soldiers=soldiers, type_of_unit=2, leader_id=0, reserve=0, logistics=50,
+										   suply=soldiers * RISING_SUPPLY_DAYS, status=1)
+						hq = self._find_main_hq_unit_for_nation(rebel_tag)
+						if hq is not None and unit.id not in hq.subordinate_units_ids:
+							hq.subordinate_units_ids.append(unit.id)
+						self.politics.add_log(rebel_tag, f"{soldiers} volunteers rise in {province.name}.")
+
+	def _staff_go_over(self, nation_tag, rebel_tag, party_id, rebel_leader, head_of_state):
+		"""Officers waiting on the government's staff choose a side; those who rise join the rebel staff."""
+		old_hq = self._find_main_hq_unit_for_nation(nation_tag)
+		new_hq = self._find_main_hq_unit_for_nation(rebel_tag)
+		if old_hq is None or new_hq is None:
+			return 0
+		moved = 0
+		for person_id in list(getattr(old_hq, "officers", [])):
+			person = self.people_manager.get_person(person_id)
+			if person is None or person.party != party_id or person.Personality == 0:
+				continue
+			if rebel_leader is not None and head_of_state is not None:
+				if not self.politics.joins_rising(person, rebel_leader, head_of_state):
+					continue
+			self._post_officer(new_hq, person)
+			moved += 1
+		return moved
+
+	def _register_new_nation(self, tag):
+		"""Give a nation made during play its logistics manager and AI, and rebuild logistics."""
+		if self._get_logistics_manager(tag) is None:
+			self.logistic_get[tag] = len(self.logistic_man)
+			self.logistic_man.append(logisticsManager(tag, simulation=self))
+		self.initialize_logistics()
+		self.nation_ais = create_nation_ais(self)
+
+	def debug_note(self, kind, tag, text):
+		"""Pass a message to the debug console, if one listens. kind: "log" or "act"."""
+		sink = self.debug_sink
+		if sink is not None:
+			try:
+				sink(kind, tag, text)
+			except Exception as exc:     # the console must never break the game
+				print(f"[DEBUG] console error: {exc}")
+
+	def set_player_nation(self, tag, message="You follow your party."):
+		"""Switch the nation the player plays (following their party in a civil war)."""
+		if tag == self.player_nation:
+			return
+		self.player_nation = tag
+		self.nation_ais = create_nation_ais(self)
+		if message:
+			self.politics.add_log(tag, message)
+		if callable(self.on_player_nation_changed):
+			self.on_player_nation_changed(tag)
+
 	def combat(self, province_id):
 		pass
 	
@@ -723,12 +2354,14 @@ class Simulation(threading.Thread):
 
 		return False
 	
-	def pathing(self, unit_id, destination_province_id):
-		"""Queue shortest path movement using A* over already-loaded nearby provinces."""
+	def pathing(self, unit_id, destination_province_id, avoid_enemy=False):
+		"""Queue shortest path movement using A* over already-loaded nearby provinces.
+		avoid_enemy: keep out of enemy-held provinces (the war AI gathering its army)."""
 		with self._state_lock:
 			unit = self._find_unit_by_id(unit_id)
 			if unit is None:
 				return []
+			self.demobilizing.pop(unit_id, None)       # new orders: it no longer heads home to stand down
 
 			start_province_id = unit.location
 			if start_province_id == destination_province_id:
@@ -736,6 +2369,10 @@ class Simulation(threading.Thread):
 
 			destination_province = self.game_map.get_province_by_id(destination_province_id)
 			if destination_province is None or self._is_water_province(destination_province):
+				return []
+			# Supply columns keep out of enemy-held provinces.
+			blocked = self.blocked_for(unit.nation) if (avoid_enemy or getattr(unit, "type", None) == 4) else frozenset()
+			if destination_province_id in blocked:
 				return []
 
 			open_heap = []
@@ -756,7 +2393,7 @@ class Simulation(threading.Thread):
 
 				for neighbor in province.get("nearby_provinces", []):
 					neighbor_province = self.game_map.get_province_by_id(neighbor)
-					if neighbor_province is None or self._is_water_province(neighbor_province):
+					if neighbor_province is None or self._is_water_province(neighbor_province) or neighbor in blocked:
 						continue
 
 					tentative_cost = g_cost[current] + 1
@@ -826,7 +2463,8 @@ class Simulation(threading.Thread):
 			if destination_province is None:
 				return []
 
-			path = self.game_map.find_rail_path(start_province_id, destination_province_id)
+			path = self.game_map.find_rail_path(start_province_id, destination_province_id,
+												blocked=self.blocked_for(getattr(train, "nation", None)))
 			if len(path) < 2:
 				return []
 
@@ -861,7 +2499,7 @@ class Simulation(threading.Thread):
 					
 	def set_player_job(self):
 		"""Assign the player person to the nation's Main HQ and set that unit's leader."""
-		player = self.people_manager.get_person(1)  # Player is created first.
+		player = self.people_manager.get_player()  # Player is created first.
 		if player is None:
 			return False
 
@@ -890,12 +2528,12 @@ class Simulation(threading.Thread):
 		def _province_army_candidates(province_id):
 			candidates = []
 			for person in self.people_manager.get_people_in_province(province_id):
-				if getattr(person, "type", 0) != 1:
+				if getattr(person, "type", 0) != 1 or person.age < ranks.ADULT_AGE:
 					continue
-				if not _is_unassigned(person):
+				if not _is_unassigned(person) or person.Personality == 0:
 					continue
 				candidates.append(person)
-			candidates.sort(key=lambda p: getattr(p, "id", 0))
+			candidates.sort(key=lambda p: (-(p.rank or 0), getattr(p, "id", 0)))
 			return candidates
 
 		all_units = []
@@ -921,34 +2559,29 @@ class Simulation(threading.Thread):
 			if not candidates:
 				continue
 
+			# The officer whose rank fits the command best: the lowest rank that's enough,
+			# else the most senior (who is then promoted to it).
+			needed = self.required_rank(unit)
+			candidates.sort(key=lambda p: (0, p.rank or 0, -p.skill_army) if (p.rank or 0) >= needed
+							else (1, -(p.rank or 0), -p.skill_army))
 			leader = candidates[0]
+			if (leader.rank or 0) < needed:
+				ranks.set_rank(leader, needed)      # they hold the rank of the command they start with
 			unit.set_unit_leader(leader.id)
 			leader.give_job(1)
 			leader.Unit = unit.id
 			leaders_assigned += 1
 
-			# Keep officers at least 1 when a leader exists.
-			current_officers = int(getattr(unit, "officers", 0) or 0)
-			if current_officers < 1:
-				unit.officers = 1
-				current_officers = 1
-
-			# Fill additional officers from remaining local Army candidates.
-			# Baseline target: 1 officer per 500 soldiers (minimum 1 total).
-			soldiers = int(getattr(unit, "soldiers", 0) or 0)
-			desired_officers_total = max(1, soldiers // 500)
-			needed = max(0, desired_officers_total - current_officers)
-
-			if needed > 0:
-				remaining_candidates = _province_army_candidates(home_province)
-				for person in remaining_candidates:
-					if needed <= 0:
-						break
-					person.give_job(1)
-					person.Unit = unit.id
-					unit.officers = int(getattr(unit, "officers", 0) or 0) + 1
-					officers_assigned += 1
-					needed -= 1
+			# The commander picks officers from the local army people, up to what the unit allows
+			# (who he picks depends on his work ethic). The rest join the Main HQ staff later.
+			cap = self.officer_cap(unit) or 0
+			while len(unit.officers) < cap:
+				pool = [p for p in _province_army_candidates(home_province) if self.can_be_officer(p, unit)[0]]
+				pick = self.pick_person(leader, pool)
+				if pick is None:
+					break
+				self._post_officer(unit, pick)
+				officers_assigned += 1
 
 		print(f"Starter jobs complete: leaders assigned={leaders_assigned}, officers assigned={officers_assigned}")
 
@@ -1140,12 +2773,22 @@ class Simulation(threading.Thread):
 
 		for nation_ai in getattr(self, "nation_ais", {}).values():
 			nation_ai.daily_decisions()
+		if getattr(self, "ai_commands_player_army", False):
+			# Debug AIARMY: the war AI moves the player's army too.
+			from warAI import WarPlanner
+			tag = self.player_nation
+			if getattr(self, "player_war_planner", None) is None or self.player_war_planner.tag != tag:
+				self.player_war_planner = WarPlanner(self, tag)
+			self.player_war_planner.run()
 
 		for manager in self.logistic_man:
 			manager.routine()
 
 class logisticsManager:
 	
+	# Units ask for ammo once they have spent this share of a full load.
+	AMMO_REQUEST_SHARE = 0.25
+
 	def __init__(self, nation, simulation=None):
 		self.nation = nation
 		self.simulation = simulation
@@ -1241,10 +2884,20 @@ class logisticsManager:
 		self._logistics_assignment_counter += 1
 		return f"{self.nation}-LOGI-{self._logistics_assignment_counter}"
 
+	def _blocked(self):
+		"""Enemy-held provinces supply must avoid (none for stand-in simulations)."""
+		blocked_for = getattr(self.simulation, "blocked_for", None)
+		return blocked_for(self.nation) if blocked_for is not None else frozenset()
+
 	def _rail_path_exists(self, source_province_id, destination_province_id):
 		if self.simulation is None:
 			return False
-		path = self.simulation.game_map.find_rail_path(source_province_id, destination_province_id)
+		blocked = self._blocked()
+		game_map = self.simulation.game_map
+		if blocked:
+			path = game_map.find_rail_path(source_province_id, destination_province_id, blocked=blocked)
+		else:
+			path = game_map.find_rail_path(source_province_id, destination_province_id)
 		return len(path) > 1
 
 	def _is_train_automatic(self, train):
@@ -1612,55 +3265,97 @@ class logisticsManager:
 			)
 		return assignment
 
-	def _allocate_train_refill_for_hub(self, front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
-		if reserved_stock.get(front_hub, 0) > 0:
-			return False
-		if not available_trains:
-			return False
-
-		candidate_source = None
-		candidate_amount = 0
+	def _allocate_train_refill_for_hub(self, front_hub, needed, available_hubs, available_trains, reserved_stock):
+		"""Send one train toward front_hub. It loads as much as it can carry and the richest
+		reachable source can spare (a trip costs the same full or empty). Returns the amount sent."""
+		if not available_trains or needed <= 0:
+			return 0
+		best = None
 		for hub_id in available_hubs:
-			if hub_id == front_hub:
+			spare = reserved_stock.get(hub_id, 0)
+			if hub_id == front_hub or spare <= 0 or not self._rail_path_exists(hub_id, front_hub):
 				continue
-			if reserved_stock.get(hub_id, 0) <= 0:
+			if best is None or spare > best[1]:
+				best = (hub_id, spare)
+		if best is None:
+			return 0
+		source, spare = best
+		# The nearest train that can get to the source.
+		choice = None
+		for idx, train in enumerate(available_trains):
+			location = getattr(train, "location", None)
+			hops = 0 if location == source else self._distance_hops(location, source)
+			if hops == float("inf") or (location != source and not self._rail_path_exists(location, source)):
 				continue
-			if not self._rail_path_exists(hub_id, front_hub):
-				continue
-			available_amount = min(requested_suply, reserved_stock.get(hub_id, 0))
-			if available_amount > candidate_amount:
-				candidate_source = hub_id
-				candidate_amount = available_amount
-
-		if candidate_source is None or candidate_amount <= 0:
-			return False
-
-		train_idx = None
-		for idx, candidate_train in enumerate(available_trains):
-			train_location = getattr(candidate_train, "location", None)
-			if train_location == candidate_source or self._rail_path_exists(train_location, candidate_source):
-				train_idx = idx
-				break
-		if train_idx is None:
-			self._debug(f"  Hub refill skipped: no available train can reach source {candidate_source} by rail")
-			return False
-
-		train = available_trains.pop(train_idx)
-		self._debug(
-			f"  Hub refill needed: using train {getattr(train, 'id', None)} source={candidate_source} "
-			f"to front_hub={front_hub} amount={candidate_amount}"
-		)
-		assignment = self._create_train_assignment_for_plan(train, candidate_source, front_hub, candidate_amount)
+			if choice is None or hops < choice[1]:
+				choice = (idx, hops)
+		if choice is None:
+			self._debug(f"  Hub refill skipped: no available train can reach source {source} by rail")
+			return 0
+		train = available_trains[choice[0]]
+		capacity = max(0, int(getattr(train, "suplyCapacity", 0) or 0) - int(getattr(train, "suply", 0) or 0))
+		amount = min(capacity, spare)
+		if amount <= 0:
+			return 0
+		assignment = self._create_train_assignment_for_plan(train, source, front_hub, amount)
 		if assignment is None:
-			return False
+			return 0
+		available_trains.pop(choice[0])
+		reserved_stock[source] = max(0, spare - assignment["target_amount"])
+		self._debug(f"  Hub refill: train {train.id} {source}->{front_hub} carries {assignment['target_amount']} (need {needed})")
+		return assignment["target_amount"]
 
-		reserved_stock[candidate_source] = max(0, reserved_stock.get(candidate_source, 0) - candidate_amount)
-		reserved_stock[front_hub] = reserved_stock.get(front_hub, 0) + candidate_amount
-		self._debug(
-			f"  Virtual reserve updated: source_hub={candidate_source}->{reserved_stock.get(candidate_source, 0)} "
-			f"front_hub={front_hub}->{reserved_stock.get(front_hub, 0)}"
-		)
-		return True
+	def _in_transit_to_hub(self, hub_id):
+		"""Supply open train orders will still unload at the hub."""
+		total = 0
+		for assignment in self.manual_train_assignments:
+			if self._assignment_is_open(assignment) and assignment.get("destination_province_id") == hub_id:
+				total += max(0, int(assignment.get("target_amount", 0)) - int(assignment.get("delivered_amount", 0)))
+		return total
+
+	def hub_needs(self, unit_requests=None, province_requests=None):
+		"""{hub: supply it still needs}: its target plus what the units and provinces it serves
+		ask for, minus what it holds and what trains are already bringing."""
+		unit_requests = self.pending_supply_requests if unit_requests is None else unit_requests
+		province_requests = self.pending_province_supply_requests if province_requests is None else province_requests
+		hubs = list(self.logistics_hubs)
+		needs, stock = {}, {}
+		for hub_id in hubs:
+			province = self._get_province_object(hub_id)
+			if province is None:
+				continue
+			needs[hub_id] = max(0, int(getattr(province, "target_suply", 0) or 0))
+			stock[hub_id] = self._province_suply_value(province)
+		for request in unit_requests:
+			hub_id, _ = self._nearest_hub(request.get("location"), hubs)
+			if hub_id in needs:
+				needs[hub_id] += max(0, int(request.get("requested_suply", 0) or 0))
+		for request in province_requests:
+			province_id = int(request.get("province_id"))
+			if province_id in needs:
+				continue                     # a hub's own target is counted above
+			hub_id, _ = self._nearest_hub(province_id, hubs)
+			if hub_id in needs:
+				needs[hub_id] += max(0, int(request.get("requested_suply", 0) or 0))
+		for hub_id in needs:
+			needs[hub_id] = max(0, needs[hub_id] - stock[hub_id] - self._in_transit_to_hub(hub_id))
+		return needs
+
+	def _plan_hub_refills(self, available_hubs, available_trains, reserved_stock):
+		"""Trains first: fill every hub's need, most urgent hubs first, with full trains."""
+		needs = self.hub_needs()
+		order = sorted((h for h, need in needs.items() if need > 0),
+					   key=lambda h: (self.priority_rank("province", h), -needs[h]))
+		sent = 0
+		for hub_id in order:
+			need = needs[hub_id]
+			while need > 0 and available_trains:
+				amount = self._allocate_train_refill_for_hub(hub_id, need, available_hubs, available_trains, reserved_stock)
+				if not amount:
+					break
+				need -= amount
+				sent += 1
+		return sent
 
 	def _logistics_unit_capacity(self, logistics_unit):
 		logistics_unit.calculate_logistics_value()
@@ -1674,14 +3369,17 @@ class logisticsManager:
 		marching_daily = max(0, int(getattr(logistics_unit, "soldiers", 0) or 0)) * 3 // 2
 		return marching_daily * (int(hops) + 2)
 
-	def _assign_logistics_delivery(self, destination_location, requested_suply, available_logistics_units, logistics_stock, destination_unit_id=None, destination_province_id=None):
-		"""Send the logistics unit with the shortest trip (unit -> stocked hub -> destination)."""
+	def _assign_logistics_delivery(self, destination_location, requested_suply, available_logistics_units, logistics_stock, destination_unit_id=None, destination_province_id=None, allowed=None):
+		"""Send the logistics unit with the shortest trip (unit -> stocked hub -> destination).
+		allowed: only consider logistics units this returns True for."""
 		if not available_logistics_units:
 			self._debug("  Logistics: no available logistics units")
 			return False
 
 		best = None
 		for idx, logistics_unit in enumerate(available_logistics_units):
+			if allowed is not None and not allowed(logistics_unit):
+				continue
 			capacity = self._logistics_unit_capacity(logistics_unit)
 			if capacity <= 0:
 				continue
@@ -1779,7 +3477,7 @@ class logisticsManager:
 
 		reserved_stock = self._available_hub_stockpiles_for_planning()
 		logistics_stock = self._logistics_stock_snapshot()
-		train_created = 0
+		train_created = self._plan_hub_refills(available_hubs, available_trains, reserved_stock)
 		logistics_created = 0
 
 		# Units first: the player's priority list, then whoever runs out soonest.
@@ -1796,6 +3494,25 @@ class logisticsManager:
 			),
 		)
 
+		# Columns working for a unit serve it before anyone else.
+		served_by = {}
+		if self.simulation is not None:
+			for column in available_logistics_units:
+				for served_id in self.simulation.logistics_served_ids(column):
+					served_by.setdefault(str(served_id), set()).add(column.id)
+		for request in requests:
+			unit_id = request.get("unit_id")
+			own = served_by.get(str(unit_id))
+			if not own or self._has_open_delivery_for_unit(unit_id):
+				continue
+			requested_suply = max(0, int(request.get("requested_suply", 0) or 0))
+			if requested_suply > 0 and self._assign_logistics_delivery(
+				destination_location=request.get("location"), requested_suply=requested_suply,
+				available_logistics_units=available_logistics_units, logistics_stock=logistics_stock,
+				destination_unit_id=unit_id, allowed=lambda column, own=own: column.id in own,
+			):
+				logistics_created += 1
+
 		for request in requests:
 			unit_id = request.get("unit_id")
 			unit_location = request.get("location")
@@ -1809,10 +3526,6 @@ class logisticsManager:
 			if self._has_open_delivery_for_unit(unit_id):
 				self._debug(f"  Skipped: unit {unit_id} already has open delivery assignment")
 				continue
-
-			front_hub, _ = self._nearest_hub(unit_location, available_hubs)
-			if front_hub is not None and self._allocate_train_refill_for_hub(front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
-				train_created += 1
 
 			if self._assign_logistics_delivery(
 				destination_location=unit_location,
@@ -1841,14 +3554,12 @@ class logisticsManager:
 				self._debug(f"  Skipped: province {province_id} already has open delivery assignment")
 				continue
 
+			if province_id in self.logistics_hubs:
+				continue                     # trains fill hubs (above); wagons serve the rest
 			front_hub, _ = self._nearest_hub(province_id, available_hubs)
 			if front_hub is None:
 				self._debug("  Skipped: no reachable front hub")
 				continue
-			self._debug(f"  Front hub selected: {front_hub} current_reserved={reserved_stock.get(front_hub, 0)}")
-
-			if self._allocate_train_refill_for_hub(front_hub, requested_suply, available_hubs, available_trains, reserved_stock):
-				train_created += 1
 
 			if self._assign_logistics_delivery(
 				destination_location=province_id,
@@ -1868,8 +3579,9 @@ class logisticsManager:
 			"logistics_assignments": logistics_created,
 		}
 
-	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player"):
-		"""Create a train supply transfer order.
+	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player", ammo=0):
+		"""Create a train supply transfer order. ammo: ammunition to carry as well (an order
+		may carry only ammo, with amount 0).
 
 		created_by is "player" or "planner". The planner may only use automatic,
 		idle trains. A player order may use any train: it replaces the train's
@@ -1886,15 +3598,19 @@ class logisticsManager:
 		source = int(source_province_id)
 		destination = int(destination_province_id)
 		amount = max(0, int(amount or 0))
-		if amount <= 0:
+		ammo = max(0, int(ammo or 0))
+		if amount <= 0 and ammo <= 0:
 			self._debug("Train assignment rejected: amount <= 0")
 			return None
 
-		current_suply = max(0, int(getattr(train, "suply", 0) or 0))
-		capacity = max(0, int(getattr(train, "suplyCapacity", 0) or 0))
-		available_capacity = max(0, capacity - current_suply)
-		amount = min(amount, available_capacity)
-		if amount <= 0:
+		if amount > 0:
+			current_suply = max(0, int(getattr(train, "suply", 0) or 0))
+			capacity = max(0, int(getattr(train, "suplyCapacity", 0) or 0))
+			amount = min(amount, max(0, capacity - current_suply))
+		if ammo > 0:
+			ammo_room = max(0, int(getattr(train, "ammoCapacity", 0) or 0) - int(getattr(train, "ammo", 0) or 0))
+			ammo = min(ammo, ammo_room)
+		if amount <= 0 and ammo <= 0:
 			self._debug("Train assignment rejected: no available train capacity")
 			return None
 
@@ -1904,8 +3620,11 @@ class logisticsManager:
 		if destination not in self.logistics_hubs:
 			self._debug(f"Train assignment rejected: destination {destination} is not a logistics hub")
 			return None
-		if not self._source_is_train_eligible(source):
+		if amount > 0 and not self._source_is_train_eligible(source):
 			self._debug(f"Train assignment rejected: source {source} is not eligible")
+			return None
+		if amount <= 0 and self._province_ammo_value(self._get_province_object(source)) <= 0:
+			self._debug(f"Train assignment rejected: source {source} has no ammo")
 			return None
 		if not self._rail_path_exists(source, destination):
 			self._debug(f"Train assignment rejected: no rail path {source}->{destination}")
@@ -1921,6 +3640,9 @@ class logisticsManager:
 			"target_amount": amount,
 			"loaded_amount": 0,
 			"delivered_amount": 0,
+			"ammo_target": ammo,
+			"ammo_loaded": 0,
+			"ammo_delivered": 0,
 			"phase": "to_source",
 			"status": "planned",
 		}
@@ -1939,8 +3661,9 @@ class logisticsManager:
 		)
 		return assignment
 
-	def create_manual_logistics_supply_assignment(self, logistics_unit_id, source_hub_province_id, amount, destination_unit_id=None, destination_province_id=None, created_by="player"):
-		"""Create a logistics-company supply order.
+	def create_manual_logistics_supply_assignment(self, logistics_unit_id, source_hub_province_id, amount, destination_unit_id=None, destination_province_id=None, created_by="player", ammo=0):
+		"""Create a logistics-company supply order. ammo: ammunition to carry as well (an
+		order may carry only ammo, with amount 0).
 
 		created_by is "player" or "planner". The planner may only use automatic
 		companies. A player order may use any logistics company: it replaces the
@@ -1985,11 +3708,16 @@ class logisticsManager:
 				return None
 
 		amount = max(0, int(amount or 0))
-		if amount <= 0:
+		ammo = max(0, int(ammo or 0))
+		if amount <= 0 and ammo <= 0:
 			self._debug("Logistics assignment rejected: amount <= 0")
 			return None
-		if not self._source_is_logistics_eligible(source):
+		if amount > 0 and not self._source_is_logistics_eligible(source):
 			self._debug(f"Logistics assignment rejected: source hub {source} not eligible")
+			return None
+		if amount <= 0 and (source not in self.logistics_hubs
+							or self._province_ammo_value(self._get_province_object(source)) <= 0):
+			self._debug(f"Logistics assignment rejected: source hub {source} has no ammo")
 			return None
 
 		assignment = {
@@ -2005,6 +3733,9 @@ class logisticsManager:
 			"ration_amount": self._trip_rations(logistics_unit, source, destination_unit.location if destination_unit is not None else int(destination_province_id)),
 			"loaded_amount": 0,
 			"delivered_amount": 0,
+			"ammo_target": ammo,
+			"ammo_loaded": 0,
+			"ammo_delivered": 0,
 			"phase": "to_source",
 			"status": "planned",
 		}
@@ -2076,6 +3807,7 @@ class logisticsManager:
 				assignment["reason"] = "source-missing"
 				self._debug(f"Train assignment {assignment.get('assignment_id')} failed: source province missing")
 				return
+			self._load_ammo(train, "ammo", int(getattr(train, "ammoCapacity", 0) or 0), province, assignment)
 
 			remaining_to_load = max(0, int(assignment["target_amount"] - assignment["loaded_amount"]))
 			if remaining_to_load <= 0:
@@ -2138,6 +3870,7 @@ class logisticsManager:
 				assignment["reason"] = "destination-missing"
 				self._debug(f"Train assignment {assignment.get('assignment_id')} failed: destination province missing")
 				return
+			self._unload_ammo(train, "ammo", province, assignment)
 
 			remaining_to_deliver = max(0, int(assignment["loaded_amount"] - assignment["delivered_amount"]))
 			train_suply = max(0, int(getattr(train, "suply", 0) or 0))
@@ -2225,7 +3958,11 @@ class logisticsManager:
 		if assignment["phase"] == "to_source":
 			if int(getattr(logistics_unit, "location", 0) or 0) != source:
 				if self.simulation._find_movement_index(logistics_unit.id) is None:
-					self.simulation.pathing(logistics_unit.id, source)
+					if not self.simulation.pathing(logistics_unit.id, source):
+						assignment["status"] = "failed"
+						assignment["reason"] = "no-safe-route"
+						self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: no route to source {source} clear of the enemy")
+						return
 					self._debug(f"Logistics assignment {assignment.get('assignment_id')} pathing unit {logistics_unit.id} to source {source}")
 				assignment["status"] = "active"
 				return
@@ -2251,13 +3988,14 @@ class logisticsManager:
 			logistics_unit.calculate_logistics_value()
 			current_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			capacity = max(0, int(getattr(logistics_unit, "logistics_value", 0) or 0))
+			self._load_ammo(logistics_unit, "ammo_cargo", capacity, province, assignment)
 			free_capacity = max(0, capacity - current_suply)
 			remaining_to_load = max(0, int(assignment["target_amount"] + assignment.get("ration_amount", 0) - assignment["loaded_amount"]))
 			source_available = self._province_suply_value(province)
 
 			load_amount = min(1000, remaining_to_load, free_capacity, source_available)
 			if load_amount <= 0:
-				if assignment["loaded_amount"] <= 0:
+				if assignment["loaded_amount"] <= 0 and assignment.get("ammo_loaded", 0) <= 0:
 					assignment["status"] = "failed"
 					assignment["reason"] = "nothing-loaded"
 					self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: nothing loaded")
@@ -2289,7 +4027,11 @@ class logisticsManager:
 			current_location = int(getattr(logistics_unit, "location", 0) or 0)
 			if current_location != destination:
 				if self.simulation._find_movement_index(logistics_unit.id) is None:
-					self.simulation.pathing(logistics_unit.id, destination)
+					if not self.simulation.pathing(logistics_unit.id, destination):
+						assignment["status"] = "failed"
+						assignment["reason"] = "no-safe-route"
+						self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: no route to destination {destination} clear of the enemy")
+						return
 					self._debug(f"Logistics assignment {assignment.get('assignment_id')} pathing unit {logistics_unit.id} to destination {destination}")
 				assignment["status"] = "active"
 				return
@@ -2299,6 +4041,8 @@ class logisticsManager:
 
 		if assignment["phase"] == "unloading":
 			logistics_unit.status = 15  # Logistics work
+			# Ammo is dropped in the province: the unit there draws it once a day.
+			self._unload_ammo(logistics_unit, "ammo_cargo", self._get_province_object(destination), assignment)
 			remaining_to_deliver = max(0, int(min(assignment["target_amount"], assignment["loaded_amount"]) - assignment["delivered_amount"]))
 			carrier_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			unload_amount = min(1000, remaining_to_deliver, carrier_suply)
@@ -2355,6 +4099,164 @@ class logisticsManager:
 					logistics_unit.status = 1  # done: deployed and ready for the next order
 		self._release_vehicles_of_finished_player_orders(self.manual_logistics_assignments, "logistics_unit_id", self._get_unit)
 
+	def _load_ammo(self, carrier, attr, capacity, province, assignment):
+		"""Load the order's ammo at its source, as much as the source has and the carrier
+		can take. What isn't there isn't waited for: the order goes with what it got."""
+		want = int(assignment.get("ammo_target", 0) or 0) - int(assignment.get("ammo_loaded", 0) or 0)
+		if want <= 0 or province is None or not hasattr(province, "take_ammo"):
+			return 0
+		held = int(getattr(carrier, attr, 0) or 0)
+		taken = province.take_ammo(min(want, max(0, capacity - held)))
+		setattr(carrier, attr, held + taken)
+		assignment["ammo_loaded"] = int(assignment.get("ammo_loaded", 0) or 0) + taken
+		assignment["ammo_target"] = assignment["ammo_loaded"]
+		if taken:
+			self._debug(f"Assignment {assignment.get('assignment_id')} loaded {taken} ammo")
+		return taken
+
+	def _unload_ammo(self, carrier, attr, province, assignment):
+		left = int(assignment.get("ammo_loaded", 0) or 0) - int(assignment.get("ammo_delivered", 0) or 0)
+		held = int(getattr(carrier, attr, 0) or 0)
+		amount = min(left, held)
+		if amount <= 0 or province is None or not hasattr(province, "add_ammo"):
+			return 0
+		setattr(carrier, attr, held - amount)
+		province.add_ammo(amount)
+		assignment["ammo_delivered"] = int(assignment.get("ammo_delivered", 0) or 0) + amount
+		self._debug(f"Assignment {assignment.get('assignment_id')} unloaded {amount} ammo")
+		return amount
+
+	def _ammo_on_the_way(self, assignments, key, value):
+		"""Ammo open orders are still bringing to a unit or hub."""
+		return sum(max(0, int(a.get("ammo_target", 0) or 0) - int(a.get("ammo_delivered", 0) or 0))
+				   for a in assignments if self._assignment_is_open(a) and a.get(key) == value)
+
+	def _generate_ammo_requests(self):
+		"""Fighting units that have spent a good part of their ammo and can't refill where they stand."""
+		combat = getattr(self.simulation, "combat", None)
+		if combat is None:
+			return []
+		root = self.simulation._get_root_nation_tag(self.nation)
+		requests = []
+		for unit in self._iter_nation_units() or []:
+			if getattr(unit, "type", None) in (4, 5) or not combat.can_fight(unit):
+				continue
+			load = combat.ammo_load(unit)
+			short = load - int(getattr(unit, "ammo", 0) or 0)
+			if load <= 0 or short < load * self.AMMO_REQUEST_SHARE:
+				continue
+			province = self._get_province_object(unit.location)
+			if province is not None and self.simulation._get_root_nation_tag(getattr(province, "controller", None)) == root:
+				short -= self._province_ammo_value(province)      # it refills from there
+			short -= self._ammo_on_the_way(self.manual_logistics_assignments, "destination_unit_id", str(unit.id))
+			if short > 0:
+				requests.append({"unit_id": unit.id, "location": unit.location, "requested_ammo": short})
+		return sorted(requests, key=lambda r: (self.priority_rank("unit", r["unit_id"]), -r["requested_ammo"]))
+
+	def _plan_ammo(self):
+		"""Daily: columns take ammo from hubs to units short of it, riding along with the
+		supply they already carry when they can; trains bring ammo from arsenals to the
+		hubs that can't cover what their units ask for."""
+		requests = self._generate_ammo_requests()
+		if not requests or not self.logistics_hubs:
+			return 0
+		hubs = list(self.logistics_hubs)
+		hub_stock = {h: self._province_ammo_value(self._get_province_object(h)) for h in hubs}
+		for a in self.manual_logistics_assignments:
+			if self._assignment_is_open(a) and a.get("phase") == "to_source" and a.get("source_province_id") in hub_stock:
+				hub_stock[a["source_province_id"]] -= int(a.get("ammo_target", 0) or 0)
+		columns = self._available_logistics_units_for_planning()
+		hub_short = {}
+		created = 0
+		for request in requests:
+			need = request["requested_ammo"]
+			unit_id = str(request["unit_id"])
+			# A column already heading for the unit takes ammo along.
+			for a in self.manual_logistics_assignments:
+				if (need > 0 and self._assignment_is_open(a) and a.get("phase") == "to_source"
+						and a.get("destination_unit_id") == unit_id and hub_stock.get(a.get("source_province_id"), 0) > 0):
+					take = min(need, hub_stock[a["source_province_id"]])
+					a["ammo_target"] = int(a.get("ammo_target", 0) or 0) + take
+					hub_stock[a["source_province_id"]] -= take
+					need -= take
+			if need > 0 and columns:
+				best = None
+				for idx, column in enumerate(columns):
+					for hub_id in hubs:
+						if hub_stock.get(hub_id, 0) <= 0:
+							continue
+						trip = self._distance_hops(column.location, hub_id) + self._distance_hops(hub_id, request["location"])
+						if trip != float("inf") and (best is None or trip < best[0]):
+							best = (trip, idx, hub_id)
+				if best is not None:
+					_, idx, hub_id = best
+					column = columns[idx]
+					column.calculate_logistics_value()
+					take = min(need, hub_stock[hub_id], max(0, int(column.logistics_value) - int(getattr(column, "ammo_cargo", 0) or 0)))
+					if take > 0 and self.create_manual_logistics_supply_assignment(
+							column.id, hub_id, 0, destination_unit_id=request["unit_id"], created_by="planner", ammo=take):
+						columns.pop(idx)
+						hub_stock[hub_id] -= take
+						need -= take
+						created += 1
+			if need > 0:
+				hub_id, _ = self._nearest_hub(request["location"], hubs)
+				if hub_id is not None:
+					hub_short[hub_id] = hub_short.get(hub_id, 0) + need
+
+		created += self._plan_hub_ammo(hub_short)
+		return created
+
+	def _plan_hub_ammo(self, hub_short):
+		"""Trains bring ammo to hubs: on supply trains already going there, then on their own."""
+		created = 0
+		trains = None
+		for hub_id, need in sorted(hub_short.items(), key=lambda kv: -kv[1]):
+			need -= self._ammo_on_the_way(self.manual_train_assignments, "destination_province_id", hub_id)
+			for a in self.manual_train_assignments:
+				if need <= 0:
+					break
+				if (self._assignment_is_open(a) and a.get("phase") == "to_source"
+						and a.get("destination_province_id") == hub_id):
+					train = self._get_train(a.get("train_id"))
+					source = self._province_ammo_value(self._get_province_object(a.get("source_province_id")))
+					room = max(0, int(getattr(train, "ammoCapacity", 0) or 0) - int(getattr(train, "ammo", 0) or 0)
+							   - int(a.get("ammo_target", 0) or 0)) if train is not None else 0
+					take = min(need, source, room)
+					if take > 0:
+						a["ammo_target"] = int(a.get("ammo_target", 0) or 0) + take
+						need -= take
+			if need <= 0:
+				continue
+			if trains is None:
+				trains = self._available_trains_for_planning()
+			# The richest store of ammo the rails reach.
+			sources = sorted(((self._province_ammo_value(self._get_province_object(p)), p) for p, _, _ in self.provinces
+							  if p != hub_id), reverse=True)
+			for stock, source in sources:
+				if need <= 0 or not trains or stock <= 0:
+					break
+				if not self._rail_path_exists(source, hub_id):
+					continue
+				choice = None
+				for idx, train in enumerate(trains):
+					location = getattr(train, "location", None)
+					if location != source and not self._rail_path_exists(location, source):
+						continue
+					hops = self._distance_hops(location, source)
+					if choice is None or hops < choice[1]:
+						choice = (idx, hops)
+				if choice is None:
+					continue
+				train = trains[choice[0]]
+				take = min(need, stock)
+				assignment = self.create_manual_train_supply_assignment(train.id, source, hub_id, 0, created_by="planner", ammo=take)
+				if assignment is not None:
+					trains.pop(choice[0])
+					need -= assignment["ammo_target"]
+					created += 1
+		return created
+
 	def _province_ammo_value(self, province):
 		if province is None:
 			return 0
@@ -2395,8 +4297,7 @@ class logisticsManager:
 				continue
 			for built in getattr(province, "buildings", []):
 				if getattr(built, "building_type", None) == 7:
-					production_factor = getattr(built, "building_level", 1) * (getattr(built, "production", 100) / 100)
-					total_ammo += int(15000 * production_factor)
+					total_ammo += built.military_output_points() * province.ammo_production_percent // 100
 		return total_ammo
 
 	def _build_supply_entry(self, unit):
@@ -2547,6 +4448,7 @@ class logisticsManager:
 		self._generate_supply_requests()
 		self._generate_province_target_requests()
 		planner_result = self._run_daily_logistics_planner()
+		planner_result["ammo_assignments"] = self._plan_ammo()
 		total_suply = sum(entry[1] for entry in self.provinces)
 		total_ammo = sum(entry[2] for entry in self.provinces)
 		factory_output = self._daily_factory_output()

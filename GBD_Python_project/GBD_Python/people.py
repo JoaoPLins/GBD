@@ -1,10 +1,44 @@
+import csv
 import random
+from pathlib import Path
+
+DEFAULT_NAMES_CSV = Path(__file__).resolve().parent.parent / "QgizFiles" / "names.csv"
+# Share of generated people who are women. Not historical accuracy, just some variety.
+OLDEST_BIRTH_YEAR = 1844       # the oldest people at the start are 60
+WOMEN_SHARE = 0.25
+# How common each type is (0 spy, 1 army, 2 engineer, 3 politician, 4 agitator, 5 notable).
+# Agitators are few; each one is loud.
+TYPE_WEIGHTS = {0: 15, 1: 17, 2: 17, 3: 17, 4: 6, 5: 28}
+
+
+def random_type():
+    return random.choices(list(TYPE_WEIGHTS), weights=list(TYPE_WEIGHTS.values()))[0]
+
+
+def load_names(csv_path=DEFAULT_NAMES_CSV):
+    """{language: {"first": [...], "first_f": [...], "family": [...]}} from names.csv.
+
+    Columns language, kind, name; kind is first (men), first_f (women) or family."""
+    names = {}
+    path = Path(csv_path)
+    if not path.exists():
+        print(f"People: no {path.name}, people will be named by number.")
+        return names
+    with open(path, newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            language = (row.get("language") or "").strip()
+            kind = (row.get("kind") or "").strip().lower()
+            name = (row.get("name") or "").strip()
+            if language and kind in ("first", "first_f", "family") and name:
+                names.setdefault(language, {"first": [], "first_f": [], "family": []})[kind].append(name)
+    return names
 
 class PeopleManager:
     def __init__(self):
         #self.people = {} # dictionary to store people objects with their id think it might be useful? not sure yet. crossed out cuz it might just be a waste of space.
         self.people_list = [0] # list to store people objects for easy access and iteration
         self.counter = 1
+        self.player_id = 1     # the person the player plays (the debug TAG command can change it)
         
         self.Active_rolling = 1
 
@@ -25,19 +59,30 @@ class PeopleManager:
         #might need to add a insert in this part sadly... 
         self.current_year = 1904
         self.current_month = 1
+        self.names = load_names()
+        self.nation_languages = {}   # nation tag -> language in names.csv (set by the simulation)
+
+    def random_name(self, nation, gender="m"):
+        """(first name, family name) in the nation's language; numbers if there is no names list."""
+        language = self.nation_languages.get(nation, "es")
+        names = self.names.get(language) or next(iter(self.names.values()), None)
+        first_names = (names.get("first_f") if gender == "f" else None) or (names.get("first") if names else None)
+        if not names or not first_names or not names["family"]:
+            return self.counter, self.counter
+        return random.choice(first_names), random.choice(names["family"])
 
     def generate_people(self, location, ammount, nation=None):
         for i in range(ammount):
             person_id = self.counter
-            name = person_id # for now just use the id as the name, will take a random name from a list later
-            familyName = person_id # for now just use the id as the family name, will take a random name from a list later
-            birthday = random.randint(1860, 1903)
+            person_nation = nation if nation is not None else location
+            gender = "f" if random.random() < WOMEN_SHARE else "m"
+            name, familyName = self.random_name(person_nation, gender)
+            birthday = random.randint(OLDEST_BIRTH_YEAR, self.current_year - 1)
             month = random.randint(1, 12) # for now just use a random month, it will depend on the starting date
             alive = True
-            person_nation = nation if nation is not None else location
             home = location
             party = random.randint(1, 3) # 1 for party 1, 2 for party 2, etc.
-            type = random.randint(0, 5) # 0 spy | 1 Army | 2 Engineer | 3 Politician | 4 Revo | 5 NEPO 
+            type = random_type() # 0 spy | 1 Army | 2 Engineer | 3 Politician | 4 Revo | 5 NEPO 
             if type == 0: # spy
                 loyalty = random.randint(0, 50) # spies are less loyal on average
                 influence = random.randint(0, 10) # spies have less influence on average
@@ -52,7 +97,7 @@ class PeopleManager:
                 influence = random.randint(30, 100) # politicians have a high influence on average
             elif type == 4: # revolutionary
                 loyalty = random.randint(0, 20) # revolutionaries can be very loyal or not at all
-                influence = random.randint(0, 10) # revolutionaries can have a wide range of influence
+                influence = random.randint(5, 35) # revolutionaries: a few are already well known
             else: # NEPO
                 loyalty = random.randint(40, 90) # NEPO can be quite loyal but also have a wide range,
                 influence = random.randint(20, 80) # NEPO can have a wide range of influence
@@ -60,6 +105,8 @@ class PeopleManager:
             Personality = random.randint(1, 4) # 1 for aggressive, 2 for defensive, 3 for balanced, 4 for opportunistic 
             
             person = People(person_id,name,familyName,birthday,month,alive,person_nation,home,party,loyalty,influence,type,Personality)
+            person.party_loyalty = random.randint(30, 90)
+            person.gender = gender
             self.people_list.append(person)
             
             
@@ -72,6 +119,19 @@ class PeopleManager:
         # this will load important people from a file, for now it's just a placeholder, but we can add more complex logic later.
         pass
     
+    def create_person(self, name, familyName, birthday, month, nation, home, party, loyalty, influence, type, Personality,
+                      gender="m"):
+        """Add one named person (a party leader, for example) and return them."""
+        person = People(self.counter, name, familyName, birthday, month, True, nation, home, party,
+                        loyalty, influence, type, Personality)
+        person.gender = gender
+        self.people_list.append(person)
+        getattr(self, f"people_{month}").append(person)
+        self.counter += 1
+        self.people_alive += 1
+        person.calculate_age_start(self.current_year)
+        return person
+
     def create_player(self, name, familyName, birthday, month, nation, home, party, loyalty, influence, type, Personality):
         person_id = self.counter
         alive = True
@@ -83,11 +143,12 @@ class PeopleManager:
         self.people_alive += 1
         person.calculate_age_start(self.current_year) 
         person.give_job(1) #for now this is the only option 
+        return person
 
     def give_player_job(self,unit_id,job):
         
         #this will give the player the job.
-        person = self.get_person(1) # player is always person 1
+        person = self.get_player()
         if person is not None:
             person.give_job(job)
             person.Unit = unit_id    
@@ -133,21 +194,21 @@ class PeopleManager:
                             # engineers will do some actions based on their loyalty and influence, for now just print their name and age
                         elif person.type == 3: 
                             if roll > 50 and person.get_job_label() == "None": # if the roll is less than 50 and the person doesn't have a job, they will join the army, for now it's just a placeholder, but we can add more complex logic later.
-                                person.skill_politician += 1# politician
+                                person.skill_politics += 1# politician
                                 if roll > 90:
                                     person.skill_admin += 1
                                     person.skill_politics += 1
                             # politicians will do some actions based on their loyalty and influence, for now just print their name and age
                         elif person.type == 4:
                             if roll > 50 and person.get_job_label() == "None": # if the roll is less than 50 and the person doesn't have a job, they will join the army, for now it's just a placeholder, but we can add more complex logic later.
-                                person.skill_politician += 1# politician
+                                person.skill_politics += 1# politician
                                 if roll > 90:
                                     person.skill_army += 1
                                     person.skill_politics += 1# revolutionary
                             # revolutionaries will do some actions based on their loyalty and influence, for now just print their name and age
                         elif person.type == 5:
                             if roll > 50 and person.get_job_label() == "None": # if the roll is less than 50 and the person doesn't have a job, they will join the army, for now it's just a placeholder, but we can add more complex logic later.
-                                person.skill_politician += 1# politician
+                                person.skill_politics += 1# politician
                                 if roll > 95:
                                     person.skill_admin += 1
                                     person.skill_politics += 1
@@ -155,7 +216,7 @@ class PeopleManager:
                             # NEPO will do some actions based on their loyalty and influence, for now just print their name and age
                         else:
                              if roll > 50 and person.get_job_label() == "None": # if the roll is less than 50 and the person doesn't have a job, they will join the army, for now it's just a placeholder, but we can add more complex logic later.
-                                person.skill_politician += 1# politician
+                                person.skill_politics += 1# politician
                                 if roll > 90:
                                     person.skill_engineer += 1
                                     person.skill_politics += 1 # type 0, spy
@@ -173,10 +234,36 @@ class PeopleManager:
             self.Active_rolling = 1
 
         
-    def born_new_person_(self, location):
+    def born_new_person_(self, location, nation=None, party=0):
+        """A child born this month in location: age 0, random type and personality. Returns them."""
+        gender = "f" if random.random() < WOMEN_SHARE else "m"
+        name, family = self.random_name(nation or location, gender)
+        person = People(self.counter, name, family, self.current_year, self.current_month, True,
+                        nation if nation is not None else location, location, party,
+                        random.randint(30, 80), random.randint(0, 20), random_type(), random.randint(1, 4))
+        person.gender = gender
+        person.age = 0
         self.people_list.append(person)
+        getattr(self, f"people_{self.current_month}").append(person)
         self.people_alive += 1
-        self.counter = max(self.counter, person.id + 1)
+        self.counter += 1
+        return person
+
+    def get_player(self):
+        return self.get_person(self.player_id)
+
+    def set_player(self, person):
+        """Play as another person. The player is marked by Personality 0: the old player
+        gets back a personality of their own, the new one keeps theirs for when they're left."""
+        old = self.get_player()
+        if old is person:
+            return person
+        if old is not None:
+            old.Personality = getattr(old, "npc_personality", 0) or 3
+        person.npc_personality = person.Personality
+        person.Personality = 0
+        self.player_id = person.id
+        return person
 
     def get_person(self, id):
         if id <= 0 or id >= len(self.people_list):
@@ -241,12 +328,31 @@ class People:
         self.skill_politics = 0 # calculates base on the type of class.
         self.skill_admin = 0 # calculates base on the type of class.
         self.Personality = Personality # 1 for aggressive, 2 for defensive, 3 for balanced, 4 for opportunistic 0 for player
+        self.workethic = random.randint(1, 100) #1-100 it defines if whenever the person is in power they will recruit good people or firends, if the value low friends, if the value is lower and the charver is opportnisitic it will put people that will setrenghten their position, if the work ethic is high it will find the best person to the job. 
         self.playerInfo = 0 #starts at 0 goes up to 100
         self.AIinfo = 0 #starts at 0 goes up to 100(TBI)
         self.location = home # current location of the person, starts at home province
         self.job = 0 # 0 for none,
         self.Unit = 0 #unit_id 
         self.friends = []
+        # Opinion modifiers about other people: {person_id: [[reason, value, months_left]]}.
+        self.opinion_modifiers = {}
+        self.faction = 0          # faction id inside the party (see politics.json)
+        self.party_loyalty = 60   # attachment to their party (0-100): how hard they are to convert
+        self.last_action_day = {} # {action name: game day the player last tried it on this person}
+        self.gender = "m"
+        self.building = None      # (province id, building id) of a military building they command
+        self.commissioned = False # bought into the officer corps instead of the academy
+        self.rank = None          # army rank index (ranks.py); None: no rank (civilian or cadet)
+        self.title = ""           # rank or office shown before the name (the player's "Colonel")
+        self.bio = ""
+        # The player's political currencies (see politics.py): action points refill daily,
+        # influence points come from their faction's size and the president's opinion of them.
+        self.action_points = 0.0
+        self.influence_points = 0.0
+        self.leads_faction = False
+        self.lobbying_leader = False
+        self.ongoing = []           # [{"action": "approach", "target": id}] repeated until done
 
         self.calculate_skills()
     

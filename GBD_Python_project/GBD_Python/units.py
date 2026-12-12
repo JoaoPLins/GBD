@@ -2,6 +2,8 @@ from ast import Pass
 import json
 from pathlib import Path
 
+from equipment import add_stock, remove_stock
+
 #totalUnits = 0
 
 # Supply each soldier of a logistics unit (type 4) can haul. Other units carry 5 (10 for type 2).
@@ -40,6 +42,7 @@ class Unit:
         self.type = type_of_unit # 1 for infantry, 2 for cavalary, 3 for artilihary, 4 for logistics, 5 for HQ, 6 for milita/police 7 for engineers, 8 for mountaineers(TBI)
         self.reserve = reserve
         self.targetsize = soldiers
+        self.appointed_by = 0       # person id of who gave the current commander the unit
         self.leader_id = leader_id
         self.attack = 0
         self.defense = 0
@@ -51,8 +54,9 @@ class Unit:
         self.unit_full_suply = False
         self.unit_full_ammo = False
         self.ammo = 0
-        self.officers = 0
-        self.guns = 0
+        self.officers = []         # ids of the people serving as officers under the commander (Simulation.add_officer)
+        self.leadership = 0        # 0-100 from the commander and officers (Simulation.update_leadership)
+        self.guns = 0 #arty cannon 
         self.fuel_horse = 0
         self.fuel = 0
         self.status = status
@@ -63,6 +67,7 @@ class Unit:
         self.morale = 100
         self.organization = 100
         self.experience = 0
+        self.losses = 0            # soldiers lost in battle
         self.units_spoted = []
         self.spotting_quality = []
         self.spoted_by = []
@@ -75,6 +80,8 @@ class Unit:
         #to be implement on after the first demo.
         self.suply_fuel_consumption = 0
         self.suply_math = 0 
+        # Equipment the unit carries, by equipment id from equipment.csv: {equipment_id: count}.
+        self.equipment = {}
         #totalUnits += 1
         self.subordinate_units_ids = []
         self.logistics_role = False
@@ -106,6 +113,7 @@ class Unit:
         13 - forming up (creating a new unit)
         14 - training (not implemented yet)
         15 - logistics work
+        17 - bombarding a neighbouring province (artillery: combat.BOMBARD)
         """
         if self.status == 0:
             return "Reserve"
@@ -139,6 +147,8 @@ class Unit:
             return "Training"  
         elif self.status == 15:
             return "Logistics Work"
+        elif self.status == 17:
+            return "Bombarding"
         else:
             return "Unknown Status"
         
@@ -204,6 +214,8 @@ class Unit:
             self.unit_spotting = [50,50]
         elif self.status == 15:
             self.unit_spotting = [10,10]
+        elif self.status == 17:
+            self.unit_spotting = [30,30]
 
 
     def update_dectectability(self):
@@ -240,6 +252,8 @@ class Unit:
             self.unit_dectectability = 100
         elif self.status == 15:
             self.unit_dectectability = 100
+        elif self.status == 17:
+            self.unit_dectectability = 150
 
     def return_home(self):
         #returns true if the unit is in its home province, false otherwise.
@@ -276,8 +290,7 @@ class Unit:
 
             self.soldiers += soldiers_delta
             self.reserve -= soldiers_delta
-            if self.organization < 100:
-                self.organization += 1
+            # Organization comes back with time (combat.CombatManager.regain), not while mobilizing.
             
 
 
@@ -442,6 +455,22 @@ class Unit:
             self.suply = 0
             self.out_of_supply = needed > 0
 
+    def take_equipment_from(self, province, equipment_id, count):
+        """Move up to count of equipment_id from the province the unit is in; returns how many moved."""
+        if province is None or province.province_id != self.location:
+            return 0
+        taken = province.remove_equipment(equipment_id, count)
+        add_stock(self.equipment, equipment_id, taken)
+        return taken
+
+    def return_equipment_to(self, province, equipment_id, count):
+        """Leave up to count of equipment_id in the province the unit is in; returns how many moved."""
+        if province is None or province.province_id != self.location:
+            return 0
+        left = remove_stock(self.equipment, equipment_id, count)
+        province.add_equipment(equipment_id, left)
+        return left
+
     def eats_local_food(self):
         """Militia/police at home are fed by their own province's food, not army supply."""
         return self.type == 6 and self.location == self.home
@@ -492,6 +521,14 @@ class Unit:
             new_amount = max(0, self.suply - self.suply_math)
             self.suply -= new_amount
             return new_amount
+
+    def add_equipment(self, equipment, ammount):
+        """Give the unit ammount of an equipment id (from equipment.csv)."""
+        return add_stock(self.equipment, equipment, ammount)
+
+    
+        
+        
         
 class MergedUnit:
     

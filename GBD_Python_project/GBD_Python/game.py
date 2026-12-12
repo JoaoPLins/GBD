@@ -4,9 +4,11 @@ from nations import NationManager
 
 from units import create_logistics_unit, create_unit, load_starting_trains, load_starting_units
 from simulation import Simulation
+from equipment import load_equipment, load_starting_equipment
 
 from gameMap import Map
 from gameGraphics import Graphics
+from debugConsole import DebugConsole
 
 
 class Game:
@@ -52,8 +54,12 @@ class Game:
         self.armies = load_starting_units()
         self.trains = load_starting_trains()
         print(f"starting trains loaded: {len(self.trains)}")
+        self.equipment_types = load_equipment()
+        print(f"equipment types loaded: {len(self.equipment_types)}")
         added_armybases = self.map.initialize_startup_unit_province_data(self.armies)
         print(f"startup province init complete ({added_armybases} army bases added)")
+        applied = load_starting_equipment(self.equipment_types, self.armies, self.map)
+        print(f"starting equipment rows applied: {applied}")
         
 
         # Simulation runs in its own thread (independent from render FPS)
@@ -62,6 +68,8 @@ class Game:
             game_map=self.map,
             armies=self.armies,
             trains=self.trains,
+            equipment_types=self.equipment_types,
+            player_nation=self.nation,
             tick_seconds=1.0,
             speed_multiplier=1.0,
         )
@@ -70,6 +78,9 @@ class Game:
         # Rendering helper
         art_path = Path(__file__).resolve().parent.parent / "Art"
         self.graphics = Graphics(self, self.screen, str(art_path))
+        self.simulation.on_player_nation_changed = self._on_player_nation_changed
+        # Debug console: the ' key opens it.
+        self.debug_console = DebugConsole(self)
 
         # Start zoomed out over the whole playable area.
         self.graphics.fit_playable_area()
@@ -81,6 +92,11 @@ class Game:
         self._drag_select_moved = False
         self._drag_select_start = (0, 0)
         self._drag_select_current = (0, 0)
+
+    def _on_player_nation_changed(self, tag):
+        """The player changed sides (they follow their party in a civil war)."""
+        self.nation = tag
+        self.graphics.player_nation_tag = tag
 
     @staticmethod
     def _make_screen_rect(start: tuple[int, int], end: tuple[int, int]) -> pygame.Rect:
@@ -146,6 +162,42 @@ class Game:
         self.unit_numbers[nation] = number
         return number
 
+    def _order_columns_to_unit(self, wx, wy):
+        """Right click on one of our units with logistics units selected: they work for it.
+        Returns True if that's what the click did."""
+        target = self.graphics.get_unit_at_point(wx, wy)
+        if target is None or getattr(target, "type", None) == 4:
+            return False
+        selected_ids = list(getattr(self, "unit_multi_selected", [])) or [self.unit_selected]
+        columns = [self.graphics.get_unit_by_id(i) for i in selected_ids]
+        columns = [c for c in columns if c is not None and c.id != target.id and self.simulation.player_commands(c)]
+        if not columns or any(getattr(c, "type", None) != 4 for c in columns):
+            return False
+        messages = []
+        for column in columns:
+            ok, text = self.simulation.assign_logistics_to_unit(column.id, target.id)
+            messages.append(text)
+        print(" ".join(messages))
+        return True
+
+    def _order_bombard(self, province_id):
+        """Ctrl + right click: the selected units with guns shell that neighbouring province."""
+        selected_ids = list(getattr(self, "unit_multi_selected", [])) or [self.unit_selected]
+        combat = self.simulation.combat
+        messages = []
+        with self.simulation._state_lock:
+            for unit_id in selected_ids:
+                unit = self.graphics.get_unit_by_id(unit_id)
+                if unit is None or not self.simulation.player_commands(unit):
+                    continue
+                ok, text = combat.order_bombard(unit.id, province_id)
+                if not ok:
+                    text = f"{unit.name} can't bombard: {text}"
+                messages.append(text)
+            for text in dict.fromkeys(messages):
+                combat.report(self.simulation.player_nation, text, public=True)
+                print(text)
+
     def create_unit_in_province(self, province_id, name, type_of_unit, target_size):
         """Raise a new unit from a province's recruits.
 
@@ -170,6 +222,13 @@ class Game:
         recruit_count = min(100, target_size, int(getattr(province_obj, "province_recruits", 0)))
         if recruit_count <= 0:
             return None, "No recruits available in this province."
+        sim = getattr(self, "simulation", None)
+        player = sim.people_manager.get_player() if sim is not None else None
+        cost = sim.unit_creation_cost(target_size, type_of_unit) if sim is not None else 0
+        if player is not None and player.influence_points < cost:
+            return None, f"Raising this unit needs {cost} influence; you have {int(player.influence_points)}."
+        if player is not None:
+            player.influence_points -= cost
 
         base_name = str(name).strip() or f"{province.get('name', province_id)} Unit"
         number = self._take_unit_number(self.nation)
@@ -314,6 +373,8 @@ class Game:
         return True, f"Province {self.province_selected} target supply set to {new_target}."
 
     def key_handler(self) -> None:
+        if self.debug_console.open:
+            return                       # the arrow keys page the console's history
         keys = pygame.key.get_pressed()
         if keys[pygame.K_LEFT]:
             self.graphics.move(-20 / max(self.graphics.camera_scale, 0.0001), 0)
@@ -343,10 +404,35 @@ class Game:
                 if self.graphics.unit_creation_window.open:
                     continue
                 if event.y != 0:
+                    if self.debug_console.blocks(pygame.mouse.get_pos()):
+                        self.debug_console.handle_wheel(event.y * -3)
+                        continue
+                    if self.graphics.event_window.handle_wheel(*pygame.mouse.get_pos(), event.y):
+                        continue
                     if self.graphics.logistics_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
+                    if self.graphics.industry_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
+                    if self.graphics.politics_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
+                    if self.graphics.people_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
+                    if self.graphics.hq_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
+                    if self.graphics.war_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
+                    if self.graphics.diplomacy_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
+                    if self.graphics.battle_panel.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     self.graphics.scroll_people_overlay(event.y * -3)
             elif event.type == pygame.MOUSEBUTTONDOWN:
+                if self.debug_console.blocks(event.pos):
+                    continue
+                if event.button == 1 and self.graphics.event_window.handle_click(*event.pos):
+                    continue
+                if self.graphics.event_window.active:
+                    continue
                 creation_window = self.graphics.unit_creation_window
                 if creation_window.open:
                     if event.button == 1:
@@ -356,6 +442,38 @@ class Game:
                 if event.button == 1 and logistics_window.handle_click(*event.pos):
                     continue
                 if logistics_window.rect is not None and logistics_window.rect.collidepoint(event.pos):
+                    continue
+                industry_window = self.graphics.industry_window
+                if event.button == 1 and industry_window.handle_click(*event.pos):
+                    continue
+                if industry_window.rect is not None and industry_window.rect.collidepoint(event.pos):
+                    continue
+                politics_window = self.graphics.politics_window
+                if event.button == 1 and politics_window.handle_click(*event.pos):
+                    continue
+                if politics_window.rect is not None and politics_window.rect.collidepoint(event.pos):
+                    continue
+                people_window = self.graphics.people_window
+                if event.button == 1 and people_window.handle_click(*event.pos):
+                    continue
+                if people_window.rect is not None and people_window.rect.collidepoint(event.pos):
+                    continue
+                hq_window = self.graphics.hq_window
+                if event.button == 1 and hq_window.handle_click(*event.pos):
+                    continue
+                if hq_window.rect is not None and hq_window.rect.collidepoint(event.pos):
+                    continue
+                war_window = self.graphics.war_window
+                if event.button == 1 and war_window.handle_click(*event.pos):
+                    continue
+                if war_window.rect is not None and war_window.rect.collidepoint(event.pos):
+                    continue
+                diplomacy_window = self.graphics.diplomacy_window
+                if event.button == 1 and diplomacy_window.handle_click(*event.pos):
+                    continue
+                if diplomacy_window.rect is not None and diplomacy_window.rect.collidepoint(event.pos):
+                    continue
+                if self.graphics.battle_panel.blocks(event.pos):
                     continue
                 if event.button == 1 and self.graphics.handle_map_mode_click(*event.pos):
                     continue
@@ -525,11 +643,38 @@ class Game:
                             self.graphics._unit_status_dropdown_open = False
                             self.graphics.end_unit_target_size_input()
             elif event.type == pygame.MOUSEBUTTONUP:
+                if self.graphics.event_window.active:
+                    self._drag_select_active = False
+                    continue
                 if self.graphics.unit_creation_window.open:
                     self._drag_select_active = False
                     continue
                 logistics_rect = self.graphics.logistics_window.rect
                 if logistics_rect is not None and logistics_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
+                industry_rect = self.graphics.industry_window.rect
+                if industry_rect is not None and industry_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
+                politics_rect = self.graphics.politics_window.rect
+                if politics_rect is not None and politics_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
+                people_rect = self.graphics.people_window.rect
+                if people_rect is not None and people_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
+                hq_rect = self.graphics.hq_window.rect
+                if hq_rect is not None and hq_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
+                war_rect = self.graphics.war_window.rect
+                if war_rect is not None and war_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
+                diplomacy_rect = self.graphics.diplomacy_window.rect
+                if diplomacy_rect is not None and diplomacy_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
                 if event.button == 1 and self._drag_select_active:
@@ -579,7 +724,12 @@ class Game:
                     if self.unit_selected != 0:
                         mx, my = event.pos
                         wx, wy = self.graphics.screen_to_world(mx, my)
+                        if self._order_columns_to_unit(wx, wy):
+                            continue
                         province = self.map.get_province_at_point(wx, wy)
+                        if province and pygame.key.get_mods() & pygame.KMOD_CTRL:
+                            self._order_bombard(province["id"])
+                            continue
                         if province:
                             selected_ids = list(getattr(self, "unit_multi_selected", []))
                             if not selected_ids:
@@ -595,6 +745,8 @@ class Game:
                                     failed_ids.append(unit_id)
                                     continue
 
+                                if not self.simulation.player_commands(unit):
+                                    continue           # someone else's unit: look, don't touch
                                 if unit.status in (0, 11, 13):
                                     blocked_ids.append(unit.id)
                                     continue
@@ -619,6 +771,10 @@ class Game:
                         print("Select a unit first with left click.")
                     
             elif event.type == pygame.KEYDOWN:
+                if self.debug_console.handle_key(event):
+                    continue
+                if self.graphics.event_window.active:
+                    continue                     # an event waits for its answer
                 if self.graphics.unit_creation_window.handle_key(event):
                     continue
                 selected_unit = self.graphics.get_unit_by_id(self.unit_selected) if self.unit_selected else None
@@ -662,6 +818,30 @@ class Game:
                     self.graphics.logistics_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.logistics_window.open:
                     self.graphics.logistics_window.close()
+                elif event.key == pygame.K_i:
+                    self.graphics.industry_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.industry_window.open:
+                    self.graphics.industry_window.close()
+                elif event.key == pygame.K_p:
+                    self.graphics.politics_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.politics_window.open:
+                    self.graphics.politics_window.close()
+                elif event.key == pygame.K_c:
+                    self.graphics.people_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.people_window.open:
+                    self.graphics.people_window.close()
+                elif event.key == pygame.K_h:
+                    self.graphics.hq_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.hq_window.open:
+                    self.graphics.hq_window.close()
+                elif event.key == pygame.K_w:
+                    self.graphics.war_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.war_window.open:
+                    self.graphics.war_window.close()
+                elif event.key == pygame.K_d:
+                    self.graphics.diplomacy_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.diplomacy_window.open:
+                    self.graphics.diplomacy_window.close()
                 elif event.key == pygame.K_TAB:
                     self.graphics.cycle_map_mode()
                 elif event.key == pygame.K_F3:

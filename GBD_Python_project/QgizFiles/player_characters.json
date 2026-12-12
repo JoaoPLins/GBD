@@ -1,0 +1,13 @@
+{
+  "_comment": "Placeholder player characters, one per playable nation, until character creation exists. party and faction are ids from politics.json; skills run 0-100. Nations without an entry get a random officer.",
+  "characters": {
+    "URU": {
+      "name": "Tomás", "family": "Larrañaga", "gender": "m", "title": "Brigadier General",
+      "born": 1866, "month": 3, "home": 1,
+      "party": 1, "faction": 2, "leads_faction": true,
+      "influence": 60, "loyalty": 100, "party_loyalty": 80, "workethic": 70,
+      "skills": {"army": 65, "politics": 40, "admin": 45, "engineer": 20},
+      "bio": "A Colorado general commanding from Montevideo, trusted by the army faction and known to the President."
+    }
+  }
+}
