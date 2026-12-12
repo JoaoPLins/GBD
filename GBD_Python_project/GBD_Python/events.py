@@ -66,6 +66,10 @@ def describe_effects(effects, faction_name=None):
         parts.append("The war goes on; they won't offer again for a month")
     if effects.get("counter"):
         parts.append("Open talks with their terms as a start")
+    spec = effects.get("incursion")
+    if spec:
+        parts.append("Disarm them and hold them until their war ends" if spec.get("choice") == "intern"
+                     else "A border clash: our units fight them on our land, no land changes hands")
     spec = effects.get("peace")
     if spec:
         parts.append("Peace: " + (spec.get("label") or ", ".join(t.replace("_", " ") for t in spec.get("terms", ()))
@@ -223,6 +227,10 @@ class EventManager:
                 diplomacy.open_counter(war, spec.get("from"), spec.get("terms", ()))
             else:
                 diplomacy.refuse_offer(war, spec.get("from"), spec.get("terms", ()))
+        spec = effects.get("incursion")
+        incursions = getattr(self.simulation, "incursions", None)
+        if spec and incursions is not None:
+            incursions.resolve(spec["host"], spec["intruder"], spec["province"], spec["choice"])
         spec = effects.get("arrest")
         prisons = getattr(self.simulation, "prisons", None)
         if spec and prisons is not None:

@@ -203,6 +203,8 @@ class PrisonManager:
             return False, "Nobody to judge."
         if person not in self.held_by(sim.player_nation):
             return False, "We don't hold them."
+        if getattr(person, "interned", False):
+            return False, "Interned: we hold them only until their war ends."
         if player.action_points < COURT_AP:
             return False, f"A verdict needs {COURT_AP} action point."
         if verdict in ("enlist", "demote") and not self.same_country(person, sim.player_nation):

@@ -210,6 +210,10 @@ class DiplomacyManager:
             other = war.side_b if side is war.side_a else war.side_a
             if any(o["major"] in other for o in self.influence if o is not entry and o["nation"] == entry["nation"]):
                 parts.append(("The other power went in", CRISIS_COUNTER))
+            incursions = getattr(self.sim, "incursions", None)
+            added = incursions.pressure.get(self._root(entry["major"]), 0) if incursions is not None else 0
+            if added >= 0.5:
+                parts.append(("Foreign troops crossed its border", round(added, 1)))
         return sum(v for _, v in parts), parts
 
     def monthly_tick(self):

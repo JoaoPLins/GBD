@@ -1388,6 +1388,10 @@ class CombatManager:
         old = getattr(province, "controller", None)
         if old == unit.nation or not sim.at_war(old, unit.nation):
             return False
+        incursions = getattr(sim, "incursions", None)
+        if incursions is not None and incursions.clashing(old, unit.nation) and not incursions._at_real_war(
+                self._root(old), self._root(unit.nation)):
+            return False             # a border clash takes no land
         sim.game_map.set_province_controller(province_id, unit.nation)
         if getattr(province, "logistic_hub", False):
             province.logistic_hub = False
@@ -1586,7 +1590,8 @@ class CombatManager:
             if any(self._enemy_pair(unit, other) for other in sim.get_unit_by_location(neighbour)):
                 continue
             obj = sim.game_map.get_province_object_by_id(neighbour)
-            score = 2 if obj is not None and self._root(getattr(obj, "controller", None)) == root else 0
+            controller = getattr(obj, "controller", None) if obj is not None else None
+            score = 2 if self._root(controller) == root else (-1 if sim.at_war(controller, unit.nation) else 0)
             score += random.random()
             if best_score is None or score > best_score:
                 best, best_score = neighbour, score

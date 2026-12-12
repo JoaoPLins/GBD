@@ -15,6 +15,7 @@ from combat import CombatManager
 from diplomacy import DiplomacyManager
 from morale import MoraleManager
 from prisoners import PrisonManager
+from incursions import IncursionManager
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -137,6 +138,7 @@ class Simulation(threading.Thread):
 		self.combat.issue_basic_load(self._all_units())
 		self.morale = MoraleManager(self)
 		self.prisons = PrisonManager(self)
+		self.incursions = IncursionManager(self)
 		self.diplomacy = DiplomacyManager(self).load()
 		self.nation_ais = create_nation_ais(self)
 
@@ -205,6 +207,7 @@ class Simulation(threading.Thread):
 					self._monthly_hq_commanders()
 					self.events.monthly_tick()
 					self.prisons.monthly_tick()
+					self.incursions.monthly_tick()
 					self._monthly_volunteers()
 					self.current_day = 1
 					self.current_month += 1
@@ -225,6 +228,7 @@ class Simulation(threading.Thread):
 			with self._state_lock:
 				self.morale.daily_tick()
 				self.diplomacy.daily_tick()
+				self.incursions.daily_tick()
 
 		self._process_mobilization()
 		self._process_movements()
@@ -1949,7 +1953,8 @@ class Simulation(threading.Thread):
 			sides = war.sides_of(a)
 			if sides is not None and b in sides[1]:
 				return True
-		return False
+		incursions = getattr(self, "incursions", None)
+		return incursions is not None and incursions.clashing(a, b)    # a border clash
 
 	def blocked_for(self, nation_tag):
 		"""Province ids held by nations at war with nation_tag: supply never goes through them."""

@@ -91,6 +91,7 @@ Built in `diplomacy.py`, shown in the Diplomacy window (D). Data in `QgizFiles/n
 - Weekly, the AI behind each side sues when its morale is below 35 or it has under 0.35 men per enemy, offering the best terms the enemy would take (surrender only when desperate). An offer to the player who holds diplomacy comes as an event: accept, fight on, or counter-offer (talks open with their terms; they take anything worth no more to you than their own offer).
 - A small nation at war asks the major backing its side for rifles and ammo (monthly; the player only while holding diplomacy). They land in a province on the shared border, or will come by ship once shipping exists.
 - Every attempt is kept in `diplomacy.history`; the debug console's DIPLOLOG shows it.
+- Incursions (`incursions.py`): troops of a nation at war still on a neutral nation's land after a day make the host choose. Intern them (men and officers held until their war ends, weapons left behind) or drive them out (a border clash: they fight on the host's land, no land changes hands, until the intruders are gone). Each incursion adds 10 to the host's pressure to intervene, halving monthly. The AI interns troops of the side it backs, drives others out when it has 1.5× their men close by, and otherwise interns. On the player's land the player decides (an event).
 
 ### Prisoners
 
