@@ -19,6 +19,7 @@ nation the player decides, through an event.
 from collections import defaultdict
 
 from events import Event, EventOption
+from savegame import Saveable
 
 INCURSION_GRACE_DAYS = 1      # a unit passing through gets this long before the host acts
 INCURSION_PRESSURE = 10       # added to the host's pressure to intervene, per incursion
@@ -29,7 +30,12 @@ CLASH_DAYS = 30               # a border clash ends after this long even if intr
 NON_COMBAT = (4, 5)           # supply columns and HQs don't fight a clash
 
 
-class IncursionManager:
+class IncursionManager(Saveable):
+    SAVE_KIND = "incursions"
+
+    def save_key(self):
+        return "incursions"
+
     def __init__(self, simulation):
         self.sim = simulation
         self.seen = {}                  # unit id -> day it was first seen on neutral land

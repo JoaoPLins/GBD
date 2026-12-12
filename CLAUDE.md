@@ -30,7 +30,7 @@ The game is meant to be sandbox-like: scenarios are options, but wars and crises
 | Foreign powers | A few scripted events                                     | Europe, USA and neighbours as actors                                |
 | AI             | Simple war behaviour                                      | Peacetime decisions                                                 |
 | Map and UI     | Clean borders, zoomed-out start, one visual style         | New detailed map                                                    |
-| Other          | Save/load, nation selection if needed, working .exe       | Manual, broad refactor                                              |
+| Other          | Save/load (built), nation selection if needed, working .exe | Manual, broad refactor                                              |
 
 ## Systems
 
@@ -122,6 +122,25 @@ Built in `warAI.py` (`WarPlanner`), run daily by each nation's AI. Debug console
 - A rising raises volunteers every month in the provinces it holds (0.3% of the party's supporters), so holding land matters for the rebels.
 - If the Blancos take the government, a Colorado rising works the same way with the sides inverted.
 
+### Save and load
+
+Built in `savegame.py`, with Save and Load buttons beside the window tabs (`saveMenu.py`), F5 to quicksave and F9 to quickload. Save asks for a name (it suggests the nation and date; a name in use asks before overwriting); Load lists every save with its nation and game date.
+
+- Saves are `.gbs` files ("Gunboat Save") in `Documents/Gunboat Diplomacy/Saves` (Windows' real Documents folder, OneDrive included; `GBD_SAVE_DIR` overrides it, and the tests set it to a temp folder). Autosaves go in its `AutoSave` folder: one each game month, the last 3 kept.
+- A `.gbs` is `GBS\0`, a short JSON header (date, nation, when saved) for the Load list, then the save as gzipped JSON with a `save_version`.
+
+- Every simulation class inherits `Saveable`: everything in `vars(obj)` is saved except what its `NOT_SAVED = {"field": "reason"}` lists. Shared objects (units, people, trains, provinces, nations, wars, battles, the managers) are saved once and named by kind and id elsewhere.
+- Something that can't be saved (a lock, a lambda, a pygame surface) or a list or object reachable from two places makes the save fail with the path to it, so nothing is lost quietly. Fix it by making it saveable or listing it in NOT_SAVED and rebuilding it in `after_load`.
+- Static data (map polygons, CSV and JSON catalogs) isn't saved: a load swaps the state into the running game, which keeps its own. A failed load leaves the game as it was.
+- The `random` state is saved, so a loaded game plays on exactly as the original would (tested in `tests/test_save_load.py`). Code must not let the order of a set decide anything: iterate it sorted.
+
+### Building the .exe
+
+- `GBD_Python_project/GunboatDiplomacy.spec` (PyInstaller) makes `dist/GunboatDiplomacy/`: the program plus `_internal/` with Python, `QgizFiles` and `Art`. Run `pyinstaller --noconfirm GunboatDiplomacy.spec` from `GBD_Python_project/`; PyInstaller builds for the system it runs on, so a Windows .exe is built on Windows.
+- The GitHub Actions workflow `.github/workflows/windows-build.yml` does that on a Windows machine at every push touching the game, runs the tests on Windows, and uploads `GunboatDiplomacy-windows.zip` (Actions tab -> the run -> Artifacts).
+- Modules find their files through `gamePaths.py` (`PROJECT_DIR`, `DATA_DIR`, `ART_DIR`, `WRITE_DIR`), never from their own `__file__`, which points elsewhere in a build.
+- `GunboatDiplomacy --check` (or `python __main__.py --check`) plays the built game headless and tests save and load inside it, saving to a temp folder. A crash in the built game is written to `crash_log.txt` next to the .exe. Test builds keep the console window.
+
 ### Map feedback
 
 - Player units on the move show their route, the progress of the current step and the arrival estimate (selected unit).
@@ -146,7 +165,7 @@ the ui and map should look like a hearts of iron 3 game, not that different then
 |   |   |   |
 |---|---|---|
 |When|Work|Done when|
-|December|Exit error, tests, simulation in the main loop, first .exe, logistics orders|You can move and supply an army without crashes|
+|December|Exit error, tests, simulation in the main loop, first .exe (built), logistics orders|You can move and supply an army without crashes|
 |Early January|Simple combat, commanders|A war can be fought|
 |Late January|Government and events, river supply, simple AI, save/load|A full game can be won or lost|
 |February|Playtesting, balance, bugs|Someone else can play it without help|
@@ -161,6 +180,7 @@ If time runs short, cut river boats first, then the number of events _(proposed)
 - Manual assignments reject non-automatic trains.
 - Two tests fail on an outdated fake army.
 - Check that supply use during every hour of rest is intended.
+- Save/load: a save names its classes by module, so renaming a saved class or attribute breaks older saves; bump `SAVE_VERSION` when that happens (there is no migration yet). Camera, open windows and selection are not saved. There is no main menu yet, so a save can only be loaded into a running game (F9 or Load).
 
 
 

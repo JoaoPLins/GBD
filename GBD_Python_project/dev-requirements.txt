@@ -3,4 +3,4 @@ pytest
 setuptools
 wheel
 shapely
-# TODO: update the necessary requirements to develop this package
+# TODO: update the necessary requirements to develop this packagepyinstaller

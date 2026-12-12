@@ -26,13 +26,15 @@ QgizFiles/party_support.csv (support and control of each province). Both are
 meant to be edited to mod the game.
 """
 
+from gamePaths import PROJECT_DIR
 import csv
 import json
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
+from savegame import Saveable
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "QgizFiles"
+DATA_DIR = PROJECT_DIR / "QgizFiles"
 DEFAULT_POLITICS_JSON = DATA_DIR / "politics.json"
 DEFAULT_PARTY_SUPPORT_CSV = DATA_DIR / "party_support.csv"
 
@@ -147,7 +149,7 @@ UNALIGNED_SHARE = {0: 0.5, 1: 0.35, 2: 0.45, 3: 0.1, 4: 0.2, 5: 0.25}
 
 
 @dataclass
-class Party:
+class Party(Saveable):
     id: int
     nation: str
     name: str
@@ -161,7 +163,7 @@ class Party:
 
 
 @dataclass
-class Faction:
+class Faction(Saveable):
     id: int
     party: int
     name: str
@@ -179,7 +181,7 @@ class ActionResult:
 
 
 @dataclass
-class BalanceRange:
+class BalanceRange(Saveable):
     name: str
     min: float
     max: float
@@ -191,7 +193,7 @@ class BalanceRange:
 
 
 @dataclass
-class NationPolitics:
+class NationPolitics(Saveable):
     tag: str
     parties: list                     # party ids, left one first
     ruling_party: int
@@ -244,7 +246,9 @@ def _to_int(value, default=0):
 
 
 @dataclass
-class War:
+class War(Saveable):
+    SAVE_KIND = "war"
+
     id: int
     name: str
     side_a: list                      # nation tags
@@ -267,7 +271,16 @@ class War:
         return None
 
 
-class PoliticsManager:
+class PoliticsManager(Saveable):
+    SAVE_KIND = "politics"
+    NOT_SAVED = {
+        "_leader_specs": "static leader rows from politics.json, read by every new game",
+        "_player_factions": "static start factions from politics.json, read by every new game",
+    }
+
+    def save_key(self):
+        return "politics"
+
     def __init__(self, simulation=None):
         self.simulation = simulation
         self.debug_eye = False       # debug EYE: the player knows everything about everyone

@@ -1,3 +1,4 @@
+from gamePaths import PROJECT_DIR
 import pygame
 from pathlib import Path
 from nations import NationManager
@@ -9,6 +10,8 @@ from equipment import load_equipment, load_starting_equipment
 from gameMap import Map
 from gameGraphics import Graphics
 from debugConsole import DebugConsole
+import savegame
+from savegame import SaveError
 
 
 class Game:
@@ -25,11 +28,11 @@ class Game:
         print("Map object created.")
         self.running = True
         self.nation = nation
-        geojson_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "provinces.geojson"
-        nearby_csv_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "nearby_provinces.csv"
-        centers_csv_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "province_centers.csv"
-        pop_csv_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "pop.csv"
-        rails_csv_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "starting_rails.csv"
+        geojson_path = PROJECT_DIR / "QgizFiles" / "provinces.geojson"
+        nearby_csv_path = PROJECT_DIR / "QgizFiles" / "nearby_provinces.csv"
+        centers_csv_path = PROJECT_DIR / "QgizFiles" / "province_centers.csv"
+        pop_csv_path = PROJECT_DIR / "QgizFiles" / "pop.csv"
+        rails_csv_path = PROJECT_DIR / "QgizFiles" / "starting_rails.csv"
         print("loading provinces")
         self.map.load_provinces(str(geojson_path), str(nearby_csv_path), str(centers_csv_path))
         print("provinces loaded, loading population")
@@ -41,7 +44,7 @@ class Game:
             print(f"WARNING: rails file not found at {rails_csv_path}")
         print("population loaded, loading nations")
         self.nation_manager = NationManager()
-        nations_json_path = Path(__file__).resolve().parent.parent / "QgizFiles" / "nations.json"
+        nations_json_path = PROJECT_DIR / "QgizFiles" / "nations.json"
         self.nation_manager.load_from_json(str(nations_json_path))
         print("setting capitals from nations")
         self.map.set_capitals_from_nations(self.nation_manager)
@@ -76,7 +79,7 @@ class Game:
         self.simulation.pause()
 
         # Rendering helper
-        art_path = Path(__file__).resolve().parent.parent / "Art"
+        art_path = PROJECT_DIR / "Art"
         self.graphics = Graphics(self, self.screen, str(art_path))
         self.simulation.on_player_nation_changed = self._on_player_nation_changed
         # Debug console: the ' key opens it.
@@ -92,6 +95,114 @@ class Game:
         self._drag_select_moved = False
         self._drag_select_start = (0, 0)
         self._drag_select_current = (0, 0)
+        self._autosave_month = (self.simulation.current_year, self.simulation.current_month)
+
+    # --- Save and load -------------------------------------------------------------------
+
+    def _save_extra(self):
+        """UI-side state the game needs back after a load (unit numbering lives on Game)."""
+        return {"unit_numbers": dict(getattr(self, "unit_numbers", {}))}
+
+    def _message(self, text, error=False):
+        menu = getattr(self.graphics, "save_menu", None)
+        if menu is not None:
+            menu.show_message(text, error)
+        else:
+            print(text)
+
+    def save_to(self, path, what="Saved"):
+        try:
+            path = savegame.save_game(self.simulation, path, self._save_extra())
+        except (SaveError, OSError) as error:
+            self._message(f"Save failed: {error}", error=True)
+            return None
+        self._message(f"{what}: {savegame.save_name(path)}")
+        return path
+
+    def quicksave(self):
+        return self.save_to(savegame.save_path(savegame.QUICKSAVE_NAME), "Quicksaved")
+
+    def suggested_save_name(self):
+        """What the Save dialog offers: the player's nation and the game date."""
+        sim = self.simulation
+        nation = None
+        if self.nation_manager is not None and hasattr(self.nation_manager, "get_nation"):
+            nation = self.nation_manager.get_nation(sim.player_nation)
+        months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        label = getattr(nation, "name", None) or sim.player_nation
+        return f"{label} {sim.current_day} {months[(sim.current_month - 1) % 12]} {sim.current_year}"
+
+    def save_named(self, name=None):
+        """Save under a name the player chose (the suggestion if none)."""
+        try:
+            path = savegame.save_path(name or self.suggested_save_name())
+        except SaveError as error:
+            self._message(f"Save failed: {error}", error=True)
+            return None
+        return self.save_to(path)
+
+    def quickload(self):
+        return self.load_from(savegame.save_path(savegame.QUICKSAVE_NAME))
+
+    def load_from(self, path):
+        """Load a save into the running game. On failure the game carries on untouched."""
+        try:
+            extra = savegame.load_game(self.simulation, path)
+        except SaveError as error:
+            self._message(f"Load failed: {error}", error=True)
+            return False
+        self._after_load(extra or {})
+        sim = self.simulation
+        self._message(f"Loaded {savegame.save_name(path)} "
+                      f"({sim.current_day}/{sim.current_month}/{sim.current_year})")
+        return True
+
+    def _after_load(self, extra):
+        """Point the UI at the loaded state: the simulation swapped its armies, trains and people."""
+        sim = self.simulation
+        self.armies = sim.armies
+        self.trains = sim.trains
+        self.map = sim.game_map
+        self.nation_manager = sim.nation_manager
+        numbers = extra.get("unit_numbers") or {}
+        if numbers:
+            self.unit_numbers = dict(numbers)
+        else:
+            self.__dict__.pop("unit_numbers", None)
+        self._on_player_nation_changed(sim.player_nation)
+        self.unit_selected = 0
+        self.unit_multi_selected = []
+        self.train_selected = None
+        self.province_selected = 0
+        self._drag_select_active = False
+        graphics = self.graphics
+        for name in ("logistics_window", "industry_window", "politics_window", "people_window",
+                     "hq_window", "war_window", "diplomacy_window"):
+            window = getattr(graphics, name, None)
+            if window is not None and getattr(window, "open", False) and hasattr(window, "close"):
+                window.close()
+        if hasattr(graphics, "close_people_overlay"):
+            graphics.close_people_overlay()
+        # Map drawings are cached by camera and tick; a load can go back to the same tick.
+        graphics._map_cache = None
+        graphics._map_cache_key_value = None
+        graphics._fog_cache_key = None
+        graphics._base_map_cache_key = None
+        self._autosave_month = (sim.current_year, sim.current_month)
+
+    def _check_autosave(self):
+        """Autosave on the first day of each game month, keeping the last few."""
+        sim = self.simulation
+        month = (sim.current_year, sim.current_month)
+        if month == self._autosave_month:
+            return
+        self._autosave_month = month      # the first frame of a new month (its first day in play)
+        try:
+            path = savegame.autosave(sim, self._save_extra())
+        except (SaveError, OSError) as error:
+            self._message(f"Autosave failed: {error}", error=True)
+            return
+        self._message(f"Autosaved: {savegame.save_name(path)}")
 
     def _on_player_nation_changed(self, tag):
         """The player changed sides (they follow their party in a civil war)."""
@@ -375,6 +486,8 @@ class Game:
     def key_handler(self) -> None:
         if self.debug_console.open:
             return                       # the arrow keys page the console's history
+        if self.graphics.save_menu.blocking:
+            return                       # "-" and "+" are typed into the save's name
         keys = pygame.key.get_pressed()
         if keys[pygame.K_LEFT]:
             self.graphics.move(-20 / max(self.graphics.camera_scale, 0.0001), 0)
@@ -401,7 +514,7 @@ class Game:
                     if (dx * dx + dy * dy) >= 64:
                         self._drag_select_moved = True
             elif event.type == pygame.MOUSEWHEEL:
-                if self.graphics.unit_creation_window.open:
+                if self.graphics.unit_creation_window.open or self.graphics.save_menu.blocking:
                     continue
                 if event.y != 0:
                     if self.debug_console.blocks(pygame.mouse.get_pos()):
@@ -430,6 +543,8 @@ class Game:
                 if self.debug_console.blocks(event.pos):
                     continue
                 if event.button == 1 and self.graphics.event_window.handle_click(*event.pos):
+                    continue
+                if event.button == 1 and self.graphics.save_menu.handle_click(*event.pos):
                     continue
                 if self.graphics.event_window.active:
                     continue
@@ -643,6 +758,9 @@ class Game:
                             self.graphics._unit_status_dropdown_open = False
                             self.graphics.end_unit_target_size_input()
             elif event.type == pygame.MOUSEBUTTONUP:
+                if self.graphics.save_menu.blocking:
+                    self._drag_select_active = False
+                    continue
                 if self.graphics.event_window.active:
                     self._drag_select_active = False
                     continue
@@ -773,6 +891,14 @@ class Game:
             elif event.type == pygame.KEYDOWN:
                 if self.debug_console.handle_key(event):
                     continue
+                if self.graphics.save_menu.handle_key(event):
+                    continue                     # typing a save's name
+                if event.key == pygame.K_F5:
+                    self.quicksave()
+                    continue
+                if event.key == pygame.K_F9:
+                    self.quickload()
+                    continue
                 if self.graphics.event_window.active:
                     continue                     # an event waits for its answer
                 if self.graphics.unit_creation_window.handle_key(event):
@@ -866,6 +992,8 @@ class Game:
                     self.key_handler()
 
                     self.graphics.draw()
+
+                    self._check_autosave()
 
                 # Wait for the next frame outside the lock so the simulation can tick.
                 clock.tick(60)

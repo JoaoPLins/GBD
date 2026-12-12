@@ -18,6 +18,7 @@ from hqWindow import HQWindow
 from battlePanel import BattlePanel
 from warWindow import WarWindow
 from diplomacyWindow import DiplomacyWindow
+from saveMenu import SaveMenu
 from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
 
@@ -86,6 +87,7 @@ class Graphics:
         self.battle_panel = BattlePanel(self)
         self.war_window = WarWindow(self)
         self.diplomacy_window = DiplomacyWindow(self)
+        self.save_menu = SaveMenu(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
         # Load base map if available
@@ -2374,6 +2376,7 @@ class Graphics:
         self.hq_window.draw_open_button()
         self.war_window.draw_open_button()
         self.diplomacy_window.draw_open_button()
+        self.save_menu.draw_open_button()
         self.logistics_window.draw()
         self.industry_window.draw()
         self.politics_window.draw()
@@ -2386,6 +2389,7 @@ class Graphics:
         self._draw_ui_overlay()
         self.unit_creation_window.draw()
         self.event_window.draw()
+        self.save_menu.draw()          # over a waiting event: the player may load instead
         console = getattr(self.game, "debug_console", None)
         if console is not None:
             console.draw(self.screen)
