@@ -240,3 +240,15 @@ def test_a_beaten_ai_that_finds_no_deal_twice_offers_to_surrender(sim, monkeypat
         d.cooldown.clear()
     assert quiet(d.ai_consider, war, "BLA") == "peace"
     assert offered == [False, False, True] and not war.active
+
+
+def test_a_government_with_no_land_and_no_army_gives_up(sim, monkeypatch):
+    war = rising(sim)
+    d = sim.diplomacy
+    d.player_override = False
+    monkeypatch.setattr(d, "position", lambda w, tag: (100, 1.0))      # an ally's army props the ratio up
+    monkeypatch.setattr(d, "war_score", lambda w, side: (0, []))
+    monkeypatch.setattr(d, "beaten", lambda tag: d._root(tag) == "URU")
+    monkeypatch.setattr(d, "deal", lambda w, tag, terms: ("we_surrender" in terms, 0, 0))
+    assert quiet(d.ai_consider, war, "URU") == "peace"
+    assert not war.active

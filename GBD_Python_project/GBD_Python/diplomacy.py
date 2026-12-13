@@ -557,6 +557,14 @@ class DiplomacyManager(Saveable):
         ours, theirs = self._sides(war, tag)
         return self.side_morale([tag]), self.strength(ours) / max(1, self.strength(theirs))
 
+    def beaten(self, tag):
+        """Has the nation lost all its land and its fighting units (its allies' don't count)?"""
+        root = self._root(tag)
+        if self._holdings([root]):
+            return False
+        return not any(self._root(u.nation) == root and getattr(u, "soldiers", 0) > 0
+                       and getattr(u, "type", None) not in (4, 5) for u in self.sim._all_units())
+
     def ai_term_sets(self, war, tag, desperate):
         """Peace terms the AI would offer, best for it first."""
         ours, _ = self._sides(war, tag)
@@ -697,15 +705,18 @@ class DiplomacyManager(Saveable):
         if self.cooldown.get(war.id, 0) > self._today():
             return None
         morale, ratio = self.position(war, tag)
-        if morale >= AI_SUE_MORALE and ratio >= AI_SUE_STRENGTH:
-            return None
         ours, theirs = self._sides(war, tag)
-        why = f"morale {morale:.0f}" if morale < AI_SUE_MORALE else f"outnumbered {1 / max(ratio, 0.01):.1f} to 1"
+        score, _ = self.war_score(war, ours)
+        beaten = self.beaten(tag)            # no land and no army of its own: allies can't save it
+        if morale >= AI_SUE_MORALE and ratio >= AI_SUE_STRENGTH and score > AI_DESPERATE_SCORE and not beaten:
+            return None
+        why = ("nothing left to fight with" if beaten else f"morale {morale:.0f}" if morale < AI_SUE_MORALE
+               else f"outnumbered {1 / max(ratio, 0.01):.1f} to 1" if ratio < AI_SUE_STRENGTH
+               else f"war score {score}")
         refusals = self.__dict__.setdefault("refusals", {})
         key = (war.id, self._root(tag))
-        score, _ = self.war_score(war, ours)
-        desperate = (morale < AI_DESPERATE_MORALE or ratio < AI_DESPERATE_STRENGTH or score <= AI_DESPERATE_SCORE
-                     or refusals.get(key, 0) >= AI_GIVE_UP_REFUSALS)
+        desperate = (beaten or morale < AI_DESPERATE_MORALE or ratio < AI_DESPERATE_STRENGTH
+                     or score <= AI_DESPERATE_SCORE or refusals.get(key, 0) >= AI_GIVE_UP_REFUSALS)
         terms = next((t for t in self.ai_term_sets(war, tag, desperate) if self.deal(war, tag, t)[0]), None)
         refusals[key] = refusals.get(key, 0) + 1 if terms is None else 0
         self.sim.debug_note("act", tag, f"{tag} weighs peace in the {war.name} ({why}): "
