@@ -720,7 +720,8 @@ class Graphics:
         return {root} if root else set()
 
     def _naval_sight(self):
-        """(provinces our ships light, land units they watch, provinces where our ships are),
+        """(provinces our ships light, land units they watch, provinces where our ships are,
+        their task forces we have spotted),
         worked out once a frame."""
         navy = self._navy()
         key = (getattr(getattr(self.game, "simulation", None), "tick_count", 0), id(navy))
@@ -728,11 +729,11 @@ class Graphics:
         if cache is not None and cache[0] == key:
             return cache[1]
         if navy is None:
-            sight = (set(), set(), set())
+            sight = (set(), set(), set(), set())
         else:
             roots = self._player_roots()
             ours = {s.location for s in navy.ships.values() if self._get_root_nation_tag(s.nation) in roots}
-            sight = (navy.lit_by(roots), navy.units_seen_by(roots), ours)
+            sight = (navy.lit_by(roots), navy.units_seen_by(roots), ours, navy.tfs_seen_by(roots))
         self._naval_sight_cache = (key, sight)
         return sight
 
@@ -743,14 +744,22 @@ class Graphics:
             return True
         navy = self._navy()
         if navy is not None and navy.is_water(ship.location):
-            return ship.location in self._naval_sight()[2]
+            tf = navy.tf_of(ship)
+            return tf is not None and tf.id in self._naval_sight()[3]
         province = self.game.map.get_province_by_id(ship.location)
         return province is not None and self._province_is_visible_under_fog(province)
 
     def _tf_visible(self, tf) -> bool:
+        """Ours always; theirs at sea once one of our task forces has spotted it (navy.spot_ships),
+        in port when we can see the port."""
         navy = self._navy()
-        ships = navy.tf_ships(tf) if navy is not None else []
-        return bool(ships) and self._ship_visible(ships[0])
+        if navy is None or not navy.tf_ships(tf):
+            return False
+        if self._is_player_side_nation(tf.nation) or not self.fog_of_war:
+            return True
+        if navy.is_water(tf.location):
+            return tf.id in self._naval_sight()[3]
+        return self._ship_visible(navy.tf_ships(tf)[0])
 
     def draw_ships(self) -> None:
         """Ports with ships in them: an anchor with how many lie there (click: the port window).
@@ -930,7 +939,11 @@ class Graphics:
             if standing in ("foreign", "neutral"):
                 lines.append(f"{naval.STANDING_LABELS[standing]}: {max(0, naval.PORT_VISIT_HOURS - tf.port_hours)} h left")
         if self._is_player_side_nation(tf.nation):
-            lines.append(f"Watching {len(tf.units_spoted)} units ashore, {len(tf.ships_seen)} ships in sight")
+            lines.append(f"Watching {len(tf.units_spoted)} units ashore, {len(tf.tfs_spoted)} task forces in sight")
+            lines.append(f"Eyes {navy.tf_spotting(tf)} (sea here costs {navy.size_penalty(tf.location)})")
+            reach = navy.range_hours(tf)
+            lines.append("Coal: sails" if reach is None else
+                         f"Coal for {reach:.0f} h at {navy.tf_speed(tf):.0f} kn" + ("  (OUT OF COAL)" if tf.out_of_fuel else ""))
         info = navy.route_info(tf)
         if info is not None:
             lines.append(f"Bound for {navy.province_name(info[0][-1])}: {info[1]} h")
@@ -939,8 +952,9 @@ class Graphics:
         lines.append("")
         lines.append("Ships:")
         for ship in navy.tf_ships(tf):
-            lines.append(f"  {naval.KIND_SHORT.get(ship.kind, '')} {ship.name}  hull {ship.hull}  "
-                         f"crew {ship.current_crew}/{ship.crew}")
+            lines.append(f"  {naval.KIND_SHORT.get(ship.kind, '')} {ship.name}  hull {ship.hull}")
+            lines.append(f"     crew {ship.current_crew}/{ship.crew}  coal {ship.fuel:.0f}/{ship.fuelCapacity}  "
+                         f"food {ship.supply}")
         for line in lines:
             blit_fitted_text(line, y)
             y += line_h

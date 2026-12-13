@@ -148,7 +148,7 @@ class PortWindow(LogisticsWindow):
         navy = self.navy()
         area = self._box(rect, f"Ships in port ({len(ships)})")
         line_h = self.graphics.ui_font.get_linesize()
-        fractions = [0.05, 0.22, 0.17, 0.13, 0.07, 0.07, 0.07, 0.10]
+        fractions = [0.04, 0.20, 0.15, 0.12, 0.06, 0.06, 0.06, 0.09, 0.09]
         widths = [int(area.width * f) for f in fractions]
         widths.append(area.width - sum(widths))
         rows = []
@@ -173,6 +173,12 @@ class PortWindow(LogisticsWindow):
             crew_color = BAD if ship.current_crew < ship.neededCrew else (
                 WARN if ship.current_crew < ship.crew else theme.PANEL_TEXT)
             hull_color = GOOD if ship.hull >= 90 else WARN if ship.hull >= 50 else BAD
+            if ship.issailboat:
+                fuel, fuel_color = "sails", theme.PANEL_TEXT_DIM
+            else:
+                share = ship.fuel / ship.fuelCapacity if ship.fuelCapacity else 0
+                fuel = f"{ship.fuel:.0f}/{ship.fuelCapacity}"
+                fuel_color = theme.PANEL_TEXT_DIM if share >= 0.5 else WARN if share >= 0.2 else BAD
             name_color = theme.PANEL_TEXT if ours else theme.PANEL_TEXT_DIM
 
             def hook(row_rect, cols, ship=ship, free=free):
@@ -185,11 +191,11 @@ class PortWindow(LogisticsWindow):
                              accent=TAB_ON if ticked else TAB_ACCENT)
 
             rows.append(([None, ship.name, ship.kind_label(), f"{ship.current_crew}/{ship.crew} ({ship.neededCrew})",
-                          str(ship.hull), str(ship.engine), str(ship.supply), carry, where],
+                          str(ship.hull), str(ship.engine), str(ship.supply), fuel, carry, where],
                          [None, name_color, theme.PANEL_TEXT_DIM, crew_color, hull_color, theme.PANEL_TEXT_DIM,
-                          theme.PANEL_TEXT_DIM, theme.PANEL_TEXT_DIM, where_color], hook))
-        self._list(area, f"port_ships_{self.port}", ["", "Ship", "Type", "Crew (min)", "Hull", "Eng", "Sup",
-                                                   "Carries", "Where"], widths, rows)
+                          theme.PANEL_TEXT_DIM, fuel_color, theme.PANEL_TEXT_DIM, where_color], hook))
+        self._list(area, f"port_ships_{self.port}", ["", "Ship", "Type", "Crew (min)", "Hull", "Eng", "Food",
+                                                   "Coal", "Carries", "Where"], widths, rows)
 
     def _draw_form(self, rect, navy, ships):
         area = self._box(rect, "Form a task force")
