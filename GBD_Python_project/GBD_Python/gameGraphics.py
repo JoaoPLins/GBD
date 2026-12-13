@@ -941,14 +941,15 @@ class Graphics:
         if self._is_player_side_nation(tf.nation):
             lines.append(f"Watching {len(tf.units_spoted)} units ashore, {len(tf.tfs_spoted)} task forces in sight")
             lines.append(f"Eyes {navy.tf_spotting(tf)} (sea here costs {navy.size_penalty(tf.location)})")
-            reach = navy.range_hours(tf)
+            reach, idle = navy.range_hours(tf), navy.idle_hours(tf)
             lines.append("Coal: sails" if reach is None else
-                         f"Coal for {reach:.0f} h at {navy.tf_speed(tf):.0f} kn" + ("  (OUT OF COAL)" if tf.out_of_fuel else ""))
+                         f"Coal for {reach:.0f} h at {navy.tf_speed(tf):.0f} kn, {idle:.0f} h idle"
+                         + ("  (OUT OF COAL)" if tf.out_of_fuel else ""))
         info = navy.route_info(tf)
         if info is not None:
             lines.append(f"Bound for {navy.province_name(info[0][-1])}: {info[1]} h")
         elif navy.player_commands(tf):
-            lines.append("Right click water or a port to sail.")
+            lines.append("Right click water or a port to sail; its own water to stop and idle.")
         lines.append("")
         lines.append("Ships:")
         for ship in navy.tf_ships(tf):

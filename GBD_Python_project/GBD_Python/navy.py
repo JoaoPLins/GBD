@@ -62,7 +62,7 @@ HQ_STAFF = 2                # officers on a naval HQ's staff
 ADULT_AGE = 18
 
 DOCKED, AT_SEA, RAISING_STEAM, SAILING, INTERNED = 0, 1, 2, 3, 4
-STATUS_LABELS = {DOCKED: "Docked", AT_SEA: "At sea", RAISING_STEAM: "Raising steam", SAILING: "Sailing",
+STATUS_LABELS = {DOCKED: "Docked", AT_SEA: "Idle at sea", RAISING_STEAM: "Raising steam", SAILING: "Sailing",
                  INTERNED: "Interned"}
 STEAM_HOURS = 6             # a docked task force needs this long before it sails
 STEP_MILES = 60             # nautical miles across a water province, about
@@ -99,6 +99,8 @@ MISSIONS = {
 }
 MISSION_ORDER = ("surface", "bombard", "raiding", "cargo", "transport", "invasion")
 
+IDLE_FUEL_SHARE = 0.15      # idle at sea, fires banked: this share of the top-speed coal an hour
+STEAM_FUEL_SHARE = 0.3      # raising steam: this share an hour (a ship laid up in port burns none)
 PORT_VISIT_HOURS = 48       # how long a task force may lie in a foreign port
 REPAIR_PER_DAY = 5          # hull, systems and engine points back per day in an own port
 RESUPPLY_PER_DAY = 25
@@ -230,6 +232,14 @@ class Ship(Saveable):
         if self.issailboat or self.speed <= 0:
             return 0.0
         return self.FuelConsuption * min(1.0, knots / self.speed) ** 2
+
+    def idle_fuel_per_hour(self, status):
+        """Coal burnt in an hour without sailing: banked fires idling at sea, more while raising
+        steam, none laid up in port. A sailing ship burns none."""
+        if self.issailboat:
+            return 0.0
+        share = IDLE_FUEL_SHARE if status == AT_SEA else STEAM_FUEL_SHARE if status == RAISING_STEAM else 0.0
+        return self.FuelConsuption * share
 
     def visibility(self):
         """How easily it is seen: its size (ship_size)."""
@@ -639,6 +649,9 @@ class NavyManager(Saveable):
                                 else "No such task force.")
                 return []
         name = self.province_name(destination)
+        if destination == tf.location and self.is_water(destination):
+            self.stop(tf.id)               # ordered where it is: heave to and idle there
+            return []
         short = [s for s in self.tf_ships(tf) if not s.can_sail()]
         if short:
             ship = short[0]
@@ -660,6 +673,9 @@ class NavyManager(Saveable):
             return []
         hours = self.tf_step_hours(tf) * len(route)
         need = self.fuel_needed(tf, hours)
+        if tf.status == DOCKED:            # and the coal to raise steam first
+            for ship in self.tf_ships(tf):
+                need[ship.id] += ship.idle_fuel_per_hour(RAISING_STEAM) * STEAM_HOURS
         short = [s for s in self.tf_ships(tf) if s.fuel + 1e-9 < need[s.id]]
         if short:
             ship = short[0]
@@ -692,8 +708,11 @@ class NavyManager(Saveable):
 
     def hourly_tick(self):
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
+            was = tf.status                       # the hour's coal goes by what it was doing
             if tf.route:
                 self._advance(tf)
+            if was in (AT_SEA, RAISING_STEAM) and tf.id in self.task_forces:
+                self._burn_idle(tf, was)
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
             self._in_port(tf)
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
@@ -749,10 +768,34 @@ class NavyManager(Saveable):
                               f"is out of coal.", public=True)
         return False
 
+    def _burn_idle(self, tf, status):
+        """An hour's coal for a force that isn't sailing: idling at sea or raising steam. One
+        that runs dry at sea is stuck there (out of coal); raising steam it stays in port."""
+        empty = None
+        for ship in self.tf_ships(tf):
+            use = ship.idle_fuel_per_hour(status)
+            if use <= 0:
+                continue
+            ship.fuel = max(0.0, ship.fuel - use)
+            if ship.fuel <= 0 and empty is None:
+                empty = ship
+        if empty is None or tf.out_of_fuel:
+            return
+        tf.route, tf.hours_left, tf.out_of_fuel = [], 0, True
+        tf.status = AT_SEA if self.is_water(tf.location) else DOCKED
+        self._sync(tf)
+        self._tell(tf.nation, f"{tf.name} is out of coal off {self.province_name(tf.location)}: the {empty.name} "
+                              f"burnt the last of it idling.", public=True)
+
     def fuel_needed(self, tf, hours):
         """Coal each ship needs for this many hours of sailing at the task force's pace."""
         knots = self.tf_speed(tf)
         return {s.id: s.fuel_per_hour(knots) * hours for s in self.tf_ships(tf)}
+
+    def idle_hours(self, tf):
+        """Hours it can idle at sea on the coal it has (None: no limit)."""
+        hours = [s.fuel / s.idle_fuel_per_hour(AT_SEA) for s in self.tf_ships(tf) if s.idle_fuel_per_hour(AT_SEA) > 0]
+        return min(hours) if hours else None
 
     def range_hours(self, tf):
         """Hours it can sail on the coal it has (None: no limit, a sailing force)."""
@@ -817,13 +860,19 @@ class NavyManager(Saveable):
                 best = (len(route), pid)
         return best[1] if best else None
 
+    def can_buy_coal(self, ship):
+        """Coal and food: in own and allied ports, and bought in a foreign port in peace; not in
+        a neutral port at war."""
+        return (ship.status == DOCKED and not self.is_water(ship.location)
+                and self.port_standing(ship.nation, ship.location) in (HOME, ALLIED, FOREIGN))
+
     def can_repair(self, ship):
         return (ship.status == DOCKED and not self.is_water(ship.location)
                 and self.port_standing(ship.nation, ship.location) in (HOME, ALLIED))
 
     def daily_tick(self):
-        """Food runs down at sea; own and allied ports repair, refuel and resupply; interned ships go
-        free once their war is over."""
+        """Food runs down at sea; own and allied ports repair, refuel and resupply (a foreign port in
+        peace sells coal and food, no repairs); interned ships go free once their war is over."""
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
             if ship.status == INTERNED:
                 if self._war_of(ship.nation) is None:
@@ -835,13 +884,14 @@ class NavyManager(Saveable):
                 ship.supply = max(0, ship.supply - SUPPLY_PER_DAY_AT_SEA)
                 if ship.supply <= 0:
                     ship.moral = max(0, ship.moral - HUNGRY_MORALE_PER_DAY)
+            if self.can_buy_coal(ship):
+                ship.fuel = min(float(ship.fuelCapacity), ship.fuel + ship.fuelCapacity * REFUEL_PER_DAY)
+                ship.supply = min(100, ship.supply + RESUPPLY_PER_DAY)
             if not self.can_repair(ship):
                 continue
-            ship.fuel = min(float(ship.fuelCapacity), ship.fuel + ship.fuelCapacity * REFUEL_PER_DAY)
             ship.hull = min(100, ship.hull + REPAIR_PER_DAY)
             ship.systems = min(100, ship.systems + REPAIR_PER_DAY)
             ship.engine = min(100, ship.engine + REPAIR_PER_DAY)
-            ship.supply = min(100, ship.supply + RESUPPLY_PER_DAY)
             if self.port_standing(ship.nation, ship.location) == HOME and ship.current_crew < ship.crew:
                 ship.current_crew = min(ship.crew, ship.current_crew + max(1, int(ship.crew * CREW_BACK_PER_DAY)))
 

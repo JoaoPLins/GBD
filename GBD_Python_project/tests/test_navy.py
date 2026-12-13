@@ -7,6 +7,7 @@ from test_simulation_logistics import sim  # noqa: F401  (fixture)
 
 def sail(sim, hours):
     for _ in range(hours):
+        sim.tick_count = getattr(sim, "tick_count", 0) + 1     # the clock runs: days pass
         sim.navy.hourly_tick()
 
 
@@ -304,7 +305,8 @@ def test_a_voyage_burns_coal_and_sets_the_speed_made(sim):
     ship = sim.navy.ships["S1"]
     sim.navy.order_move(tf.id, 94)
     sail(sim, navy.STEAM_HOURS)
-    assert ship.fuel == ship.fuelCapacity and ship.current_speed == ship.speed   # raising steam is free
+    steam = ship.FuelConsuption * navy.STEAM_FUEL_SHARE * navy.STEAM_HOURS
+    assert abs(ship.fuel - (ship.fuelCapacity - steam)) < 1e-6 and ship.current_speed == ship.speed
     sail(sim, 3)
     assert ship.fuel < ship.fuelCapacity
     sail(sim, sim.navy.route_info(tf)[1])
@@ -409,3 +411,43 @@ def test_a_force_under_way_sweeps_more_sea_the_faster_it_goes(sim):
     tf.status = navy.SAILING
     assert nv.tf_spotting(tf) == still + int(navy.SPOT_PER_KNOT * nv.tf_speed(tf))
     assert sim.navy.ships["S10"].size == sim.navy.ships["S10"].visibility() == navy.VISIBILITY_MAX
+
+
+def test_idle_at_sea_burns_banked_fires_and_laid_up_in_port_burns_none(sim):
+    tf = form(sim, ["S10"])
+    ship = sim.navy.ships["S10"]
+    sail(sim, 5)
+    assert ship.fuel == ship.fuelCapacity                              # docked: cold
+    tf.location, tf.status = 116, navy.AT_SEA
+    sim.navy._sync(tf)
+    sail(sim, 10)
+    assert abs(ship.fuel - (ship.fuelCapacity - 10 * ship.FuelConsuption * navy.IDLE_FUEL_SHARE)) < 1e-6
+    assert ship.idle_fuel_per_hour(navy.AT_SEA) < ship.fuel_per_hour(ship.speed)
+
+
+def test_ordering_a_force_to_its_own_water_stops_it_to_idle(sim):
+    tf = form(sim, ["S1"])
+    sim.navy.order_move(tf.id, 94)
+    sail(sim, navy.STEAM_HOURS + sim.navy.tf_step_hours(tf))
+    assert tf.status == navy.SAILING and sim.navy.is_water(tf.location)
+    assert sim.navy.order_move(tf.id, tf.location) == []
+    assert tf.status == navy.AT_SEA and not tf.route and sim.navy.refusal is None
+
+
+def test_a_force_idling_at_sea_runs_out_of_coal(sim):
+    tf = form(sim, ["S1"])
+    tf.location, tf.status = 116, navy.AT_SEA
+    sim.navy._sync(tf)
+    sim.navy.ships["S1"].fuel = 0.05
+    sail(sim, 1)
+    assert tf.out_of_fuel and tf.status == navy.AT_SEA
+    assert sim.navy.order_move(tf.id, 1) == [] and "coal" in sim.navy.refusal
+
+
+def test_the_coal_to_raise_steam_counts_before_leaving_port(sim):
+    tf = form(sim, ["S1"])
+    ship = sim.navy.ships["S1"]
+    route = sim.navy.path(tf, 116)
+    voyage = sim.navy.fuel_needed(tf, sim.navy.tf_step_hours(tf) * len(route))[ship.id]
+    ship.fuel = voyage + 0.01                                          # enough to sail, not to raise steam too
+    assert sim.navy.order_move(tf.id, 116) == [] and "coal" in sim.navy.refusal
