@@ -3,7 +3,9 @@
 Top: the ships lying in the port, ours and (where we can see them) others', with their crew,
 state and what they can carry. Tick our free ships, pick a mission and form a task force.
 Bottom: the task forces in the port; "Select" picks one on the map (right click then sails
-it), "Disband" turns its ships back into the port's ships.
+it), "Disband" turns its ships back into the port's ships, "Cargo" picks a cargo task force for
+the cargo strip under the list: leave it to the logistics planner (automatic) or work its cargo
+by hand (load supply, load ammo, unload).
 """
 import pygame
 
@@ -23,6 +25,7 @@ class PortWindow(LogisticsWindow):
         self.mission = None
         self.message = ""
         self.message_ok = True
+        self.cargo_tf = None         # the cargo task force the cargo strip shows
 
     def simulation(self):
         return getattr(self.game, "simulation", None)
@@ -79,6 +82,25 @@ class PortWindow(LogisticsWindow):
         game.unit_multi_selected = []
         game.train_selected = None
         self.close()
+
+    def pick_cargo(self, tf_id):
+        self.cargo_tf = tf_id
+
+    def cargo_mode(self, tf_id, mode):
+        sim = self.simulation()
+        with sim.state_lock:
+            ok, text = self.navy().set_cargo_mode(tf_id, mode)
+        self.message, self.message_ok = text, ok
+
+    def toggle_automatic(self, tf_id):
+        sim = self.simulation()
+        navy = self.navy()
+        tf = navy.task_forces.get(tf_id)
+        if tf is None:
+            return
+        with sim.state_lock:
+            ok, text = navy.set_automatic(tf_id, not tf.automatic)
+        self.message, self.message_ok = text, ok
 
     def disband(self, tf_id):
         sim = self.simulation()
@@ -141,12 +163,24 @@ class PortWindow(LogisticsWindow):
         form_h = line_h * 3 + 52
         form = pygame.Rect(inner.left, inner.top + ships_h + pad, inner.width, form_h)
         self._draw_form(form, navy, ships)
-        tfs = pygame.Rect(inner.left, form.bottom + pad, inner.width, inner.bottom - form.bottom - pad)
+        cargo = [t for t in navy.task_forces_at(port) if navy.player_commands(t) and t.mission == "cargo"]
+        strip_h = line_h * 2 + 44 if cargo else 0
+        tfs = pygame.Rect(inner.left, form.bottom + pad, inner.width,
+                          inner.bottom - form.bottom - pad - (strip_h + pad if cargo else 0))
         self._draw_task_forces(tfs, navy)
+        if cargo:
+            if self.cargo_tf not in [t.id for t in cargo]:
+                self.cargo_tf = cargo[0].id
+            strip = pygame.Rect(inner.left, tfs.bottom + pad, inner.width, strip_h)
+            self._draw_cargo(strip, navy, navy.task_forces[self.cargo_tf])
 
     def _draw_ships(self, rect, ships):
         navy = self.navy()
-        area = self._box(rect, f"Ships in port ({len(ships)})")
+        port = self.port
+        rate = naval.HANDLING_TONS_PER_LEVEL * (navy.port_level(port) + 1)
+        area = self._box(rect, f"Ships in port ({len(ships)})  -  port level {navy.port_level(port)}: "
+                               f"berths {navy.berths_used(port)}/{navy.port_berths(port)}, cargo {rate} t an hour "
+                               f"at a berth, {naval.ANCHOR_TONS_PER_HOUR} at anchor")
         line_h = self.graphics.ui_font.get_linesize()
         fractions = [0.04, 0.20, 0.15, 0.12, 0.06, 0.06, 0.06, 0.09, 0.09]
         widths = [int(area.width * f) for f in fractions]
@@ -160,6 +194,8 @@ class PortWindow(LogisticsWindow):
             elif ship.tf_id:
                 tf = navy.task_forces.get(ship.tf_id)
                 where, where_color = (tf.name if tf else "-"), theme.PANEL_TEXT
+                if ship.status == naval.ANCHORED:
+                    where, where_color = f"{where}, at anchor", WARN
             else:
                 where, where_color = "in port", theme.PANEL_TEXT_DIM
             if not ours:
@@ -167,7 +203,7 @@ class PortWindow(LogisticsWindow):
             if ship.kind == naval.TROOP_SHIP:
                 carry = f"{ship.troopCapacity - ship.crew} men"
             elif ship.kind == naval.CARGO_SHIP:
-                carry = f"{ship.cargocapacity} t"
+                carry = f"{ship.cargo + ship.ammo:.0f}/{ship.cargocapacity} t"
             else:
                 carry = f"{ship.guns} guns"
             crew_color = BAD if ship.current_crew < ship.neededCrew else (
@@ -234,21 +270,64 @@ class PortWindow(LogisticsWindow):
     def _draw_task_forces(self, rect, navy):
         tfs = [t for t in navy.task_forces_at(self.port) if navy.player_commands(t)]
         area = self._box(rect, f"Our task forces in port ({len(tfs)})")
-        fractions = [0.10, 0.20, 0.08, 0.32]
+        fractions = [0.10, 0.18, 0.05, 0.30]
         widths = [int(area.width * f) for f in fractions]
         widths.append(area.width - sum(widths))
         rows = []
         for tf in tfs:
             names = ", ".join(s.name for s in navy.tf_ships(tf))
+            if tf.status == naval.ANCHORED:
+                names = f"(at anchor) {names}"
 
             def hook(row_rect, cols, tf=tf):
                 x, w = cols[-1]
-                half = (w - 8) // 2
-                self._button(pygame.Rect(x + 2, row_rect.top + 1, half, row_rect.height - 2), "Select",
-                             lambda i=tf.id: self.select(i), accent=TAB_ON)
-                self._button(pygame.Rect(x + 6 + half, row_rect.top + 1, half, row_rect.height - 2), "Disband",
-                             lambda i=tf.id: self.disband(i), accent=CANCEL_ACCENT)
+                parts = 3 if tf.mission == "cargo" else 2
+                part = (w - 4 * parts) // parts
+                buttons = [("Select", lambda i=tf.id: self.select(i), TAB_ON),
+                           ("Disband", lambda i=tf.id: self.disband(i), CANCEL_ACCENT)]
+                if tf.mission == "cargo":
+                    buttons.append(("Cargo", lambda i=tf.id: self.pick_cargo(i),
+                                    TAB_ON if tf.id == self.cargo_tf else TAB_ACCENT))
+                for n, (text, action, accent) in enumerate(buttons):
+                    self._button(pygame.Rect(x + 2 + n * (part + 4), row_rect.top + 1, part, row_rect.height - 2),
+                                 text, action, accent=accent)
 
             rows.append(([tf.name, tf.mission_label(), str(len(tf.ship_ids)), names, None],
                          [theme.PANEL_TEXT, theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT_DIM, None], hook))
         self._list(area, f"port_tfs_{self.port}", ["Task force", "Mission", "#", "Ships", ""], widths, rows)
+
+    def _draw_cargo(self, rect, navy, tf):
+        area = self._box(rect, f"{tf.name}: cargo")
+        font = self.graphics.ui_font
+        line_h = font.get_linesize()
+        supply_t, ammo_t, cap_t = navy.cargo_tons(tf)
+        if tf.cargo_mode:
+            doing = f"{naval.CARGO_MODES[tf.cargo_mode]}, {navy.handling_tons(tf)} t an hour"
+        elif tf.automatic:
+            sim = self.simulation()
+            manager = sim._get_logistics_manager(sim._get_root_nation_tag(tf.nation))
+            order = manager.ship_order_of(tf.id) if manager is not None else None
+            doing = ("Automatic: " + (f"{navy.province_name(order['source_province_id'])} > "
+                                      f"{navy.province_name(order['destination_province_id'])}, "
+                                      f"{order['phase'].replace('_', ' ')}" if order else "waiting for the planner"))
+        else:
+            doing = "Under your orders"
+        self._text(f"{supply_t:.0f} t supply, {ammo_t:.0f} t ammo of {cap_t} t  -  {tf.label()}  -  {doing}",
+                   (area.left, area.top), theme.PANEL_TEXT, width=area.width)
+        y = area.top + line_h + 8
+        x = area.left
+        loading = navy.can_load_at(tf)
+        unloading = navy.can_unload_at(tf)
+        buttons = [("Automatic" if tf.automatic else "Manual", lambda: self.toggle_automatic(tf.id),
+                    TAB_ON if tf.automatic else TAB_ACCENT, True),
+                   ("Load supply", lambda: self.cargo_mode(tf.id, "load_supply"),
+                    TAB_ON if tf.cargo_mode == "load_supply" else TAB_ACCENT, loading),
+                   ("Load ammo", lambda: self.cargo_mode(tf.id, "load_ammo"),
+                    TAB_ON if tf.cargo_mode == "load_ammo" else TAB_ACCENT, loading),
+                   ("Unload", lambda: self.cargo_mode(tf.id, "unload"),
+                    TAB_ON if tf.cargo_mode == "unload" else TAB_ACCENT, unloading),
+                   ("Stop", lambda: self.cargo_mode(tf.id, None), CANCEL_ACCENT, bool(tf.cargo_mode))]
+        for text, action, accent, enabled in buttons:
+            w = font.size(text)[0] + 22
+            self._button(pygame.Rect(x, y, w, line_h + 6), text, action, accent=accent, enabled=enabled)
+            x += w + 6

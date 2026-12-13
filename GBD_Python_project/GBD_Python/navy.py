@@ -37,8 +37,20 @@ land combat, supply, the war AI and incursions never see them.
   of its land (a country's states included: Brazil's ships take men from Rio Grande do Sul).
   A task force is led by the captain of its flagship (its biggest ship).
 
-Ship and task force status: DOCKED (in a port), AT_SEA (stopped on water), RAISING_STEAM,
-SAILING, INTERNED (ships only).
+* Ports have a level (port_level: the levels of the province's Port buildings, set for the
+  naval ports in the data's "port_levels"). The level gives berths (port_berths) and how fast
+  cargo is worked (handling_tons). A task force coming in docks and shuts down if there are
+  berths for all its ships; if not it lies at anchor in the roads (ANCHORED): no repairs, coal
+  and food come out by lighter at half the pace, cargo is worked slowly (ANCHOR_TONS_PER_HOUR),
+  and it takes a berth as soon as one is free.
+* Cargo (the cargo mission): cargo ships carry supply and ammunition, CARGO_POINTS_PER_TON
+  points a ton. An automatic cargo task force (TaskForce.automatic) works for its nation's
+  logistics planner like a train (shipLogistics.py): port to port, loading and unloading at the
+  port's pace. A manual one is worked by the player in port (cargo_mode: load supply, load
+  ammo or unload) and sailed by hand.
+
+Ship and task force status: DOCKED (in a port, at a berth), AT_SEA (stopped on water),
+RAISING_STEAM, SAILING, INTERNED (ships only), ANCHORED (in a port, no berth free).
 """
 import json
 import math
@@ -61,9 +73,10 @@ MAX_SHIP_OFFICERS = 6       # ...up to this many
 HQ_STAFF = 2                # officers on a naval HQ's staff
 ADULT_AGE = 18
 
-DOCKED, AT_SEA, RAISING_STEAM, SAILING, INTERNED = 0, 1, 2, 3, 4
+DOCKED, AT_SEA, RAISING_STEAM, SAILING, INTERNED, ANCHORED = 0, 1, 2, 3, 4, 5
 STATUS_LABELS = {DOCKED: "Docked", AT_SEA: "Idle at sea", RAISING_STEAM: "Raising steam", SAILING: "Sailing",
-                 INTERNED: "Interned"}
+                 INTERNED: "Interned", ANCHORED: "At anchor (no berth)"}
+IN_PORT = (DOCKED, ANCHORED)
 STEAM_HOURS = 6             # a docked task force needs this long before it sails
 STEP_MILES = 60             # nautical miles across a water province, about
 OPEN_SEA_DEPTH = 99
@@ -126,6 +139,15 @@ VISIBILITY_BASE_TONS = 100
 VISIBILITY_PER_METRE = 0.2       # ...plus a fifth of its length in metres...
 VISIBILITY_MAX = 50              # ...up to this
 VISIBILITY_PER_EXTRA_SHIP = 5    # ...and a task force's grows with its ships
+
+# Ports (port_level, port_berths, handling_tons) and cargo.
+PORT_BERTHS_BASE = 2        # berths at a port with no Port building (a quay)...
+PORT_BERTHS_PER_LEVEL = 4   # ...and this many more per level
+HANDLING_TONS_PER_LEVEL = 40     # tons of cargo an hour a task force at a berth works, per level + 1
+ANCHOR_TONS_PER_HOUR = 10        # at anchor, by lighter: slow
+ANCHOR_SUPPLY_SHARE = 0.5        # coal and food by lighter at anchor: this share of the docked pace
+CARGO_POINTS_PER_TON = 10        # supply (or ammo) points in a ton of cargo
+CARGO_MODES = {"load_supply": "Loading supply", "load_ammo": "Loading ammunition", "unload": "Unloading"}
 
 # Standing of a port to a task force (port_standing).
 HOME, ALLIED, FOREIGN, NEUTRAL, ENEMY = "home", "allied", "foreign", "neutral", "enemy"
@@ -276,10 +298,13 @@ class TaskForce(Saveable):
         self.spoted_by = []                # other nations' task force ids that have spotted it
         self.spoted_by_units = []          # other nations' land unit ids that have spotted it from the shore
         self.out_of_fuel = False           # stopped where its coal ran out
+        self.automatic = True              # cargo: the logistics planner may give it orders
+        self.cargo_mode = None             # cargo worked by hand in port: a CARGO_MODES key
 
     def after_load(self, ctx=None):
         self.__dict__.pop("ships_seen", None)
-        for name, value in (("tfs_spoted", []), ("spoted_by", []), ("spoted_by_units", []), ("out_of_fuel", False)):
+        for name, value in (("tfs_spoted", []), ("spoted_by", []), ("spoted_by_units", []), ("out_of_fuel", False),
+                            ("automatic", True), ("cargo_mode", None)):
             if not hasattr(self, name):
                 setattr(self, name, list(value) if isinstance(value, list) else value)
 
@@ -354,6 +379,8 @@ class NavyManager(Saveable):
             ship.marines = min(crew, int(row.get("marines", 0)))
             ship.status = DOCKED if not self.is_water(ship.location) else AT_SEA
             self.ships[ship.id] = ship
+        for port, level in sorted(data.get("port_levels", {}).items()):
+            self.set_port_level(int(port), int(level))
         return self
 
     # --- The map ------------------------------------------------------------------------------
@@ -384,6 +411,218 @@ class NavyManager(Saveable):
 
     def depth_of(self, province_id):
         return self.depth.get(province_id, OPEN_SEA_DEPTH)
+
+    # --- Port size ---------------------------------------------------------------------------
+
+    def _province_object(self, province_id):
+        getter = getattr(self.sim.game_map, "get_province_object_by_id", None)
+        return getter(province_id) if getter else None
+
+    def _port_buildings(self, port):
+        province = self._province_object(port)
+        return [b for b in getattr(province, "buildings", []) if b.building_type == 1] if province else []
+
+    def port_level(self, port):
+        """The levels of the province's Port buildings (0: no Port, a bare quay)."""
+        if not self.is_port(port):
+            return 0
+        return sum(int(getattr(b, "building_level", 1) or 0) for b in self._port_buildings(port))
+
+    def set_port_level(self, port, level):
+        """Give the port a Port building of this level (the data's port_levels)."""
+        province = self._province_object(port)
+        if province is None or not self.is_port(port):
+            return
+        built = self._port_buildings(port)
+        if not built:
+            state = random.getstate()       # a new building rolls its output: keep the game's dice as they were
+            province.add_building(len(province.buildings), 1)
+            random.setstate(state)
+            built = self._port_buildings(port)
+            built[0].production = 100
+        built[0].building_level = max(1, level)
+        for extra in built[1:]:
+            province.buildings.remove(extra)
+
+    def port_berths(self, port):
+        return PORT_BERTHS_BASE + PORT_BERTHS_PER_LEVEL * self.port_level(port)
+
+    def berths_used(self, port, but=None):
+        """Ships lying at a berth (docked or interned) in the port, those of task force `but` aside."""
+        return sum(1 for s in self.ships.values() if s.location == port and s.status in (DOCKED, INTERNED)
+                   and (but is None or s.tf_id != but.id))
+
+    def berths_free(self, port, but=None):
+        return max(0, self.port_berths(port) - self.berths_used(port, but))
+
+    def handling_tons(self, tf):
+        """Tons of cargo an hour the task force can work where it lies: at a berth by the port's
+        level, at anchor slowly, at sea none."""
+        if tf.status == DOCKED:
+            return HANDLING_TONS_PER_LEVEL * (self.port_level(tf.location) + 1)
+        if tf.status == ANCHORED:
+            return ANCHOR_TONS_PER_HOUR
+        return 0
+
+    def _rest_status(self, tf):
+        """What a task force that stops is: idle on water, else docked if the port has berths for
+        all its ships (or it already holds them), else at anchor."""
+        if self.is_water(tf.location):
+            return AT_SEA
+        if tf.status == DOCKED or self.berths_free(tf.location, but=tf) >= len(tf.ship_ids):
+            return DOCKED
+        return ANCHORED
+
+    def _take_berth(self, tf):
+        """A task force at anchor moves in to a berth once there is room for it."""
+        if tf.status != ANCHORED or tf.route or self.berths_free(tf.location, but=tf) < len(tf.ship_ids):
+            return
+        tf.status = DOCKED
+        self._sync(tf)
+        self._tell(tf.nation, f"{tf.name} gets a berth at {self.province_name(tf.location)} and docks.")
+
+    # --- Cargo -------------------------------------------------------------------------------
+
+    def carriers(self, tf):
+        return [s for s in self.tf_ships(tf) if s.cargocapacity > 0]
+
+    def cargo_tons(self, tf):
+        """(supply tons, ammo tons, capacity tons) aboard the task force's ships."""
+        ships = self.carriers(tf)
+        return (sum(s.cargo for s in ships), sum(s.ammo for s in ships), sum(s.cargocapacity for s in ships))
+
+    def cargo_room_points(self, tf):
+        return int(sum(s.cargo_room() for s in self.carriers(tf)) * CARGO_POINTS_PER_TON)
+
+    def cargo_points(self, tf, what):
+        """Supply ("supply") or ammo ("ammo") points aboard."""
+        attr = "cargo" if what == "supply" else "ammo"
+        return int(round(sum(getattr(s, attr) for s in self.carriers(tf)) * CARGO_POINTS_PER_TON))
+
+    def load_cargo(self, tf, what, points, budget_tons):
+        """Stow up to `points` of supply or ammo, within budget_tons of the hour's handling.
+        Returns (points stowed, tons used)."""
+        attr = "cargo" if what == "supply" else "ammo"
+        tons = min(points / CARGO_POINTS_PER_TON, budget_tons)
+        stowed = 0.0
+        for ship in self.carriers(tf):
+            if tons - stowed <= 1e-9:
+                break
+            put = min(ship.cargo_room(), tons - stowed)
+            setattr(ship, attr, getattr(ship, attr) + put)
+            stowed += put
+        return int(round(stowed * CARGO_POINTS_PER_TON)), stowed
+
+    def unload_cargo(self, tf, what, points, budget_tons):
+        """Take up to `points` of supply or ammo out, within budget_tons. Returns (points, tons)."""
+        attr = "cargo" if what == "supply" else "ammo"
+        tons = min(points / CARGO_POINTS_PER_TON, budget_tons)
+        taken = 0.0
+        for ship in self.carriers(tf):
+            if tons - taken <= 1e-9:
+                break
+            out = min(getattr(ship, attr), tons - taken)
+            setattr(ship, attr, max(0.0, getattr(ship, attr) - out))
+            taken += out
+        return int(round(taken * CARGO_POINTS_PER_TON)), taken
+
+    def can_load_at(self, tf):
+        return tf.status in IN_PORT and self.port_standing(tf.nation, tf.location) == HOME
+
+    def can_unload_at(self, tf):
+        return tf.status in IN_PORT and self.port_standing(tf.nation, tf.location) in (HOME, ALLIED)
+
+    def set_cargo_mode(self, tf_id, mode):
+        """The player works a cargo task force by hand: load supply, load ammo, unload, or stop
+        (None). This takes it off the planner."""
+        tf = self.task_forces.get(str(tf_id))
+        if tf is None or tf.mission != "cargo":
+            return False, "Only a cargo task force works cargo."
+        if mode is not None and mode not in CARGO_MODES:
+            return False, "No such cargo order."
+        if mode is not None and tf.status not in IN_PORT:
+            return False, f"{tf.name} must lie in a port to work cargo."
+        if mode in ("load_supply", "load_ammo") and not self.can_load_at(tf):
+            return False, f"{tf.name} can load only in a port of its own."
+        if mode == "unload" and not self.can_unload_at(tf):
+            return False, f"{tf.name} can unload only in an own or allied port."
+        if mode is not None:
+            self.take_over(tf)
+        tf.cargo_mode = mode
+        return True, (f"{tf.name}: {CARGO_MODES[mode].lower()} at {self.province_name(tf.location)}." if mode
+                      else f"{tf.name} stops working cargo.")
+
+    def set_automatic(self, tf_id, automatic):
+        tf = self.task_forces.get(str(tf_id))
+        if tf is None or tf.mission != "cargo":
+            return False, "Only a cargo task force works for the planner."
+        if automatic:
+            tf.automatic, tf.cargo_mode = True, None
+            return True, f"{tf.name} works for the logistics planner."
+        self.take_over(tf)
+        return True, f"{tf.name} is under your orders."
+
+    def take_over(self, tf):
+        """The player takes a task force off the planner: its order ends where it is."""
+        if not getattr(tf, "automatic", False):
+            return
+        tf.automatic = False
+        manager = self._logistics_of(tf)
+        if manager is not None and hasattr(manager, "release_task_force"):
+            manager.release_task_force(tf.id)
+
+    def _logistics_of(self, tf):
+        getter = getattr(self.sim, "_get_logistics_manager", None)
+        return getter(self._root(tf.nation)) if getter else None
+
+    def _work_cargo(self, tf):
+        """An hour of the player's cargo order for a task force lying in port."""
+        mode = tf.cargo_mode
+        if not mode or tf.mission != "cargo":
+            return
+        if tf.status not in IN_PORT or tf.route:
+            tf.cargo_mode = None
+            return
+        province = self._province_object(tf.location)
+        budget = self.handling_tons(tf)
+        port = self.province_name(tf.location)
+        if province is None or budget <= 0:
+            return
+        if mode == "unload":
+            if not self.can_unload_at(tf):
+                tf.cargo_mode = None
+                return
+            budget_left = budget
+            for what in ("ammo", "supply"):
+                points, used = self.unload_cargo(tf, what, self.cargo_points(tf, what), budget_left)
+                budget_left -= used
+                if what == "supply":
+                    province.add_suply(points)
+                else:
+                    province.add_ammo(points)
+            if self.cargo_points(tf, "supply") <= 0 and self.cargo_points(tf, "ammo") <= 0:
+                tf.cargo_mode = None
+                self._tell(tf.nation, f"{tf.name} has unloaded at {port}.")
+            return
+        if not self.can_load_at(tf):
+            tf.cargo_mode = None
+            return
+        what = "supply" if mode == "load_supply" else "ammo"
+        if what == "supply":
+            there = max(0, int(getattr(province, "suply", 0) or 0))
+        else:
+            there = max(0, int(getattr(province, "ammo", 0) or 0))
+        want = min(there, self.cargo_room_points(tf))
+        points, _ = self.load_cargo(tf, what, want, budget)
+        if what == "supply":
+            province.transfer_suply(points)
+        else:
+            province.take_ammo(points)
+        if self.cargo_room_points(tf) <= 0 or (points <= 0 and there <= 0):
+            tf.cargo_mode = None
+            full = self.cargo_room_points(tf) <= 0
+            self._tell(tf.nation, f"{tf.name} " + (f"is loaded at {port}." if full else
+                                                   f"has loaded all the {what} {port} had."))
 
     def deep_enough(self, ship, province_id):
         return self.depth_of(province_id) >= ship.draft
@@ -567,6 +806,8 @@ class NavyManager(Saveable):
             return False, "No such task force."
         if self.is_water(tf.location):
             return False, f"{tf.name} is at sea: bring it into port to disband it."
+        if tf.status != DOCKED:
+            return False, f"{tf.name} must lie at a berth to disband ({tf.label().lower()})."
         self._dissolve(tf, DOCKED)
         return True, f"{tf.name} disbanded at {self.province_name(tf.location)}."
 
@@ -585,6 +826,8 @@ class NavyManager(Saveable):
             return False, "It sails in no task force."
         if self.is_water(tf.location):
             return False, f"{tf.name} is at sea."
+        if tf.status != DOCKED:
+            return False, f"{tf.name} must lie at a berth ({tf.label().lower()})."
         rest = [s for s in self.tf_ships(tf) if s.id != ship.id]
         ok, why = self.mission_check(tf.mission, rest) if rest else (True, "")
         if not ok:
@@ -673,7 +916,7 @@ class NavyManager(Saveable):
             return []
         hours = self.tf_step_hours(tf) * len(route)
         need = self.fuel_needed(tf, hours)
-        if tf.status == DOCKED:            # and the coal to raise steam first
+        if tf.status in IN_PORT:           # and the coal to raise steam first
             for ship in self.tf_ships(tf):
                 need[ship.id] += ship.idle_fuel_per_hour(RAISING_STEAM) * STEAM_HOURS
         short = [s for s in self.tf_ships(tf) if s.fuel + 1e-9 < need[s.id]]
@@ -684,12 +927,22 @@ class NavyManager(Saveable):
             return []
         tf.route = route
         tf.out_of_fuel = False
-        if tf.status == DOCKED:
+        tf.cargo_mode = None
+        if tf.status in IN_PORT:
             tf.status, tf.hours_left = RAISING_STEAM, STEAM_HOURS
         elif tf.status != RAISING_STEAM:
             tf.status, tf.hours_left = SAILING, self.tf_step_hours(tf)
         self._sync(tf)
         return list(route)
+
+    def player_order_move(self, tf_id, destination):
+        """The player sails a task force: as order_move, and an automatic cargo force it sails
+        leaves the planner (its order ends)."""
+        tf = self.task_forces.get(str(tf_id))
+        route = self.order_move(tf_id, destination)
+        if tf is not None and (route or (destination == tf.location and self.refusal is None)):
+            self.take_over(tf)
+        return route
 
     def stop(self, tf_id):
         tf = self.task_forces.get(str(tf_id))
@@ -697,7 +950,7 @@ class NavyManager(Saveable):
             return
         tf.route = []
         tf.hours_left = 0
-        tf.status = AT_SEA if self.is_water(tf.location) else DOCKED
+        tf.status = self._rest_status(tf)
         self._sync(tf)
 
     def _sync(self, tf):
@@ -715,6 +968,10 @@ class NavyManager(Saveable):
                 self._burn_idle(tf, was)
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
             self._in_port(tf)
+        for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
+            if tf.id in self.task_forces:
+                self._take_berth(tf)
+                self._work_cargo(tf)
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
             self.spot_land(tf)
         self.spot_ships()
@@ -740,9 +997,12 @@ class NavyManager(Saveable):
         if tf.route:
             tf.hours_left = self.tf_step_hours(tf)
         else:
-            tf.status = AT_SEA if self.is_water(tf.location) else DOCKED
+            tf.status = self._rest_status(tf)
             tf.hours_left = 0
-            if tf.status == DOCKED:
+            if tf.status == ANCHORED:
+                self._tell(tf.nation, f"{tf.name} anchors off {self.province_name(tf.location)}: no berth free "
+                                      f"for its {len(tf.ship_ids)} ships ({self.port_berths(tf.location)} berths).")
+            if tf.status in IN_PORT:
                 standing = self.port_standing(tf.nation, tf.location)
                 if standing in (FOREIGN, NEUTRAL):
                     self._tell(tf.nation, f"{tf.name} puts in at {self.province_name(tf.location)}, a "
@@ -762,7 +1022,7 @@ class NavyManager(Saveable):
         if empty is None:
             return True
         tf.route, tf.hours_left, tf.out_of_fuel = [], 0, True
-        tf.status = AT_SEA if self.is_water(tf.location) else DOCKED
+        tf.status = self._rest_status(tf)
         self._sync(tf)
         self._tell(tf.nation, f"{tf.name} stops off {self.province_name(tf.location)}: the {empty.name} "
                               f"is out of coal.", public=True)
@@ -782,7 +1042,7 @@ class NavyManager(Saveable):
         if empty is None or tf.out_of_fuel:
             return
         tf.route, tf.hours_left, tf.out_of_fuel = [], 0, True
-        tf.status = AT_SEA if self.is_water(tf.location) else DOCKED
+        tf.status = self._rest_status(tf)
         self._sync(tf)
         self._tell(tf.nation, f"{tf.name} is out of coal off {self.province_name(tf.location)}: the {empty.name} "
                               f"burnt the last of it idling.", public=True)
@@ -818,7 +1078,7 @@ class NavyManager(Saveable):
     def _in_port(self, tf):
         """A task force lying in a foreign port: the clock runs; in peace it is then asked to
         leave, at war it is interned."""
-        if tf.status != DOCKED or tf.route or self.is_water(tf.location):
+        if tf.status not in IN_PORT or tf.route or self.is_water(tf.location):
             tf.port_hours = 0
             return
         standing = self.port_standing(tf.nation, tf.location)
@@ -863,14 +1123,27 @@ class NavyManager(Saveable):
     def can_buy_coal(self, ship):
         """Coal and food: in own and allied ports, and bought in a foreign port in peace; not in
         a neutral port at war."""
-        return (ship.status == DOCKED and not self.is_water(ship.location)
+        return (ship.status in IN_PORT and not self.is_water(ship.location)
                 and self.port_standing(ship.nation, ship.location) in (HOME, ALLIED, FOREIGN))
 
     def can_repair(self, ship):
         return (ship.status == DOCKED and not self.is_water(ship.location)
                 and self.port_standing(ship.nation, ship.location) in (HOME, ALLIED))
 
+    def ai_form_cargo(self):
+        """The AI puts its free cargo ships lying in its own ports into cargo task forces, so
+        its logistics planner can use them."""
+        player = getattr(self.sim, "player_nation", None)
+        for ship in sorted(self.ships.values(), key=lambda s: s.id):
+            if (ship.kind == CARGO_SHIP and ship.nation != player and not ship.tf_id and ship.status == DOCKED
+                    and self.port_standing(ship.nation, ship.location) == HOME and ship.can_sail()):
+                self.form_task_force([ship.id], "cargo")
+
     def daily_tick(self):
+        self.ai_form_cargo()
+        self._daily_ships()
+
+    def _daily_ships(self):
         """Food runs down at sea; own and allied ports repair, refuel and resupply (a foreign port in
         peace sells coal and food, no repairs); interned ships go free once their war is over."""
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
@@ -885,8 +1158,9 @@ class NavyManager(Saveable):
                 if ship.supply <= 0:
                     ship.moral = max(0, ship.moral - HUNGRY_MORALE_PER_DAY)
             if self.can_buy_coal(ship):
-                ship.fuel = min(float(ship.fuelCapacity), ship.fuel + ship.fuelCapacity * REFUEL_PER_DAY)
-                ship.supply = min(100, ship.supply + RESUPPLY_PER_DAY)
+                pace = ANCHOR_SUPPLY_SHARE if ship.status == ANCHORED else 1.0
+                ship.fuel = min(float(ship.fuelCapacity), ship.fuel + ship.fuelCapacity * REFUEL_PER_DAY * pace)
+                ship.supply = min(100, ship.supply + int(RESUPPLY_PER_DAY * pace))
             if not self.can_repair(ship):
                 continue
             ship.hull = min(100, ship.hull + REPAIR_PER_DAY)

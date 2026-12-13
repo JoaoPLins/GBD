@@ -1,5 +1,7 @@
 {
   "_note": "Ships and naval HQs at the start of 1904. speed in knots, draft in metres, crew: the full crew in men, min_crew: the fewest it sails with (60% of the crew when left out), guns counted, marines: men of the crew who are marines, troop_capacity: men aboard at most, the crew included, cargo_capacity: tons of supply and ammo. kind: a warship, or troop_ship / cargo_ship. depth: the shallowest a water province gets (metres); a ship can't sail where the water is shallower than its draft. Water provinces not listed are open sea. The Rio Negro and the Chaco are stand-ins for the merchantmen each navy would have taken up. spot: lookout and rangefinding gear, 1 to 3 (navy.tf_spotting). fuel_capacity: tons of coal in the bunkers (the normal load, not the most they can cram in); fuel_use: tons an hour at top speed (less, as the square, when slower). sail: true for a sailing ship (no coal). The coal figures are estimates. displacement: tons; keel: length in metres; with them a ship's size, which sets how easily it is seen (approximate, the merchantmen guessed).",
+  "_port_levels_note": "Port levels of the naval ports: the level of the province's Port building (added if it has none). Berths: 2 + 4 a level; cargo is worked at 40 t an hour per level + 1 at a berth, 10 t at anchor. Other ports keep the Port buildings the map gives them (level 1), or none (level 0, a bare quay).",
+  "port_levels": {"1": 2, "27": 2, "94": 3, "101": 1},
   "depth": {
     "24": 3, "25": 4,
     "109": 7, "110": 5, "111": 4, "112": 3, "113": 6, "114": 6, "119": 6, "120": 6,

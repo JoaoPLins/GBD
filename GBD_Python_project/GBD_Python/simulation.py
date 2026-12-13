@@ -18,6 +18,7 @@ from morale import MoraleManager
 from prisoners import PrisonManager
 from incursions import IncursionManager
 from navy import NavyManager
+from shipLogistics import ShipLogisticsMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -2828,6 +2829,7 @@ class Simulation(threading.Thread, Saveable):
 		for manager in self.logistic_man:
 			manager.execute_manual_train_assignments_tick()
 			manager.execute_manual_logistics_assignments_tick()
+			manager.execute_ship_assignments_tick()
 
 		if not self.Suply_tick:
 			return
@@ -2850,7 +2852,7 @@ class Simulation(threading.Thread, Saveable):
 		for manager in self.logistic_man:
 			manager.routine()
 
-class logisticsManager(Saveable):
+class logisticsManager(ShipLogisticsMixin, Saveable):
 	SAVE_KIND = "logistics"
 
 	def save_key(self):
@@ -2888,6 +2890,9 @@ class logisticsManager(Saveable):
 		self._train_assignment_counter = 0
 		self.manual_logistics_assignments = []
 		self._logistics_assignment_counter = 0
+		# Cargo task forces' orders (shipLogistics.py).
+		self.manual_ship_assignments = []
+		self._ship_assignment_counter = 0
 		# Player priority lists: the earlier an id is, the sooner the planner serves it.
 		# Ids not in a list come after the listed ones, in the planner's own order.
 		self.unit_priority = []
@@ -3091,6 +3096,7 @@ class logisticsManager(Saveable):
 		for assignments, id_key, get_vehicle in (
 			(self.manual_train_assignments, "train_id", self._get_train),
 			(self.manual_logistics_assignments, "logistics_unit_id", self._get_unit),
+			(self._ship_orders(), "tf_id", lambda tf_id: None),
 		):
 			for assignment in assignments:
 				if assignment.get("assignment_id") != assignment_id or not self._assignment_is_open(assignment):
@@ -3114,10 +3120,10 @@ class logisticsManager(Saveable):
 		return False
 
 	def open_assignments(self):
-		"""All open train and logistics orders, trains first."""
+		"""All open train, logistics and ship orders, trains first."""
 		return [a for a in self.manual_train_assignments if self._assignment_is_open(a)] + [
 			a for a in self.manual_logistics_assignments if self._assignment_is_open(a)
-		]
+		] + [a for a in self._ship_orders() if self._assignment_is_open(a)]
 
 	def _assignment_is_open(self, assignment):
 		return assignment.get("status") not in ("completed", "failed", "cancelled")
@@ -3377,9 +3383,9 @@ class logisticsManager(Saveable):
 		return assignment["target_amount"]
 
 	def _in_transit_to_hub(self, hub_id):
-		"""Supply open train orders will still unload at the hub."""
+		"""Supply open train and ship orders will still unload at the hub."""
 		total = 0
-		for assignment in self.manual_train_assignments:
+		for assignment in self.manual_train_assignments + self._ship_orders():
 			if self._assignment_is_open(assignment) and assignment.get("destination_province_id") == hub_id:
 				total += max(0, int(assignment.get("target_amount", 0)) - int(assignment.get("delivered_amount", 0)))
 		return total
@@ -3537,18 +3543,19 @@ class logisticsManager(Saveable):
 		)
 		if total_requests <= 0:
 			self._debug("Daily planner exit: no pending requests")
-			return {"train_assignments": 0, "logistics_assignments": 0}
+			return {"train_assignments": 0, "logistics_assignments": 0, "ship_assignments": 0}
 
 		available_trains = self._available_trains_for_planning()
 		available_logistics_units = self._available_logistics_units_for_planning()
 		available_hubs = list(self.logistics_hubs)
 		if not available_hubs:
 			self._debug("Daily planner exit: no logistics hubs available")
-			return {"train_assignments": 0, "logistics_assignments": 0}
+			return {"train_assignments": 0, "logistics_assignments": 0, "ship_assignments": 0}
 
 		reserved_stock = self._available_hub_stockpiles_for_planning()
 		logistics_stock = self._logistics_stock_snapshot()
 		train_created = self._plan_hub_refills(available_hubs, available_trains, reserved_stock)
+		ship_created = self._plan_ship_refills()
 		logistics_created = 0
 
 		# Units first: the player's priority list, then whoever runs out soonest.
@@ -3648,6 +3655,7 @@ class logisticsManager(Saveable):
 		return {
 			"train_assignments": train_created,
 			"logistics_assignments": logistics_created,
+			"ship_assignments": ship_created,
 		}
 
 	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player", ammo=0):
@@ -4326,6 +4334,10 @@ class logisticsManager(Saveable):
 					trains.pop(choice[0])
 					need -= assignment["ammo_target"]
 					created += 1
+			if need > 0:
+				before = len(self._ship_orders())
+				self._plan_ship_ammo(hub_id, need)
+				created += len(self._ship_orders()) - before
 		return created
 
 	def _province_ammo_value(self, province):

@@ -115,7 +115,7 @@ class Game:
         if province is None:
             return
         with self.simulation.state_lock:
-            route = navy.order_move(tf.id, province["id"])
+            route = navy.player_order_move(tf.id, province["id"])
         if not route and navy.refusal:
             self._message(navy.refusal, error=True)
 

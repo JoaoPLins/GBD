@@ -945,6 +945,19 @@ class Graphics:
             lines.append("Coal: sails" if reach is None else
                          f"Coal for {reach:.0f} h at {navy.tf_speed(tf):.0f} kn, {idle:.0f} h idle"
                          + ("  (OUT OF COAL)" if tf.out_of_fuel else ""))
+        if tf.mission == "cargo" and self._is_player_side_nation(tf.nation):
+            supply_t, ammo_t, cap_t = navy.cargo_tons(tf)
+            lines.append(f"Cargo: {supply_t:.0f} t supply, {ammo_t:.0f} t ammo of {cap_t} t")
+            manager = getattr(self.game.simulation, "_get_logistics_manager", lambda t: None)(
+                self.game.simulation._get_root_nation_tag(tf.nation))
+            order = manager.ship_order_of(tf.id) if manager is not None and hasattr(manager, "ship_order_of") else None
+            if order is not None:
+                lines.append(f"Order: {navy.province_name(order['source_province_id'])} > "
+                             f"{navy.province_name(order['destination_province_id'])} ({order['phase'].replace('_', ' ')})")
+            elif tf.cargo_mode:
+                lines.append(f"{naval.CARGO_MODES[tf.cargo_mode]} at {navy.handling_tons(tf)} t an hour")
+            else:
+                lines.append("Automatic: the planner's to use" if tf.automatic else "Under your orders (port window)")
         info = navy.route_info(tf)
         if info is not None:
             lines.append(f"Bound for {navy.province_name(info[0][-1])}: {info[1]} h")
