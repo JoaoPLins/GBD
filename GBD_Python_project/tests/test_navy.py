@@ -357,3 +357,11 @@ def test_the_navy_is_saved_and_loaded(sim, tmp_path):
     assert loaded.location == where and loaded.route == route
     assert sim.navy.ships["S1"].tf_id == tf.id and sim.navy.ships["S1"].location == where
     assert sim.people_manager.get_person(sim.navy.ships["S1"].captain_id).job == navy.NAVY_JOB
+
+
+def test_visibility_is_the_ships_size_not_its_crew():
+    small = navy.Ship("X1", "Small", "", "gunboat", "URU", 1, 1, crew=500, displacement=400, keel=45)
+    big = navy.Ship("X2", "Big", "", "armored_cruiser", "URU", 1, 1, crew=50, displacement=6840, keel=105)
+    assert small.visibility() == 19 and big.visibility() == navy.VISIBILITY_MAX
+    longer = navy.Ship("X3", "Long", "", "gunboat", "URU", 1, 1, displacement=400, keel=90)
+    assert longer.visibility() > small.visibility()

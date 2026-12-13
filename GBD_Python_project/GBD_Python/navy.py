@@ -19,7 +19,8 @@ land combat, supply, the war AI and incursions never see them.
 * Sight, rolled every hour like the army's (spotting): a task force's eyes are its best
   spotting gear (spotEquipment), its commander's skill and its number of ships, less the
   size of the water it sails (a small river reach is easy to watch, the open sea is not).
-  Against that, a ship's visibility grows with its size and a task force's with its ships.
+  Against that, a ship's visibility grows with its size (displacement and keel length) and a
+  task force's with its ships.
   It watches the shores beside it (and the port it lies in) for units (spot_land) and its
   own province for other task forces (spot_ships): ships meet only in the same province.
   What it spotted stays spotted while both stay there.
@@ -114,8 +115,11 @@ SPOT_IN_PORT = 15           # better ashore from a port, among the people there
 SIZE_REFERENCE = 2000       # map area of a water province that costs nothing to watch...
 SIZE_PENALTY_PER_DOUBLING = 10   # ...each doubling past it costs this...
 SIZE_PENALTY_MAX = 45            # ...up to this (the open ocean)
-VISIBILITY_PER_CREW = 10    # a ship's visibility: its crew / this (a big ship is seen far off)...
-VISIBILITY_MAX = 50
+# A ship's visibility is its size (Ship.visibility): a big hull is seen far off.
+VISIBILITY_PER_DOUBLING = 5      # per doubling of displacement past VISIBILITY_BASE_TONS...
+VISIBILITY_BASE_TONS = 100
+VISIBILITY_PER_METRE = 0.2       # ...plus a fifth of its length in metres...
+VISIBILITY_MAX = 50              # ...up to this
 VISIBILITY_PER_EXTRA_SHIP = 5    # ...and a task force's grows with its ships
 
 # Standing of a port to a task force (port_standing).
@@ -150,7 +154,8 @@ class Ship(Saveable):
     SAVE_KIND = "ship"
 
     def __init__(self, ship_id, name, ship_class, kind, nation, location, home, hq_id=None, Mcrew=0,
-                 crew=0, guns=0, speed=10, spot=1, Mfuel=10, draft=3.0, troops=0, fuel_use=0.0, sail=False):
+                 crew=0, guns=0, speed=10, spot=1, Mfuel=10, draft=3.0, troops=0, fuel_use=0.0, sail=False,
+                 displacement=0, keel=0.0):
         self.id = str(ship_id)
         self.name = name
         self.ship_class = ship_class
@@ -171,6 +176,8 @@ class Ship(Saveable):
         self.fuelCapacity = int(Mfuel)     #max ammount the ship can cary of fuel around. (tons of coal)
         self.fuel = float(self.fuelCapacity)   # tons of coal in the bunkers now
         self.draft = float(draft)          # metres
+        self.displacement = int(displacement)  # tons: with the keel, how big it is and how easily seen
+        self.keel = float(keel)            # length of the keel, metres
         self.troops = int(troops)          # men aboard now (not the crew): see troopCapacity
         self.cargo = 0                     #this will carry cargo (supply or equipment)
         self.ammo = 0                      #this will carry ammo, the ammo and cargo, are part of cargo capacity. therefore the ship can't carry more then its capacity.
@@ -212,11 +219,17 @@ class Ship(Saveable):
         return self.FuelConsuption * min(1.0, knots / self.speed) ** 2
 
     def visibility(self):
-        return min(VISIBILITY_MAX, self.crew // VISIBILITY_PER_CREW)
+        """How easily it is seen: 5 per doubling of its displacement past 100 t, plus a fifth of
+        its length (keel) in metres, up to 50. A 400 t gunboat 45 m long is 19, a 7,000 t
+        armored cruiser of 105 m 50."""
+        tons = max(self.displacement, VISIBILITY_BASE_TONS)
+        size = VISIBILITY_PER_DOUBLING * math.log2(tons / VISIBILITY_BASE_TONS) + VISIBILITY_PER_METRE * self.keel
+        return min(VISIBILITY_MAX, int(size))
 
     def after_load(self, ctx=None):
         for name, value in (("current_speed", 0.0), ("issailboat", False), ("FuelConsuption", 0.0),
-                            ("spotEquipment", 1), ("fuelCapacity", 0), ("fuel", 0.0)):
+                            ("spotEquipment", 1), ("fuelCapacity", 0), ("fuel", 0.0), ("displacement", 0),
+                            ("keel", 0.0)):
             if not hasattr(self, name):
                 setattr(self, name, value)
 
@@ -311,7 +324,8 @@ class NavyManager(Saveable):
                         int(row["location"]), int(row.get("home", row["location"])), hq_id=row.get("hq"),
                         Mcrew=row.get("min_crew", math.ceil(crew * 0.6)), crew=crew, guns=row.get("guns", 0),
                         speed=row.get("speed", 10), spot=row.get("spot", 1), Mfuel=row.get("fuel_capacity", 0),
-                        draft=row.get("draft", 3.0), fuel_use=row.get("fuel_use", 0.0), sail=row.get("sail", False))
+                        draft=row.get("draft", 3.0), fuel_use=row.get("fuel_use", 0.0), sail=row.get("sail", False),
+                        displacement=row.get("displacement", 0), keel=row.get("keel", 0.0))
             ship.current_crew = crew
             ship.troopCapacity = max(crew, int(row.get("troop_capacity", crew)))
             ship.cargocapacity = int(row.get("cargo_capacity", 0))
