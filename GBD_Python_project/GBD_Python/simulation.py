@@ -165,6 +165,7 @@ class Simulation(threading.Thread, Saveable):
 		self.prisons = PrisonManager(self)
 		self.incursions = IncursionManager(self)
 		self.demobilizing = {}          # unit id -> status it takes when it reaches home (demobilize)
+		self.path_refusal = None        # why the last pathing() call found no route, for the player
 		self.diplomacy = DiplomacyManager(self).load()
 		self.nation_ais = create_nation_ais(self)
 
@@ -2379,10 +2380,15 @@ class Simulation(threading.Thread, Saveable):
 
 		return False
 	
-	def pathing(self, unit_id, destination_province_id, avoid_enemy=False):
+	def pathing(self, unit_id, destination_province_id, avoid_enemy=False, allow_neutral=False):
 		"""Queue shortest path movement using A* over already-loaded nearby provinces.
-		avoid_enemy: keep out of enemy-held provinces (the war AI gathering its army)."""
+		avoid_enemy: keep out of enemy-held provinces (the war AI gathering its army).
+		allow_neutral: a nation at war may go onto neutral land (a unit falling back over the
+		border). Otherwise its units march around neutral land and can't be sent into it (the
+		host would intern them); self.path_refusal says why. A unit already on neutral land
+		may cross it on its way out."""
 		with self._state_lock:
+			self.path_refusal = None
 			unit = self._find_unit_by_id(unit_id)
 			if unit is None:
 				return []
@@ -2399,6 +2405,15 @@ class Simulation(threading.Thread, Saveable):
 			blocked = self.blocked_for(unit.nation) if (avoid_enemy or getattr(unit, "type", None) == 4) else frozenset()
 			if destination_province_id in blocked:
 				return []
+			incursions = getattr(self, "incursions", None)
+			neutral = incursions.neutral_land(getattr(unit, "nation", None)) if incursions is not None else frozenset()
+			if neutral and not allow_neutral and start_province_id not in neutral:
+				if destination_province_id in neutral:
+					host = self.game_map.get_province_object_by_id(destination_province_id)
+					self.path_refusal = (f"{getattr(host, 'name', destination_province_id)} is neutral ground: "
+										 f"troops sent over the border would be interned.")
+					return []
+				blocked = blocked | neutral
 
 			open_heap = []
 			heapq.heappush(open_heap, (0, start_province_id))

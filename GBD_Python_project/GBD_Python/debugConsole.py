@@ -25,6 +25,8 @@ Type DEBUG on first; the other commands only work in debug mode.
     ARREST [id]    a guard asks you to arrest that person (default: the likeliest suspect)
     AIARMY [on|off]   the war AI commands your army too (to watch a war play out)
     PLAN [nation]  the war AI's plan: strategy, goal, main body, target, raids
+    INCURSIONS [n] [nation]   troops on neutral land now, border clashes, border guards,
+                   pressure, interned men, and the last n incursions (default 20)
     CLEAR          clear the console
 """
 from gamePaths import WRITE_DIR
@@ -81,6 +83,7 @@ class DebugConsole:
             "ARREST": self.cmd_arrest,
             "AIARMY": self.cmd_aiarmy,
             "PLAN": self.cmd_plan,
+            "INCURSIONS": self.cmd_incursions,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -424,6 +427,55 @@ class DebugConsole:
         sim.ai_commands_player_army = self._switch(args, getattr(sim, "ai_commands_player_army", False))
         self.write("The war AI commands your army (each morning)." if sim.ai_commands_player_army
                    else "You command your army.", GOOD)
+
+    def cmd_incursions(self, args):
+        count, tag = 20, None
+        for arg in args:
+            if arg.isdigit():
+                count = int(arg)
+            else:
+                tag = arg.upper()
+        sim = self.sim
+        inc = sim.incursions
+        mine = lambda *tags: tag is None or tag in tags
+        name = lambda pid: getattr(sim.game_map.get_province_object_by_id(pid), "name", pid)
+        today = inc._today()
+        found = [(k, v) for k, v in sorted(inc.intruders().items(), key=lambda kv: str(kv[0])) if mine(k[0], k[1])]
+        self.write(f"On neutral land now: {len(found) or 'nobody'}", INFO)
+        for (host, intruder, pid), units in found:
+            choices = {(inc.decided.get(u.id) or (None, None))[1] or "waiting" for u in units}
+            days = max(today - inc.seen.get(u.id, today) for u in units)
+            self.write(f"  {intruder} in {host} at {name(pid)}: {len(units)} unit(s), "
+                       f"{sum(int(u.soldiers) for u in units)} men, {days} day(s), {'/'.join(sorted(choices))}", LOG_COLOR)
+        clashes = [(k, v) for k, v in inc.clashes.items() if mine(*k)]
+        for (host, intruder), began in clashes:
+            self.write(f"  Border clash: {host} against {intruder} for {today - began} day(s)", BAD)
+        guards = [(i, g) for i, g in inc.guards.items() if sim._find_unit_by_id(i) is not None
+                  and mine(sim._get_root_nation_tag(sim._find_unit_by_id(i).nation))]
+        for unit_id, guard in guards:
+            unit = sim._find_unit_by_id(unit_id)
+            self.write(f"  Border guard: {unit.nation} {unit.name} at {name(unit.location)} for {name(guard['post'])} "
+                       f"(back to {name(guard['from'])} after day {guard['until']})", DIM)
+        pressure = {h: round(p, 1) for h, p in inc.pressure.items() if mine(h)}
+        if pressure:
+            self.write(f"  Pressure from incursions: {pressure}", DIM)
+        interned = {}
+        for record in inc.interned:
+            if mine(record["host"], record["origin"]):
+                key = f"{record['origin']} held by {record['host']}"
+                interned[key] = interned.get(key, 0) + record["men"]
+        if interned:
+            self.write(f"  Interned: {interned}", DIM)
+        history = [h for h in inc.history if mine(h[1], h[2])]
+        if not history:
+            self.write("No incursions yet.", DIM)
+            return
+        for entry in history[-count:]:
+            date, host, intruder, pid, choice = entry[:5]
+            note = entry[5] if len(entry) > 5 else ""
+            what = (f"{host} guards {name(pid)}" if choice == "guard"
+                    else f"{intruder} into {host} at {name(pid)}: {choice}")
+            self.write(f"{date} {what}" + (f" ({note})" if note else ""), LOG_COLOR)
 
     def cmd_plan(self, args):
         sim = self.sim

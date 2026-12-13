@@ -80,6 +80,9 @@ AI_SUE_MORALE = 35            # sue below this morale...
 AI_SUE_STRENGTH = 0.35        # ...or with fewer than this many men for each of the enemy's
 AI_DESPERATE_MORALE = 20      # below these it will offer to surrender
 AI_DESPERATE_STRENGTH = 0.2
+AI_DESPERATE_SCORE = -35      # or with the war score this far against it...
+AI_GIVE_UP_REFUSALS = 2       # ...or once it has looked for a way out this many times in a row
+                              # and found nothing the enemy would take short of its surrender
 
 TERMS = {
     "release_prisoners": {"label": "Release prisoners", "text": "Both sides free the soldiers and officers they hold."},
@@ -113,6 +116,7 @@ class DiplomacyManager(Saveable):
         self.counters = {}           # war id -> {"from", "terms", "value"}: the AI offer a counter answers
         self.aid_cooldown = {}       # root tag -> day it may ask for arms again
         self.shipments = []          # arms waiting for ships: (date, major, to, rifles, ammo)
+        self.refusals = {}           # (war id, tag) -> times in a row the AI sued and found no deal
 
     def load(self, json_path=DEFAULT_POLITICS_JSON):
         path = Path(json_path)
@@ -697,8 +701,13 @@ class DiplomacyManager(Saveable):
             return None
         ours, theirs = self._sides(war, tag)
         why = f"morale {morale:.0f}" if morale < AI_SUE_MORALE else f"outnumbered {1 / max(ratio, 0.01):.1f} to 1"
-        desperate = morale < AI_DESPERATE_MORALE or ratio < AI_DESPERATE_STRENGTH
+        refusals = self.__dict__.setdefault("refusals", {})
+        key = (war.id, self._root(tag))
+        score, _ = self.war_score(war, ours)
+        desperate = (morale < AI_DESPERATE_MORALE or ratio < AI_DESPERATE_STRENGTH or score <= AI_DESPERATE_SCORE
+                     or refusals.get(key, 0) >= AI_GIVE_UP_REFUSALS)
         terms = next((t for t in self.ai_term_sets(war, tag, desperate) if self.deal(war, tag, t)[0]), None)
+        refusals[key] = refusals.get(key, 0) + 1 if terms is None else 0
         self.sim.debug_note("act", tag, f"{tag} weighs peace in the {war.name} ({why}): "
                                         f"{'offers ' + (', '.join(terms) or 'white peace') if terms is not None else 'nothing they would take'}.")
         if terms is None:

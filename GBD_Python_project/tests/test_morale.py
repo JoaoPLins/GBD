@@ -223,3 +223,20 @@ def test_a_long_war_wears_the_losing_side_down_faster(sim, monkeypatch):
 def test_the_first_month_of_war_costs_no_morale(sim):
     war = rising(sim)
     assert sim.morale.weariness_rate(war, "BLA") == 0
+
+
+def test_a_beaten_ai_that_finds_no_deal_twice_offers_to_surrender(sim, monkeypatch):
+    war = rising(sim)
+    d = sim.diplomacy
+    d.player_override = False
+    monkeypatch.setattr(d, "position", lambda w, tag: (30, 0.8) if tag == "BLA" else (60, 1.2))
+    offered = []
+    real = d.ai_term_sets
+    monkeypatch.setattr(d, "ai_term_sets", lambda w, tag, desperate: offered.append(desperate) or real(w, tag, desperate))
+    monkeypatch.setattr(d, "deal", lambda w, tag, terms: ("we_surrender" in terms, 0, 0))
+    monkeypatch.setattr(d, "war_score", lambda w, side: (0, []))
+    for _ in range(2):
+        assert quiet(d.ai_consider, war, "BLA") == "refused"
+        d.cooldown.clear()
+    assert quiet(d.ai_consider, war, "BLA") == "peace"
+    assert offered == [False, False, True] and not war.active

@@ -74,8 +74,10 @@ def describe_effects(effects, faction_name=None):
         parts.append("Open talks with their terms as a start")
     spec = effects.get("incursion")
     if spec:
-        parts.append("Disarm them and hold them until their war ends" if spec.get("choice") == "intern"
-                     else "A border clash: our units fight them on our land, no land changes hands")
+        parts.append({"intern": "Disarm them and hold them until their war ends; a commander who refuses "
+                                "starts a border clash",
+                      "shelter": "Let them stay and leave in their own time"}.get(
+            spec.get("choice"), "A border clash: our units fight them on our land, no land changes hands"))
     spec = effects.get("peace")
     if spec:
         parts.append("Peace: " + (spec.get("label") or ", ".join(t.replace("_", " ") for t in spec.get("terms", ()))

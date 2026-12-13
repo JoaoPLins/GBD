@@ -879,6 +879,9 @@ class Game:
                                 print(f"Queued movement for {queued_count} unit(s) to province {province['id']}.")
                             if blocked_ids:
                                 print(f"Blocked (status): {blocked_ids}")
+                            refusal = getattr(self.simulation, "path_refusal", None)
+                            if refusal and failed_ids:
+                                self._message(refusal, error=True)
                             if failed_ids and queued_count == 0:
                                 print("No valid route found for selected units.")
                             elif failed_ids:

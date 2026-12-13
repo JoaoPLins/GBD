@@ -219,3 +219,41 @@ def test_a_box_selects_only_the_players_units(sim):
     graphics.player_commands = lambda unit: Graphics.player_commands(graphics, unit)
     found = Graphics.get_units_in_screen_rect(graphics, pygame.Rect(0, 0, 20, 20))
     assert [u.id for u in found] == [mine.id]
+
+
+def test_a_power_that_joins_the_war_is_not_marched_on(sim, monkeypatch):
+    war = rising(sim)
+    war.side_b.append("ARG")                         # Argentina joins the rising
+    hq = sim.main_hq_for("BLA")
+    hq.soldiers = 0                                   # and the rebels lose their Main HQ
+    monkeypatch.setattr(sim, "main_hq_for", lambda tag: None if tag == "BLA" else hq)
+    objective, _ = WarPlanner(sim, "URU").objective(war)
+    capital = sim.diplomacy._capital("ARG")
+    assert capital is None or objective != capital.province_id
+    province = sim.game_map.get_province_object_by_id(objective)
+    assert sim._get_root_nation_tag(province.owner) == "URU"     # the land the war is about
+
+
+def test_with_a_border_in_hand_the_ai_pushes_toward_the_capital(sim):
+    war = rising(sim)
+    planner = WarPlanner(sim, "BLA")
+    planner._friends = {"BLA"}
+    border = planner.friendly_border(planner.friendly_major(war))
+    sim.game_map.set_province_controller(sorted(border)[0], "BLA")
+    objective, _ = planner.objective(war)
+    main = sim.main_hq_for("BLA").location
+    strategy, goal = planner.goal(war, objective, main, 1, {"URU"})
+    assert strategy == "push" and goal == objective
+
+
+def test_the_ai_goes_for_an_enemy_army_it_can_beat(sim, monkeypatch):
+    war = rising(sim)
+    planner = WarPlanner(sim, "URU")
+    objective, _ = planner.objective(war)
+    army, threat = planner.enemy_army({"BLA"})
+    assert army is not None and threat > 0
+    monkeypatch.setattr(planner, "threat", lambda p, e: threat if p == army else 10 ** 9)
+    monkeypatch.setattr(planner, "enemy_army", lambda e: (army, threat))
+    monkeypatch.setattr(planner, "enemy_strength", lambda w: threat)
+    strategy, goal = planner.goal(war, objective, sim.main_hq_for("URU").location, 10 ** 6, {"BLA"})
+    assert strategy == "army" and goal == army
