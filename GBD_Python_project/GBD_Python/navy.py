@@ -63,7 +63,7 @@ def admiral_rank(ships):
 class Ship(Saveable):
     SAVE_KIND = "ship"
 
-    def __init__(self, ship_id, name, ship_class, kind, nation, location, home, hq_id=None,
+    def __init__(self, ship_id, name, ship_class, kind, nation, location, home, hq_id=None, Mcrew=0,
                  crew=0, guns=0, speed=10, draft=3.0, troops=0):
         self.id = str(ship_id)
         self.name = name
@@ -73,14 +73,22 @@ class Ship(Saveable):
         self.location = location
         self.home = home
         self.hq_id = hq_id
-        self.crew = int(crew)
-        self.guns = int(guns)
+        self.neededCrew = int(Mcrew)       #show minimal crew required.
+        self.crew = int(crew)              #optmal crew. 
+        self.current_crew = 0              #shows the ammount of crew currently in the ship,
+        self.guns = int(guns)       
         self.speed = float(speed)          # knots
         self.draft = float(draft)          # metres
-        self.troops = int(troops)          # men it can carry
-        self.hull = 100
-        self.systems = 100
-        self.engine = 100
+        self.troops = int(troops)          # men it can carry -> turn this into current carrying?
+        self.cargo = 0                     #this will carry cargo (supply or equipment)  
+        self.ammo = 0                      #this will carry ammo, the ammo and cargo, are part of cargo capacity. therefore the ship can't carry more then its capacity.  
+        self.hull = 100                    #ship hull(health)
+        self.systems = 100                 #stuff on board that works on the efficency and how usable is the ship 
+        self.cargocapacity = 0             #how much the ship can carry 
+        self.troopCapacity = 0             #how many troops the ship can carry (crew is included on this so the real value is capacity - crew. and crew can't be bigger than this value.) 
+        self.marines = 0                   #how many of the crew are to be marines.
+        self.moral = 100   
+        self.engine = 100                  #ship's engine(if 100% = 100% speed, also may suffer from reability.)
         self.supply = 100
         self.status = DOCKED
         self.captain_id = 0
