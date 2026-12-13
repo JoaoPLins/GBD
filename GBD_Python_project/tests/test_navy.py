@@ -1,4 +1,6 @@
-"""The navies (navy.py): ships, naval HQs, captains and admirals, sailing the water provinces."""
+"""The navies (navy.py): ships, task forces, ports, sight, captains and admirals."""
+import random
+
 import navy
 from test_simulation_logistics import sim  # noqa: F401  (fixture)
 
@@ -8,6 +10,12 @@ def sail(sim, hours):
         sim.navy.hourly_tick()
 
 
+def form(sim, ship_ids, mission="surface"):
+    tf, text = sim.navy.form_task_force(ship_ids, mission)
+    assert tf is not None, text
+    return tf
+
+
 def test_the_ships_load_docked_in_their_ports(sim):
     ships = sim.navy.ships
     assert ships and sim.navy.hqs
@@ -15,6 +23,18 @@ def test_the_ships_load_docked_in_their_ports(sim):
     for ship in ships.values():
         assert sim.navy.is_port(ship.location) and ship.status == navy.DOCKED
         assert ship.hq_id in sim.navy.hqs
+        assert ship.current_crew == ship.crew and 0 < ship.neededCrew < ship.crew
+        assert ship.troopCapacity >= ship.crew and ship.marines <= ship.crew
+        assert ship.tf_id is None
+
+
+def test_transports_are_troop_ships_and_cargo_ships(sim):
+    kinds = {s.kind for s in sim.navy.ships.values()}
+    assert {navy.TROOP_SHIP, navy.CARGO_SHIP} <= kinds and "transport" not in kinds
+    maldonado, rio_negro = sim.navy.ships["S4"], sim.navy.ships["S5"]
+    assert maldonado.kind == navy.TROOP_SHIP and maldonado.troop_room() == 400
+    assert rio_negro.kind == navy.CARGO_SHIP and rio_negro.cargo_room() == 1200
+    assert sim.navy.ships["S1"].cargo_room() == 0
 
 
 def test_every_ship_has_a_captain_and_every_hq_an_admiral_from_the_navy(sim):
@@ -42,61 +62,206 @@ def test_nobody_serves_in_the_army_and_the_navy(sim):
         assert not set(getattr(unit, "officers", [])) & navy_people
 
 
-def test_a_ship_sails_by_water_province_by_province(sim):
-    ship = sim.navy.ships["S1"]                        # a gunboat at Montevideo
-    route = sim.navy.order_move("S1", 94)              # to Buenos Aires
+# --- Task forces and missions ---------------------------------------------------------------
+
+def test_missions_take_the_right_ships(sim):
+    check, ships = sim.navy.mission_check, sim.navy.ships
+    gunboat, troop, cargo = ships["S1"], ships["S4"], ships["S5"]
+    assert check("surface", [gunboat])[0]
+    assert not check("surface", [gunboat, troop])[0]
+    assert not check("raiding", [cargo])[0]
+    assert not check("cargo", [gunboat])[0] and check("cargo", [cargo, gunboat])[0]
+    assert not check("cargo", [cargo, troop])[0]
+    assert check("transport", [troop])[0] and not check("transport", [troop, cargo])[0]
+    assert not check("invasion", [troop])[0] and check("invasion", [troop, gunboat])[0]
+    assert not check("bombard", [troop])[0] and check("bombard", [gunboat])[0]
+
+
+def test_a_task_force_is_formed_of_one_nations_ships_in_one_port(sim):
+    tf = form(sim, ["S1", "S2"])
+    assert tf.ship_ids[0] == "S1"                     # the biggest crew leads: its captain commands
+    assert sim.navy.commander_id(tf) == sim.navy.ships["S1"].captain_id
+    assert all(sim.navy.ships[s].tf_id == tf.id for s in tf.ship_ids)
+    assert sim.navy.form_task_force(["S1"], "surface")[0] is None          # already in one
+    assert sim.navy.form_task_force(["S3", "S10"], "surface")[0] is None   # two nations, two ports
+    assert sim.navy.form_task_force(["S4"], "surface")[0] is None          # a troop ship can't fight
+    other = form(sim, ["S4", "S3"], "invasion")
+    assert other.number == tf.number + 1
+
+
+def test_a_lone_ship_does_not_sail(sim):
+    assert sim.navy.order_move("S1", 94) == []
+    assert "task force" in sim.navy.refusal
+
+
+def test_a_task_force_sails_by_water_province_by_province(sim):
+    tf = form(sim, ["S1"])
+    ship = sim.navy.ships["S1"]
+    route = sim.navy.order_move(tf.id, 94)             # Montevideo to Buenos Aires
     assert route and route[-1] == 94
     assert all(sim.navy.is_water(p) for p in route[:-1])
-    assert ship.status == navy.RAISING_STEAM
+    assert tf.status == ship.status == navy.RAISING_STEAM
     sail(sim, navy.STEAM_HOURS)
-    assert ship.status == navy.SAILING and ship.location == 1
-    sail(sim, sim.navy.step_hours(ship))
-    assert ship.location == route[0]
-    sail(sim, 200)
-    assert ship.location == 94 and ship.status == navy.DOCKED and not ship.route
+    assert tf.status == navy.SAILING and tf.location == 1
+    sail(sim, sim.navy.tf_step_hours(tf))
+    assert tf.location == ship.location == route[0]
+    sail(sim, sim.navy.route_info(tf)[1])
+    assert tf.location == ship.location == 94 and tf.status == navy.DOCKED and not tf.route
 
 
-def test_a_ship_at_sea_sails_at_once_and_stops_at_sea(sim):
-    ship = sim.navy.ships["S1"]
-    ship.location, ship.status = 116, navy.AT_SEA
-    sim.navy.order_move("S1", 117)
-    assert ship.status == navy.SAILING
-    sail(sim, sim.navy.step_hours(ship))
-    assert ship.location == 117 and ship.status == navy.AT_SEA
+def test_a_task_force_at_sea_sails_at_once_and_stops_at_sea(sim):
+    tf = form(sim, ["S1"])
+    tf.location, tf.status = 116, navy.AT_SEA
+    sim.navy.order_move(tf.id, 117)
+    assert tf.status == navy.SAILING
+    sail(sim, sim.navy.tf_step_hours(tf))
+    assert tf.location == 117 and tf.status == navy.AT_SEA
 
 
-def test_faster_ships_take_fewer_hours(sim):
-    gunboat, cruiser = sim.navy.ships["S1"], sim.navy.ships["S15"]
+def test_a_task_force_sails_at_the_pace_of_its_slowest_ship(sim):
+    cruiser, gunboat = sim.navy.ships["S10"], sim.navy.ships["S16"]
     assert sim.navy.step_hours(cruiser) < sim.navy.step_hours(gunboat)
+    tf = form(sim, ["S10", "S16"])
+    assert sim.navy.tf_step_hours(tf) == sim.navy.step_hours(gunboat)
+    assert sim.navy.tf_draft(tf) == cruiser.draft
 
 
-def test_a_deep_ship_cannot_enter_shallow_water(sim):
+def test_a_deep_ship_keeps_the_task_force_out_of_shallow_water(sim):
     # Porto Alegre lies up the shallow Lagoa dos Patos.
-    assert sim.navy.path(sim.navy.ships["S20"], 52) is None           # Floriano, 4 m
-    assert sim.navy.path(sim.navy.ships["S22"], 52)                   # Tymbira, 3 m
-    assert sim.navy.order_move("S20", 52) == []
-    assert "draft" in sim.navy.refusal
+    deep, shallow = form(sim, ["S20"]), form(sim, ["S22"])           # Floriano 4 m, Tymbira 3 m
+    assert sim.navy.path(deep, 52) is None
+    assert sim.navy.path(shallow, 52)
+    assert sim.navy.order_move(deep.id, 52) == [] and "draft" in sim.navy.refusal
 
 
 def test_ships_do_not_sail_inland_or_over_land(sim):
-    ship = sim.navy.ships["S1"]
+    tf = form(sim, ["S1"])
     inland = next(p.province_id for p in sim.game_map.provinceObjects
                   if not p.iswater and not sim.navy.is_port(p.province_id))
-    assert sim.navy.order_move("S1", inland) == [] and "inland" in sim.navy.refusal
+    assert sim.navy.order_move(tf.id, inland) == [] and "inland" in sim.navy.refusal
     # Colonia is next to Montevideo by land, but a ship goes round by water.
-    route = sim.navy.path(ship, 2)
+    route = sim.navy.path(tf, 2)
     assert route and all(sim.navy.is_water(p) for p in route[:-1])
+
+
+def test_a_ship_short_of_crew_keeps_its_task_force_in_port(sim):
+    tf = form(sim, ["S1", "S2"])
+    sim.navy.ships["S2"].current_crew = sim.navy.ships["S2"].neededCrew - 1
+    assert sim.navy.order_move(tf.id, 94) == [] and "crew" in sim.navy.refusal
+
+
+def test_a_task_force_disbands_only_in_port(sim):
+    tf = form(sim, ["S1", "S2"])
+    tf.location, tf.status = 116, navy.AT_SEA
+    assert not sim.navy.disband(tf.id)[0]
+    tf.location, tf.status = 1, navy.DOCKED
+    assert sim.navy.disband(tf.id)[0]
+    assert tf.id not in sim.navy.task_forces
+    assert all(sim.navy.ships[s].tf_id is None and sim.navy.ships[s].status == navy.DOCKED for s in ("S1", "S2"))
+
+
+# --- Ports ------------------------------------------------------------------------------------
+
+def test_an_enemy_port_cannot_be_entered(sim, monkeypatch):
+    tf = form(sim, ["S1"])
+    monkeypatch.setattr(sim, "at_war", lambda a, b: {sim._get_root_nation_tag(a), sim._get_root_nation_tag(b)} == {"URU", "ARG"})
+    assert sim.navy.port_standing("URU", 94) == navy.ENEMY
+    assert sim.navy.order_move(tf.id, 94) == [] and "enemy port" in sim.navy.refusal
+
+
+def test_in_peace_a_foreign_port_takes_a_visit_then_sends_the_ships_home(sim):
+    tf = form(sim, ["S1"])
+    sim.navy.order_move(tf.id, 94)
+    sail(sim, sim.navy.route_info(tf)[1])
+    assert tf.location == 94 and sim.navy.port_standing("URU", 94) == navy.FOREIGN
+    hours = navy.PORT_VISIT_HOURS - tf.port_hours
+    sail(sim, hours - 1)
+    assert tf.location == 94 and not tf.route
+    sail(sim, 1)
+    assert tf.route and tf.route[-1] == 1              # asked to leave: back to Montevideo
+    sail(sim, 200)
+    assert tf.location == 1 and tf.status == navy.DOCKED
+
+
+def test_at_war_a_neutral_port_interns_ships_that_stay(sim, monkeypatch):
+    war = object()
+    monkeypatch.setattr(sim.navy, "_war_of", lambda tag: war if sim._get_root_nation_tag(tag) == "URU" else None)
+    tf = form(sim, ["S1", "S2"])
+    sim.navy.order_move(tf.id, 94)
+    sail(sim, sim.navy.route_info(tf)[1])
+    assert tf.location == 94 and sim.navy.port_standing("URU", 94) == navy.NEUTRAL
+    ship = sim.navy.ships["S1"]
+    ship.hull = 50
+    sim.navy.daily_tick()
+    assert ship.hull == 50                             # no repairs in a neutral port
+    sail(sim, navy.PORT_VISIT_HOURS)
+    assert tf.id not in sim.navy.task_forces
+    assert ship.status == navy.INTERNED and ship.interned_by == "ARG" and not ship.can_sail()
+    assert sim.navy.form_task_force(["S1"], "surface")[0] is None
+    monkeypatch.setattr(sim.navy, "_war_of", lambda tag: None)        # the war is over
+    sim.navy.daily_tick()
+    assert ship.status == navy.DOCKED and ship.interned_by is None
+
+
+def test_own_ports_repair_and_resupply(sim):
+    ship = sim.navy.ships["S1"]
+    ship.hull, ship.engine, ship.supply, ship.current_crew = 50, 80, 10, 50
+    sim.navy.daily_tick()
+    assert ship.hull == 50 + navy.REPAIR_PER_DAY and ship.engine == 80 + navy.REPAIR_PER_DAY
+    assert ship.supply == 10 + navy.RESUPPLY_PER_DAY and ship.current_crew > 50
+
+
+# --- Sight --------------------------------------------------------------------------------------
+
+def _coast(sim, water):
+    return next(n for n in sim.navy._neighbours(water) if not sim.navy.is_water(n))
+
+
+def test_a_task_force_spots_units_on_the_shore_beside_it(sim, monkeypatch):
+    tf = form(sim, ["S1"])
+    tf.location, tf.status = 116, navy.AT_SEA
+    sim.navy._sync(tf)
+    shore = _coast(sim, 116)
+    unit = next(u for u in sim._all_units() if sim._get_root_nation_tag(u.nation) != "URU")
+    unit.location = shore
+    monkeypatch.setattr(random, "randint", lambda a, b: a)
+    sim.navy.spot_land(tf)
+    assert unit.id in tf.units_spoted
+    assert unit.id in sim.navy.units_seen_by({"URU"})
+    assert shore in sim.navy.lit_by({"URU"}) and 116 in sim.navy.lit_by({"URU"})
+    own = next(u for u in sim._all_units() if u.nation == "URU")
+    own.location = shore
+    sim.navy.spot_land(tf)
+    assert own.id not in tf.units_spoted               # our own aren't spotted
+    unit.location = next(p.province_id for p in sim.game_map.provinceObjects
+                         if not p.iswater and not sim.navy.is_port(p.province_id))
+    sim.navy.spot_land(tf)
+    assert unit.id not in tf.units_spoted              # gone from the shore: lost
+
+
+def test_ships_see_other_ships_only_in_the_same_province(sim):
+    ours, theirs = form(sim, ["S1"]), form(sim, ["S16"])
+    ours.location, theirs.location = 116, 117
+    sim.navy._sync(ours)
+    sim.navy._sync(theirs)
+    sim.navy.ships_in_sight()
+    assert ours.ships_seen == []
+    theirs.location = 116
+    sim.navy._sync(theirs)
+    sim.navy.ships_in_sight()
+    assert ours.ships_seen == ["S16"] and theirs.ships_seen == ["S1"]
 
 
 def test_the_navy_is_saved_and_loaded(sim, tmp_path):
     import savegame
-    ship = sim.navy.ships["S1"]
-    sim.navy.order_move("S1", 94)
+    tf = form(sim, ["S1", "S2"])
+    sim.navy.order_move(tf.id, 94)
     sail(sim, 10)
-    where, route = ship.location, list(ship.route)
+    where, route = tf.location, list(tf.route)
     path = savegame.save_game(sim, tmp_path / "navy.gbs", strict=True)
-    ship.location, ship.route = 1, []
+    tf.location, tf.route = 1, []
     savegame.load_game(sim, path)
-    loaded = sim.navy.ships["S1"]
+    loaded = sim.navy.task_forces[tf.id]
     assert loaded.location == where and loaded.route == route
-    assert sim.people_manager.get_person(loaded.captain_id).job == navy.NAVY_JOB
+    assert sim.navy.ships["S1"].tf_id == tf.id and sim.navy.ships["S1"].location == where
+    assert sim.people_manager.get_person(sim.navy.ships["S1"].captain_id).job == navy.NAVY_JOB

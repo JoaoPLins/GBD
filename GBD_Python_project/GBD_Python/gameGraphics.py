@@ -8,6 +8,8 @@ from shapely.ops import unary_union
 
 import uiTheme as theme
 import combat
+import navy as naval
+from types import SimpleNamespace
 from politics import AP_MAX
 from ranks import rank_name
 from logisticsWindow import LogisticsWindow
@@ -18,6 +20,7 @@ from hqWindow import HQWindow
 from battlePanel import BattlePanel
 from warWindow import WarWindow
 from diplomacyWindow import DiplomacyWindow
+from portWindow import PortWindow
 from saveMenu import SaveMenu
 from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
@@ -60,6 +63,7 @@ class Graphics:
         self._unit_stack_hitboxes: list[tuple[pygame.Rect, list[int]]] = []
         self._train_screen_rects: Dict[str, pygame.Rect] = {}
         self._ship_screen_rects: Dict[str, pygame.Rect] = {}
+        self._port_screen_rects: Dict[int, pygame.Rect] = {}
         self._train_draw_order: list[str] = []
         self._province_create_unit_button_rect: Optional[pygame.Rect] = None
         self._province_logistics_hub_checkbox_rect: Optional[pygame.Rect] = None
@@ -88,6 +92,7 @@ class Graphics:
         self.battle_panel = BattlePanel(self)
         self.war_window = WarWindow(self)
         self.diplomacy_window = DiplomacyWindow(self)
+        self.port_window = PortWindow(self)
         self.save_menu = SaveMenu(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
@@ -160,6 +165,10 @@ class Graphics:
         if self._province_has_player_side_unit(province):
             return True
 
+        # Our ships light the water they sail and the shores beside it (navy.lit_by).
+        if province.get("id") in self._naval_sight()[0]:
+            return True
+
         for nearby_id in province.get("nearby_provinces", []):
             nearby_province = self.game.map.get_province_by_id(nearby_id)
             if nearby_province and (
@@ -183,7 +192,8 @@ class Graphics:
             if spotter is not None and self._is_player_side_nation(getattr(spotter, "nation", None)):
                 return True
 
-        return False
+        # Units our task forces have spotted ashore (navy.spot_land).
+        return getattr(unit, "id", None) in self._naval_sight()[1]
 
     @staticmethod
     def _shade_color(color: Tuple[int, int, int], factor: float) -> Tuple[int, int, int]:
@@ -705,44 +715,112 @@ class Graphics:
                 cx, cy = cx + (wx - cx) * 0.45, cy + (wy - cy) * 0.45
         return self.world_to_screen(cx, cy)
 
+    def _player_roots(self):
+        root = self._get_root_nation_tag(self._get_player_nation_tag())
+        return {root} if root else set()
+
+    def _naval_sight(self):
+        """(provinces our ships light, land units they watch, provinces where our ships are),
+        worked out once a frame."""
+        navy = self._navy()
+        key = (getattr(getattr(self.game, "simulation", None), "tick_count", 0), id(navy))
+        cache = getattr(self, "_naval_sight_cache", None)
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        if navy is None:
+            sight = (set(), set(), set())
+        else:
+            roots = self._player_roots()
+            ours = {s.location for s in navy.ships.values() if self._get_root_nation_tag(s.nation) in roots}
+            sight = (navy.lit_by(roots), navy.units_seen_by(roots), ours)
+        self._naval_sight_cache = (key, sight)
+        return sight
+
     def _ship_visible(self, ship) -> bool:
+        """Ours always. At sea, theirs only when one of our ships is in the same province; in a
+        port, when we can see the port."""
         if self._is_player_side_nation(getattr(ship, "nation", None)) or not self.fog_of_war:
             return True
+        navy = self._navy()
+        if navy is not None and navy.is_water(ship.location):
+            return ship.location in self._naval_sight()[2]
         province = self.game.map.get_province_by_id(ship.location)
         return province is not None and self._province_is_visible_under_fog(province)
 
+    def _tf_visible(self, tf) -> bool:
+        navy = self._navy()
+        ships = navy.tf_ships(tf) if navy is not None else []
+        return bool(ships) and self._ship_visible(ships[0])
+
     def draw_ships(self) -> None:
-        """One marker per province with ships: a hull in the nation's colour, how many ships
-        are there, and the selected ship's name."""
+        """Ports with ships in them: an anchor with how many lie there (click: the port window).
+        Task forces at sea: a hull in the nation's colour with how many ships it has."""
         self._ship_screen_rects = {}
+        self._port_screen_rects = {}
         navy = self._navy()
         if navy is None:
             return
-        groups: Dict[int, list] = {}
-        for ship in sorted(navy.ships.values(), key=lambda s: s.id):
-            if self._ship_visible(ship):
-                groups.setdefault(ship.location, []).append(ship)
         size = max(14, int(self._get_unit_draw_size() * 0.6))
-        selected = str(getattr(self.game, "ship_selected", "") or "")
         font = self._label_font(max(12, size // 2))
-        for province_id, ships in groups.items():
+        for port in navy.ports_with_ships():
+            ships = [s for s in navy.docked_at(port) if self._ship_visible(s)]
+            if ships:
+                anchor = self._ship_anchor(port)
+                if anchor is not None:
+                    self._draw_port_marker(port, ships, anchor, size, font)
+        selected = str(getattr(self.game, "tf_selected", "") or "")
+        groups: Dict[int, list] = {}
+        for tf in sorted(navy.task_forces.values(), key=lambda t: t.number):
+            if navy.is_water(tf.location) and self._tf_visible(tf):
+                groups.setdefault(tf.location, []).append(tf)
+        for province_id, fleets in groups.items():
             anchor = self._ship_anchor(province_id)
             if anchor is None:
                 continue
-            by_nation: Dict[str, list] = {}
-            for ship in ships:
-                by_nation.setdefault(ship.nation, []).append(ship)
-            for index, (tag, fleet) in enumerate(sorted(by_nation.items())):
+            for index, tf in enumerate(sorted(fleets, key=lambda t: (t.nation, t.number))):
                 cx, cy = anchor[0], anchor[1] + index * (size + 4)
-                self._draw_ship_marker(fleet, cx, cy, size, selected, font)
+                self._draw_tf_marker(navy, tf, cx, cy, size, selected, font)
 
-    def _draw_ship_marker(self, fleet, cx, cy, size, selected, font) -> None:
+    def _draw_port_marker(self, port, ships, anchor, size, font) -> None:
+        """An anchor on a dark tile, striped in the colour of who holds the port."""
+        navy = self._navy()
+        h = size
+        w = int(size * 1.5)
+        rect = pygame.Rect(anchor[0] - w // 2, anchor[1] - h // 2, w, h)
+        self._port_screen_rects[port] = rect
+        owner = navy.port_owner(port)
+        color = theme.counter_body_color(self._get_unit_color(SimpleNamespace(nation=owner)))
+        shadow = pygame.Surface(rect.size, pygame.SRCALPHA)
+        shadow.fill((0, 0, 0, 80))
+        self.screen.blit(shadow, rect.move(2, 2))
+        pygame.draw.rect(self.screen, (28, 36, 48), rect)
+        stripe = pygame.Rect(rect.left, rect.top, max(3, w // 6), h)
+        pygame.draw.rect(self.screen, color, stripe)
+        ink = (214, 204, 180)
+        cx = (stripe.right + rect.right) // 2
+        top, bottom = rect.top + max(3, h // 6), rect.bottom - max(3, h // 6)
+        line = max(1, h // 10)
+        pygame.draw.circle(self.screen, ink, (cx, top + line), max(2, h // 9), line)
+        pygame.draw.line(self.screen, ink, (cx, top + 2 * line), (cx, bottom), line + 1)
+        arm = max(3, int(h * 0.32))
+        pygame.draw.line(self.screen, ink, (cx - arm // 2, top + h // 4), (cx + arm // 2, top + h // 4), line)
+        pygame.draw.arc(self.screen, ink, pygame.Rect(cx - arm, bottom - arm, 2 * arm, arm + 1), math.pi, 2 * math.pi, line + 1)
+        badge = font.render(str(len(ships)), True, (246, 240, 222))
+        box = badge.get_rect(topright=(rect.right + 2, rect.top - 6)).inflate(6, 2)
+        foreign = any(not self._is_player_side_nation(s.nation) for s in ships)
+        pygame.draw.rect(self.screen, (24, 26, 22), box)
+        pygame.draw.rect(self.screen, (226, 96, 72) if foreign else theme.COUNTER_INK, box, 1)
+        self.screen.blit(badge, badge.get_rect(center=box.center))
+        port_window = getattr(self, "port_window", None)
+        chosen = port_window is not None and port_window.open and port_window.port == port
+        pygame.draw.rect(self.screen, theme.SELECT_GOLD if chosen else theme.COUNTER_INK, rect, 2 if chosen else 1)
+
+    def _draw_tf_marker(self, navy, tf, cx, cy, size, selected, font) -> None:
         w, h = int(size * 1.9), size
         rect = pygame.Rect(cx - w // 2, cy - h // 2, w, h)
-        for ship in fleet:
-            self._ship_screen_rects[ship.id] = rect
-        color = theme.counter_body_color(self._get_unit_color(fleet[0]))
-        chosen = next((s for s in fleet if s.id == selected), None)
+        self._ship_screen_rects[tf.id] = rect
+        color = theme.counter_body_color(self._get_unit_color(tf))
+        chosen = tf.id == selected
         shadow = pygame.Surface(rect.size, pygame.SRCALPHA)
         shadow.fill((0, 0, 0, 80))
         self.screen.blit(shadow, rect.move(2, 2))
@@ -758,43 +836,44 @@ class Graphics:
         pygame.draw.rect(self.screen, (214, 204, 180), deck)
         funnel = pygame.Rect(deck.centerx - max(1, h // 12), rect.top + 3, max(2, h // 6), deck.top - rect.top - 3)
         pygame.draw.rect(self.screen, (214, 204, 180), funnel)
-        if len(fleet) > 1:
-            badge = font.render(str(len(fleet)), True, (246, 240, 222))
+        count = len(tf.ship_ids)
+        if count > 1:
+            badge = font.render(str(count), True, (246, 240, 222))
             box = badge.get_rect(topright=(rect.right + 2, rect.top - 6)).inflate(6, 2)
             pygame.draw.rect(self.screen, (24, 26, 22), box)
             pygame.draw.rect(self.screen, theme.COUNTER_INK, box, 1)
             self.screen.blit(badge, badge.get_rect(center=box.center))
-        if any(s.route for s in fleet):
+        if tf.route:
             pygame.draw.circle(self.screen, self.SHIP_ROUTE, (rect.left + 4, rect.bottom - 4), max(2, h // 8))
         pygame.draw.rect(self.screen, theme.SELECT_GOLD if chosen else theme.COUNTER_INK, rect, 2 if chosen else 1)
-        if chosen is not None:
-            label = font.render(chosen.name, True, (246, 240, 222))
+        if chosen or self._is_player_side_nation(tf.nation):
+            label = font.render(tf.name if not chosen else f"{tf.name}: {tf.mission_label()}", True, (246, 240, 222))
             box = label.get_rect(midtop=(rect.centerx, rect.bottom + 3)).inflate(8, 2)
             pygame.draw.rect(self.screen, (24, 26, 22), box)
             self.screen.blit(label, label.get_rect(center=box.center))
 
     def draw_ship_routes(self) -> None:
-        """Our ships under way: a blue line through the water provinces to the destination."""
+        """Our task forces under way: a blue line through the water provinces to the destination."""
         navy = self._navy()
         if navy is None:
             return
-        selected = str(getattr(self.game, "ship_selected", "") or "")
+        selected = str(getattr(self.game, "tf_selected", "") or "")
         width = max(2, min(5, self._get_unit_draw_size() // 16))
         font = self._label_font(18)
-        for ship in sorted(navy.ships.values(), key=lambda s: s.id):
-            if not ship.route or not self._is_player_side_nation(ship.nation):
+        for tf in sorted(navy.task_forces.values(), key=lambda t: t.number):
+            if not tf.route or not self._is_player_side_nation(tf.nation):
                 continue
-            points = [self._ship_anchor(ship.location)] + [self._ship_anchor(p) for p in ship.route]
+            points = [self._ship_anchor(tf.location)] + [self._ship_anchor(p) for p in tf.route]
             if any(p is None for p in points) or len(points) < 2:
                 continue
-            color = self.SHIP_ROUTE_SELECTED if ship.id == selected else self.SHIP_ROUTE
+            color = self.SHIP_ROUTE_SELECTED if tf.id == selected else self.SHIP_ROUTE
             pygame.draw.lines(self.screen, self.ROUTE_OUTLINE, False, points, width + 3)
             pygame.draw.lines(self.screen, color, False, points, width)
             self._draw_arrowhead(points[-2], points[-1], color, width)
-            if ship.id == selected:
-                info = navy.route_info(ship)
+            if tf.id == selected:
+                info = navy.route_info(tf)
                 if info is not None:
-                    text = (f"raising steam, arrives in {info[1]} h" if ship.status == 2 else f"arrives in {info[1]} h")
+                    text = (f"raising steam, arrives in {info[1]} h" if tf.status == 2 else f"arrives in {info[1]} h")
                     label = font.render(text, True, (246, 240, 222))
                     box = label.get_rect(midbottom=(points[-1][0], points[-1][1] - 10)).inflate(8, 4)
                     pygame.draw.rect(self.screen, (24, 26, 22), box)
@@ -802,54 +881,66 @@ class Graphics:
                     self.screen.blit(label, label.get_rect(center=box.center))
 
     def get_ship_at_point(self, wx: float, wy: float, after=None):
-        """The ship under the point. Ships share a marker per nation and province: clicking
-        again (after = the selected ship) picks the next one there."""
+        """The task force under the point (at sea), or None. Clicking again (after = the
+        selected one) picks the next one there."""
         navy = self._navy()
         if navy is None:
             return None
         sx, sy = self.world_to_screen(wx, wy)
-        hits = [sid for sid, rect in getattr(self, "_ship_screen_rects", {}).items() if rect.collidepoint(sx, sy)]
+        hits = [tid for tid, rect in getattr(self, "_ship_screen_rects", {}).items()
+                if rect.collidepoint(sx, sy) and tid in navy.task_forces]
         if not hits:
             return None
-        hits.sort(key=lambda sid: (navy.ships[sid].nation, int("".join(c for c in sid if c.isdigit()) or 0), sid))
+        hits.sort(key=lambda tid: (navy.task_forces[tid].nation, navy.task_forces[tid].number))
         if after in hits:
-            return navy.ships.get(hits[(hits.index(after) + 1) % len(hits)])
-        return navy.ships.get(hits[0])
+            return navy.task_forces.get(hits[(hits.index(after) + 1) % len(hits)])
+        return navy.task_forces.get(hits[0])
 
-    def _draw_ship_panel(self, ship, panel_x, panel_y, content_w, blit_fitted_text) -> None:
-        """The side panel for the selected ship: what it is, who commands it, where it goes."""
+    def get_port_at_point(self, wx: float, wy: float):
+        """The port whose anchor marker is under the point, or None."""
+        sx, sy = self.world_to_screen(wx, wy)
+        for port, rect in getattr(self, "_port_screen_rects", {}).items():
+            if rect.collidepoint(sx, sy):
+                return port
+        return None
+
+    def _draw_tf_panel(self, tf, panel_x, panel_y, content_w, blit_fitted_text) -> None:
+        """The side panel for the selected task force: its mission, who leads it, its ships."""
         navy = self._navy()
         line_h = self.ui_font.get_linesize()
         preview = pygame.Rect(panel_x, panel_y, content_w, max(60, line_h * 3))
         pygame.draw.rect(self.screen, (28, 36, 48), preview, border_radius=6)
-        pygame.draw.rect(self.screen, theme.counter_body_color(self._get_unit_color(ship)),
+        pygame.draw.rect(self.screen, theme.counter_body_color(self._get_unit_color(tf)),
                          pygame.Rect(preview.left, preview.top, 10, preview.height), border_radius=6)
-        title = self._label_font(max(20, line_h + 4)).render(ship.name, True, (236, 228, 206))
+        title = self._label_font(max(20, line_h + 4)).render(tf.name, True, (236, 228, 206))
         self.screen.blit(title, (preview.left + 18, preview.top + 6))
-        self.screen.blit(self.ui_font.render(ship.ship_class, True, (190, 196, 204)), (preview.left + 18, preview.top + 8 + title.get_height()))
+        self.screen.blit(self.ui_font.render(tf.mission_label(), True, (190, 196, 204)),
+                         (preview.left + 18, preview.top + 8 + title.get_height()))
         y = preview.bottom + 8
-        hq = navy.hqs.get(ship.hq_id) if ship.hq_id else None
-        place = (self.game.map.get_province_by_id(ship.location) or {}).get("name") or str(ship.location)
+        place = navy.province_name(tf.location)
         lines = [
-            f"Nation: {ship.nation}",
-            f"{'In port at' if not navy.is_water(ship.location) else 'At sea off'} {place}",
-            f"Status: {ship.label()}",
-            f"Captain: {navy.person_name(ship.captain_id)}",
-            f"Officers: {len(ship.officers)}",
-            f"HQ: {hq.name if hq else '-'}",
-            f"Admiral: {navy.person_name(hq.admiral_id) if hq else '-'}",
-            f"Crew {ship.crew}   Guns {ship.guns}",
-            f"Speed {ship.speed:g} kn   Draft {ship.draft:g} m",
-            f"Hull {ship.hull}   Engine {ship.engine}   Supply {ship.supply}",
+            f"Nation: {tf.nation}",
+            f"{'In port at' if not navy.is_water(tf.location) else 'At sea off'} {place}",
+            f"Status: {tf.label()}",
+            f"Commander: {navy.person_name(navy.commander_id(tf))}",
+            f"Speed {navy.tf_speed(tf):.0f} kn   Draft {navy.tf_draft(tf):g} m",
         ]
-        if ship.troops:
-            lines.append(f"Carries {ship.troops} men")
-        info = navy.route_info(ship)
+        if not navy.is_water(tf.location):
+            standing = navy.port_standing(tf.nation, tf.location)
+            if standing in ("foreign", "neutral"):
+                lines.append(f"{naval.STANDING_LABELS[standing]}: {max(0, naval.PORT_VISIT_HOURS - tf.port_hours)} h left")
+        if self._is_player_side_nation(tf.nation):
+            lines.append(f"Watching {len(tf.units_spoted)} units ashore, {len(tf.ships_seen)} ships in sight")
+        info = navy.route_info(tf)
         if info is not None:
-            dest = (self.game.map.get_province_by_id(info[0][-1]) or {}).get("name") or str(info[0][-1])
-            lines.append(f"Bound for {dest}: {info[1]} h")
-        elif navy.player_commands(ship):
+            lines.append(f"Bound for {navy.province_name(info[0][-1])}: {info[1]} h")
+        elif navy.player_commands(tf):
             lines.append("Right click water or a port to sail.")
+        lines.append("")
+        lines.append("Ships:")
+        for ship in navy.tf_ships(tf):
+            lines.append(f"  {naval.KIND_SHORT.get(ship.kind, '')} {ship.name}  hull {ship.hull}  "
+                         f"crew {ship.current_crew}/{ship.crew}")
         for line in lines:
             blit_fitted_text(line, y)
             y += line_h
@@ -1967,10 +2058,10 @@ class Graphics:
         preview_size = max(90, min(160, content_w))
         line_h = self.ui_font.get_linesize()
 
-        selected_ship_id = getattr(self.game, "ship_selected", None)
+        selected_tf_id = getattr(self.game, "tf_selected", None)
         navy = self._navy()
-        if selected_ship_id is not None and navy is not None and str(selected_ship_id) in navy.ships:
-            self._draw_ship_panel(navy.ships[str(selected_ship_id)], panel_x, panel_y, content_w, blit_fitted_text)
+        if selected_tf_id is not None and navy is not None and str(selected_tf_id) in navy.task_forces:
+            self._draw_tf_panel(navy.task_forces[str(selected_tf_id)], panel_x, panel_y, content_w, blit_fitted_text)
             self._train_automatic_button_rect = None
             self._unit_status_dropdown_rects = []
             self._unit_status_combobox_rect = None
@@ -2575,6 +2666,7 @@ class Graphics:
         self.hq_window.draw()
         self.war_window.draw()
         self.diplomacy_window.draw()
+        self.port_window.draw()
 
         # Draw UI on top of all world elements
         self._draw_ui_overlay()

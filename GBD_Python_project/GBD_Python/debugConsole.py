@@ -25,7 +25,7 @@ Type DEBUG on first; the other commands only work in debug mode.
     ARREST [id]    a guard asks you to arrest that person (default: the likeliest suspect)
     AIARMY [on|off]   the war AI commands your army too (to watch a war play out)
     PLAN [nation]  the war AI's plan: strategy, goal, main body, target, raids
-    SHIPS [nation]  the ships (default: yours): where, status, captain, voyage
+    SHIPS [nation]  task forces and ships (default: yours): where, mission, crew, voyage, log
     INCURSIONS [n] [nation]   troops on neutral land now, border clashes, border guards,
                    pressure, interned men, and the last n incursions (default 20)
     CLEAR          clear the console
@@ -446,11 +446,22 @@ class DebugConsole:
             entry = navy.hqs.get(hq)
             if entry is not None:
                 self.write(f"{entry.name} at {name(entry.location)}: {navy.person_name(entry.admiral_id)}", INFO)
-        for ship in sorted(ships, key=lambda s: s.id):
-            info = navy.route_info(ship)
+        for tf in sorted(navy.task_forces.values(), key=lambda t: t.number):
+            if not (sim._get_root_nation_tag(tf.nation) == tag or tf.nation == tag):
+                continue
+            info = navy.route_info(tf)
             voyage = f", to {name(info[0][-1])} in {info[1]} h" if info else ""
-            self.write(f"  {ship.id} {ship.name} ({ship.ship_class}) at {name(ship.location)}: {ship.label()}{voyage}; "
-                       f"{navy.person_name(ship.captain_id)}", LOG_COLOR)
+            self.write(f"{tf.name} ({tf.mission_label()}) at {name(tf.location)}: {tf.label()}{voyage}; "
+                       f"{navy.person_name(navy.commander_id(tf))}; {len(tf.units_spoted)} units ashore in sight", INFO)
+        for ship in sorted(ships, key=lambda s: s.id):
+            tf = navy.tf_of(ship)
+            where = f"in {tf.name}" if tf else ship.label()
+            self.write(f"  {ship.id} {ship.name} ({ship.kind_label()}) at {name(ship.location)}: {where}; "
+                       f"crew {ship.current_crew}/{ship.crew}, hull {ship.hull}; {navy.person_name(ship.captain_id)}",
+                       LOG_COLOR)
+        for date, nation, text in navy.log[-8:]:
+            if sim._get_root_nation_tag(nation) == tag:
+                self.write(f"  {date}: {text}", DIM)
 
     def cmd_incursions(self, args):
         count, tag = 20, None

@@ -1,22 +1,36 @@
-"""The navies: ships, naval HQs where admirals sit, and their captains and officers.
+"""The navies: ships, task forces, naval HQs where admirals sit, and their captains and officers.
 
 Loaded from QgizFiles/starting_ships.json. Ships are kept apart from the army's units, so
 land combat, supply, the war AI and incursions never see them.
 
-* A ship sails the water provinces like a unit marches the land, a province at a time
-  (step_hours: faster ships take fewer hours). It starts and ends in a coastal province (a
-  port) or at sea. A docked ship raises steam first (STEAM_HOURS); one already at sea sails
-  at once. It can't enter water shallower than its draft (the "depth" table in the data).
+* Ships lie in port until they are put in a task force (form_task_force), as in War in the
+  Pacific: only task forces sail. A task force has a mission (MISSIONS), which says which
+  kinds of ship it may hold (a cargo task force needs a cargo ship, a surface combat one
+  takes no troop or cargo ships...). It is disbanded in port.
+* A task force sails the water provinces like a unit marches the land, a province at a time,
+  at the pace of its slowest ship (step_hours), and only through water deep enough for its
+  deepest draft (the "depth" table in the data). Leaving port it raises steam first
+  (STEAM_HOURS). A ship short of its minimum crew can't sail.
+* Ports: own and allied ports repair and resupply docked ships. A foreign port takes a
+  visit of PORT_VISIT_HOURS: in peace the task force is then asked to leave and sails home;
+  a warship of a nation at war in a neutral port gets no repairs or supplies there, and
+  if it is still there when the time is up it is interned (laid up, crew held) until its
+  war ends. An enemy port can't be entered.
+* Sight: a task force watches the land beside it (and the port it lies in) and spots the
+  units there with rolls like the army's (spot_land); ships see other ships only in the
+  same province (ships_in_sight).
 * A ship has a captain and officers; a naval HQ has an admiral and staff. They are people
   with the job Navy (job 6) and a naval rank (NAVY_RANKS). At the start each navy takes
   them from the adults of its home ports first, then of its other ports, then of the rest
   of its land (a country's states included: Brazil's ships take men from Rio Grande do Sul).
+  A task force is led by the captain of its flagship (its biggest ship).
 
-Ship status: DOCKED (in a coastal province), AT_SEA (stopped on water), RAISING_STEAM,
-SAILING.
+Ship and task force status: DOCKED (in a port), AT_SEA (stopped on water), RAISING_STEAM,
+SAILING, INTERNED (ships only).
 """
 import json
 import math
+import random
 from collections import deque
 
 from gamePaths import DATA_DIR
@@ -35,11 +49,57 @@ MAX_SHIP_OFFICERS = 6       # ...up to this many
 HQ_STAFF = 2                # officers on a naval HQ's staff
 ADULT_AGE = 18
 
-DOCKED, AT_SEA, RAISING_STEAM, SAILING = 0, 1, 2, 3
-STATUS_LABELS = {DOCKED: "Docked", AT_SEA: "At sea", RAISING_STEAM: "Raising steam", SAILING: "Sailing"}
-STEAM_HOURS = 6             # a docked ship needs this long before it sails
+DOCKED, AT_SEA, RAISING_STEAM, SAILING, INTERNED = 0, 1, 2, 3, 4
+STATUS_LABELS = {DOCKED: "Docked", AT_SEA: "At sea", RAISING_STEAM: "Raising steam", SAILING: "Sailing",
+                 INTERNED: "Interned"}
+STEAM_HOURS = 6             # a docked task force needs this long before it sails
 STEP_MILES = 60             # nautical miles across a water province, about
 OPEN_SEA_DEPTH = 99
+
+# Kinds of ship. Troop and cargo ships carry; the rest are warships.
+TROOP_SHIP, CARGO_SHIP = "troop_ship", "cargo_ship"
+CARRIERS = (TROOP_SHIP, CARGO_SHIP)
+KIND_LABELS = {
+    "armored_cruiser": "Armored cruiser", "cruiser": "Protected cruiser", "coast_defence": "Coast defence ship",
+    "torpedo_gunboat": "Torpedo gunboat", "gunboat": "Gunboat", "river_gunboat": "River gunboat",
+    TROOP_SHIP: "Troop ship", CARGO_SHIP: "Cargo ship",
+}
+KIND_SHORT = {
+    "armored_cruiser": "CA", "cruiser": "CL", "coast_defence": "BM", "torpedo_gunboat": "TG", "gunboat": "PG",
+    "river_gunboat": "PR", TROOP_SHIP: "AP", CARGO_SHIP: "AK",
+}
+
+# Missions of a task force. needs: a kind it must hold one of; no: kinds it can't hold;
+# warship: it needs a warship; guns: every ship must carry guns.
+MISSIONS = {
+    "surface":   {"label": "Surface combat", "no": CARRIERS,
+                  "text": "Warships that seek out and fight enemy ships."},
+    "bombard":   {"label": "Shore bombardment", "no": CARRIERS, "guns": True,
+                  "text": "Warships that shell the enemy on the coast and riverbanks."},
+    "raiding":   {"label": "Raiding", "no": CARRIERS,
+                  "text": "Warships that hunt the enemy's shipping and ports."},
+    "cargo":     {"label": "Cargo", "needs": (CARGO_SHIP,), "no": (TROOP_SHIP,),
+                  "text": "Cargo ships carrying supply and ammunition, warships as escort."},
+    "transport": {"label": "Troop transport", "needs": (TROOP_SHIP,), "no": (CARGO_SHIP,),
+                  "text": "Troop ships carrying men to a friendly port, warships as escort."},
+    "invasion":  {"label": "Naval invasion", "needs": (TROOP_SHIP,), "warship": True,
+                  "text": "Troop ships and warships to land men on a hostile shore."},
+}
+MISSION_ORDER = ("surface", "bombard", "raiding", "cargo", "transport", "invasion")
+
+PORT_VISIT_HOURS = 48       # how long a task force may lie in a foreign port
+REPAIR_PER_DAY = 5          # hull, systems and engine points back per day in an own port
+RESUPPLY_PER_DAY = 25
+CREW_BACK_PER_DAY = 0.1     # of the full crew, per day in a home port
+TF_SPOT_BASE = 30           # a task force's eyes on the shore...
+TF_SPOT_PER_SHIP = 5        # ...more ships, more eyes...
+TF_SPOT_MAX = 60            # ...up to this
+TF_SPOT_PORT = 15           # ...and better in a port, among the people ashore
+
+# Standing of a port to a task force (port_standing).
+HOME, ALLIED, FOREIGN, NEUTRAL, ENEMY = "home", "allied", "foreign", "neutral", "enemy"
+STANDING_LABELS = {HOME: "Home port", ALLIED: "Allied port", FOREIGN: "Foreign port (visit of 48 h)",
+                   NEUTRAL: "Neutral port (48 h, then internment)", ENEMY: "Enemy port"}
 
 
 def rank_name(rank):
@@ -60,6 +120,10 @@ def admiral_rank(ships):
     return 6
 
 
+def is_warship(ship):
+    return ship.kind not in CARRIERS
+
+
 class Ship(Saveable):
     SAVE_KIND = "ship"
 
@@ -74,30 +138,69 @@ class Ship(Saveable):
         self.home = home
         self.hq_id = hq_id
         self.neededCrew = int(Mcrew)       #show minimal crew required.
-        self.crew = int(crew)              #optmal crew. 
+        self.crew = int(crew)              #optmal crew.
         self.current_crew = 0              #shows the ammount of crew currently in the ship,
-        self.guns = int(guns)       
+        self.guns = int(guns)
         self.speed = float(speed)          # knots
         self.draft = float(draft)          # metres
-        self.troops = int(troops)          # men it can carry -> turn this into current carrying?
-        self.cargo = 0                     #this will carry cargo (supply or equipment)  
-        self.ammo = 0                      #this will carry ammo, the ammo and cargo, are part of cargo capacity. therefore the ship can't carry more then its capacity.  
+        self.troops = int(troops)          # men aboard now (not the crew): see troopCapacity
+        self.cargo = 0                     #this will carry cargo (supply or equipment)
+        self.ammo = 0                      #this will carry ammo, the ammo and cargo, are part of cargo capacity. therefore the ship can't carry more then its capacity.
         self.hull = 100                    #ship hull(health)
-        self.systems = 100                 #stuff on board that works on the efficency and how usable is the ship 
-        self.cargocapacity = 0             #how much the ship can carry 
-        self.troopCapacity = 0             #how many troops the ship can carry (crew is included on this so the real value is capacity - crew. and crew can't be bigger than this value.) 
+        self.systems = 100                 #stuff on board that works on the efficency and how usable is the ship
+        self.cargocapacity = 0             #how much the ship can carry
+        self.troopCapacity = 0             #how many troops the ship can carry (crew is included on this so the real value is capacity - crew. and crew can't be bigger than this value.)
         self.marines = 0                   #how many of the crew are to be marines.
-        self.moral = 100   
+        self.moral = 100
         self.engine = 100                  #ship's engine(if 100% = 100% speed, also may suffer from reability.)
         self.supply = 100
         self.status = DOCKED
         self.captain_id = 0
         self.officers = []                 # person ids
-        self.route = []                    # provinces still to go, next first
-        self.hours_left = 0                # until the next province (or until steam is up)
+        self.tf_id = None                  # the task force it sails in
+        self.interned_by = None            # the neutral nation holding it
 
     def label(self):
         return STATUS_LABELS.get(self.status, str(self.status))
+
+    def kind_label(self):
+        return KIND_LABELS.get(self.kind, self.kind.replace("_", " ").capitalize())
+
+    def troop_room(self):
+        """Men it can still take aboard: its capacity less the crew and the troops already there."""
+        return max(0, self.troopCapacity - self.current_crew - self.troops)
+
+    def cargo_room(self):
+        return max(0, self.cargocapacity - self.cargo - self.ammo)
+
+    def can_sail(self):
+        return self.current_crew >= self.neededCrew and self.status != INTERNED
+
+
+class TaskForce(Saveable):
+    SAVE_KIND = "task_force"
+
+    def __init__(self, tf_id, number, nation, mission, ship_ids, location):
+        self.id = str(tf_id)
+        self.number = number
+        self.name = f"TF {number}"
+        self.nation = nation
+        self.mission = mission
+        self.ship_ids = list(ship_ids)     # the flagship first
+        self.location = location
+        self.formed_at = location          # the port it was formed in: "home" when sent back
+        self.status = DOCKED
+        self.route = []                    # provinces still to go, next first
+        self.hours_left = 0                # until the next province (or until steam is up)
+        self.port_hours = 0                # hours in the foreign port it lies in
+        self.units_spoted = []             # land unit ids it watches
+        self.ships_seen = []               # other nations' ship ids in the same province
+
+    def label(self):
+        return STATUS_LABELS.get(self.status, str(self.status))
+
+    def mission_label(self):
+        return MISSIONS.get(self.mission, {}).get("label", self.mission)
 
 
 class NavalHQ(Saveable):
@@ -121,9 +224,19 @@ class NavyManager(Saveable):
     def __init__(self, simulation):
         self.sim = simulation
         self.ships = {}                    # ship id -> Ship
+        self.task_forces = {}              # task force id -> TaskForce
         self.hqs = {}                      # naval HQ id -> NavalHQ
         self.depth = {}                    # water province id -> metres (others are open sea)
-        self.refusal = None                # why the last order found no route
+        self.refusal = None                # why the last order was refused
+        self.next_tf = 1
+        self.last_day = None               # the day repairs last ran
+        self.log = []                      # (date, nation, text)
+        self.player_messages = []          # texts for the player, the game shows and clears them
+
+    def after_load(self, ctx=None):
+        for name, value in (("task_forces", {}), ("next_tf", 1), ("last_day", None), ("log", []), ("player_messages", [])):
+            if not hasattr(self, name):
+                setattr(self, name, value)
 
     # --- Loading ---------------------------------------------------------------------------
 
@@ -138,10 +251,15 @@ class NavyManager(Saveable):
             hq = NavalHQ(row["id"], row["name"], row["nation"], int(row["location"]))
             self.hqs[hq.id] = hq
         for row in data.get("ships", []):
+            crew = int(row.get("crew", 0))
             ship = Ship(row["id"], row["name"], row.get("class", ""), row.get("kind", "gunboat"), row["nation"],
-                        int(row["location"]), int(row.get("home", row["location"])), row.get("hq"),
-                        row.get("crew", 0), row.get("guns", 0), row.get("speed", 10), row.get("draft", 3.0),
-                        row.get("troops", 0))
+                        int(row["location"]), int(row.get("home", row["location"])), hq_id=row.get("hq"),
+                        Mcrew=row.get("min_crew", math.ceil(crew * 0.6)), crew=crew, guns=row.get("guns", 0),
+                        speed=row.get("speed", 10), draft=row.get("draft", 3.0))
+            ship.current_crew = crew
+            ship.troopCapacity = max(crew, int(row.get("troop_capacity", crew)))
+            ship.cargocapacity = int(row.get("cargo_capacity", 0))
+            ship.marines = min(crew, int(row.get("marines", 0)))
             ship.status = DOCKED if not self.is_water(ship.location) else AT_SEA
             self.ships[ship.id] = ship
         return self
@@ -163,12 +281,54 @@ class NavyManager(Saveable):
             return False
         return any(self.is_water(n) for n in self._neighbours(province_id))
 
+    def port_owner(self, province_id):
+        province = self.sim.game_map.get_province_object_by_id(province_id)
+        if province is not None and getattr(province, "controller", None):
+            return province.controller
+        return (self._province(province_id) or {}).get("controler")
+
+    def province_name(self, province_id):
+        return (self._province(province_id) or {}).get("name") or str(province_id)
+
+    def depth_of(self, province_id):
+        return self.depth.get(province_id, OPEN_SEA_DEPTH)
+
     def deep_enough(self, ship, province_id):
-        return self.depth.get(province_id, OPEN_SEA_DEPTH) >= ship.draft
+        return self.depth_of(province_id) >= ship.draft
 
     def step_hours(self, ship):
         speed = max(1.0, ship.speed * max(0.2, ship.engine / 100))
         return max(1, math.ceil(STEP_MILES / speed))
+
+    # --- Sides -----------------------------------------------------------------------------------
+
+    def _root(self, tag):
+        return self.sim._get_root_nation_tag(tag)
+
+    def _war_of(self, tag):
+        root = self._root(tag)
+        return next((w for w in getattr(self.sim, "wars", []) if w.active and w.sides_of(root) is not None), None)
+
+    def _allied(self, a, b):
+        a, b = self._root(a), self._root(b)
+        for war in getattr(self.sim, "wars", []):
+            if war.active:
+                sides = war.sides_of(a)
+                if sides is not None and b in {self._root(t) for t in sides[0]}:
+                    return True
+        return False
+
+    def port_standing(self, nation, port):
+        """What the port is to the nation's ships: HOME, ALLIED, FOREIGN (a visit in peace),
+        NEUTRAL (a neutral port while the nation is at war) or ENEMY."""
+        owner = self.port_owner(port)
+        if not owner or self._root(owner) == self._root(nation):
+            return HOME
+        if self.sim.at_war(nation, owner):
+            return ENEMY
+        if self._allied(nation, owner):
+            return ALLIED
+        return NEUTRAL if self._war_of(nation) is not None else FOREIGN
 
     # --- Who -------------------------------------------------------------------------------------
 
@@ -177,6 +337,14 @@ class NavyManager(Saveable):
 
     def ships_at(self, province_id):
         return [s for s in self.ships.values() if s.location == province_id]
+
+    def docked_at(self, port):
+        """Ships lying in the port, task force or not, interned ones included."""
+        return sorted((s for s in self.ships.values() if s.location == port and not self.is_water(port)),
+                      key=lambda s: (s.nation, s.tf_id or "", -s.crew, s.id))
+
+    def ports_with_ships(self):
+        return sorted({s.location for s in self.ships.values() if not self.is_water(s.location)})
 
     def ships_of_hq(self, hq_id):
         return [s for s in self.ships.values() if s.hq_id == hq_id]
@@ -187,34 +355,163 @@ class NavyManager(Saveable):
                 return ship
         return None
 
-    def player_commands(self, ship):
-        return ship is not None and ship.nation == self.sim.player_nation
+    def player_commands(self, thing):
+        return thing is not None and thing.nation == self.sim.player_nation
+
+    def tf_ships(self, tf):
+        return [self.ships[s] for s in tf.ship_ids if s in self.ships]
+
+    def tf_of(self, ship):
+        return self.task_forces.get(ship.tf_id) if ship is not None and ship.tf_id else None
+
+    def task_forces_of(self, tag):
+        return sorted((t for t in self.task_forces.values() if t.nation == tag), key=lambda t: t.number)
+
+    def task_forces_at(self, province_id):
+        return sorted((t for t in self.task_forces.values() if t.location == province_id), key=lambda t: t.number)
+
+    def flagship(self, tf):
+        ships = self.tf_ships(tf)
+        return ships[0] if ships else None
+
+    def commander_id(self, tf):
+        flagship = self.flagship(tf)
+        return flagship.captain_id if flagship is not None else 0
+
+    def tf_draft(self, tf):
+        return max((s.draft for s in self.tf_ships(tf)), default=0.0)
+
+    def tf_step_hours(self, tf):
+        return max((self.step_hours(s) for s in self.tf_ships(tf)), default=1)
+
+    def tf_speed(self, tf):
+        return min((s.speed * max(0.2, s.engine / 100) for s in self.tf_ships(tf)), default=0.0)
+
+    # --- Task forces -------------------------------------------------------------------------------
+
+    def mission_check(self, mission, ships):
+        """(ok, why not) for these ships on this mission."""
+        rule = MISSIONS.get(mission)
+        if rule is None:
+            return False, "Pick a mission."
+        if not ships:
+            return False, "Pick the ships first."
+        label = rule["label"]
+        kinds = {s.kind for s in ships}
+        banned = sorted(k for k in kinds if k in rule.get("no", ()))
+        if banned:
+            return False, f"{label}: no {', '.join(KIND_LABELS.get(k, k).lower() + 's' for k in banned)}."
+        needs = rule.get("needs")
+        if needs and not kinds & set(needs):
+            return False, f"{label} needs a {' or '.join(KIND_LABELS.get(k, k).lower() for k in needs)}."
+        if rule.get("warship") and not any(is_warship(s) for s in ships):
+            return False, f"{label} needs a warship to cover the landing."
+        if rule.get("guns") and any(s.guns <= 0 for s in ships):
+            return False, f"{label}: every ship must carry guns."
+        return True, ""
+
+    def form_task_force(self, ship_ids, mission):
+        """Put docked ships of one nation in one port into a new task force. Returns
+        (task force or None, message)."""
+        ships = [self.ships[str(i)] for i in ship_ids if str(i) in self.ships]
+        if not ships:
+            return None, "Pick the ships first."
+        nation, port = ships[0].nation, ships[0].location
+        for ship in ships:
+            if ship.nation != nation or ship.location != port:
+                return None, "A task force is formed of one nation's ships in one port."
+            if ship.tf_id:
+                return None, f"The {ship.name} already sails in {self.task_forces[ship.tf_id].name}."
+            if ship.status == INTERNED:
+                return None, f"The {ship.name} is interned."
+            if ship.status != DOCKED:
+                return None, f"The {ship.name} is not in port."
+        ok, why = self.mission_check(mission, ships)
+        if not ok:
+            return None, why
+        ships.sort(key=lambda s: (not is_warship(s) if mission not in ("cargo", "transport") else 0,
+                                  -s.crew, s.id))
+        number = self.next_tf
+        self.next_tf += 1
+        tf = TaskForce(f"TF{number}", number, nation, mission, [s.id for s in ships], port)
+        self.task_forces[tf.id] = tf
+        for ship in ships:
+            ship.tf_id = tf.id
+        return tf, f"{tf.name} formed: {MISSIONS[mission]['label'].lower()}, {len(ships)} ships."
+
+    def set_mission(self, tf_id, mission):
+        tf = self.task_forces.get(str(tf_id))
+        if tf is None:
+            return False, "No such task force."
+        ok, why = self.mission_check(mission, self.tf_ships(tf))
+        if ok:
+            tf.mission = mission
+            return True, f"{tf.name}: {MISSIONS[mission]['label'].lower()}."
+        return False, why
+
+    def disband(self, tf_id):
+        """Back to the port's ships, one by one. Only in port."""
+        tf = self.task_forces.get(str(tf_id))
+        if tf is None:
+            return False, "No such task force."
+        if self.is_water(tf.location):
+            return False, f"{tf.name} is at sea: bring it into port to disband it."
+        self._dissolve(tf, DOCKED)
+        return True, f"{tf.name} disbanded at {self.province_name(tf.location)}."
+
+    def _dissolve(self, tf, status):
+        for ship in self.tf_ships(tf):
+            ship.tf_id = None
+            ship.status = status
+            ship.location = tf.location
+        self.task_forces.pop(tf.id, None)
+
+    def detach(self, ship_id):
+        """Take a ship out of its task force in port (the task force stays, unless it empties)."""
+        ship = self.ships.get(str(ship_id))
+        tf = self.tf_of(ship)
+        if tf is None:
+            return False, "It sails in no task force."
+        if self.is_water(tf.location):
+            return False, f"{tf.name} is at sea."
+        rest = [s for s in self.tf_ships(tf) if s.id != ship.id]
+        ok, why = self.mission_check(tf.mission, rest) if rest else (True, "")
+        if not ok:
+            return False, f"Without the {ship.name}: {why}"
+        tf.ship_ids.remove(ship.id)
+        ship.tf_id, ship.status = None, DOCKED
+        if not tf.ship_ids:
+            self.task_forces.pop(tf.id, None)
+        return True, f"The {ship.name} leaves {tf.name}."
 
     # --- Orders and movement --------------------------------------------------------------------
 
-    def path(self, ship, destination):
-        """Water provinces from the ship to the destination (a water province or a port),
-        the destination last, or None. Never through water too shallow for the ship."""
-        if destination == ship.location:
+    def path(self, ship, destination, start=None):
+        """Water provinces from the ship (or task force: anything with location and draft) to the
+        destination (a water province or a port), the destination last, or None. Never through
+        water too shallow for it."""
+        start = ship.location if start is None else start
+        draft = ship.draft if hasattr(ship, "draft") else self.tf_draft(ship)
+        if destination == start:
             return []
         if self._province(destination) is None:
             return None
         to_port = not self.is_water(destination)
         if to_port and not self.is_port(destination):
             return None
-        came = {ship.location: None}
-        queue = deque([ship.location])
+        came = {start: None}
+        queue = deque([start])
         while queue:
             current = queue.popleft()
             for near in sorted(self._neighbours(current)):
                 if near in came:
                     continue
-                if near == destination and to_port and (self.is_water(current) or current == ship.location
+                if near == destination and to_port and (self.is_water(current) or current == start
                                                          and self.is_water(near)):
                     came[near] = current
                     queue.clear()
                     break
-                if not self.is_water(near) or not self.deep_enough(ship, near):
+                if not self.is_water(near) or self.depth_of(near) < draft:
                     continue
                 came[near] = current
                 if near == destination:
@@ -224,66 +521,252 @@ class NavyManager(Saveable):
         if destination not in came:
             return None
         route = [destination]
-        while came[route[-1]] != ship.location:
+        while came[route[-1]] != start:
             route.append(came[route[-1]])
         return list(reversed(route))
 
-    def order_move(self, ship_id, destination):
-        """Send a ship to a water province or a port. Returns the route ([] if none)."""
+    def order_move(self, tf_id, destination):
+        """Send a task force to a water province or a port. Returns the route ([] if none, with
+        the reason in self.refusal)."""
         self.refusal = None
-        ship = self.ships.get(str(ship_id))
-        if ship is None:
+        tf = self.task_forces.get(str(tf_id))
+        if tf is None:
+            ship = self.ships.get(str(tf_id))
+            tf = self.tf_of(ship)
+            if tf is None:
+                self.refusal = (f"The {ship.name} is in no task force: form one in port first." if ship is not None
+                                else "No such task force.")
+                return []
+        name = self.province_name(destination)
+        short = [s for s in self.tf_ships(tf) if not s.can_sail()]
+        if short:
+            ship = short[0]
+            why = "is interned" if ship.status == INTERNED else f"is short of crew ({ship.current_crew} of {ship.neededCrew} needed)"
+            self.refusal = f"{tf.name} can't sail: the {ship.name} {why}."
             return []
-        route = self.path(ship, destination)
+        if not self.is_water(destination) and self.is_port(destination) \
+                and self.port_standing(tf.nation, destination) == ENEMY:
+            self.refusal = f"{name} is an enemy port."
+            return []
+        route = self.path(tf, destination)
         if route is None:
-            name = (self._province(destination) or {}).get("name", destination)
             if not self.is_water(destination) and not self.is_port(destination):
                 self.refusal = f"{name} is inland: ships sail to water or to a port."
             else:
-                self.refusal = f"No way by water to {name} for the {ship.name} (draft {ship.draft:g} m)."
+                self.refusal = f"No way by water to {name} for {tf.name} (draft {self.tf_draft(tf):g} m)."
             return []
         if not route:
             return []
-        ship.route = route
-        if ship.status in (DOCKED,):
-            ship.status, ship.hours_left = RAISING_STEAM, STEAM_HOURS
-        elif ship.status != RAISING_STEAM:
-            ship.status, ship.hours_left = SAILING, self.step_hours(ship)
+        tf.route = route
+        if tf.status == DOCKED:
+            tf.status, tf.hours_left = RAISING_STEAM, STEAM_HOURS
+        elif tf.status != RAISING_STEAM:
+            tf.status, tf.hours_left = SAILING, self.tf_step_hours(tf)
+        self._sync(tf)
         return list(route)
 
-    def stop(self, ship_id):
-        ship = self.ships.get(str(ship_id))
-        if ship is None:
+    def stop(self, tf_id):
+        tf = self.task_forces.get(str(tf_id))
+        if tf is None:
             return
-        ship.route = []
-        ship.hours_left = 0
-        ship.status = AT_SEA if self.is_water(ship.location) else DOCKED
+        tf.route = []
+        tf.hours_left = 0
+        tf.status = AT_SEA if self.is_water(tf.location) else DOCKED
+        self._sync(tf)
+
+    def _sync(self, tf):
+        for ship in self.tf_ships(tf):
+            ship.location, ship.status = tf.location, tf.status
 
     def hourly_tick(self):
-        for ship in sorted(self.ships.values(), key=lambda s: s.id):
-            if not ship.route:
-                continue
-            ship.hours_left -= 1
-            if ship.hours_left > 0:
-                continue
-            if ship.status == RAISING_STEAM:
-                ship.status, ship.hours_left = SAILING, self.step_hours(ship)
-                continue
-            ship.location = ship.route.pop(0)
-            if ship.route:
-                ship.hours_left = self.step_hours(ship)
-            else:
-                ship.status = AT_SEA if self.is_water(ship.location) else DOCKED
-                ship.hours_left = 0
+        for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
+            if tf.route:
+                self._advance(tf)
+        for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
+            self._in_port(tf)
+        for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
+            self.spot_land(tf)
+        self.ships_in_sight()
+        day = getattr(self.sim, "tick_count", 0) // 24
+        if day != self.last_day:
+            self.last_day = day
+            self.daily_tick()
 
-    def route_info(self, ship):
-        """(provinces left, hours to arrive) for the ship's voyage, or None."""
-        if not ship.route:
+    def _advance(self, tf):
+        tf.hours_left -= 1
+        if tf.hours_left > 0:
+            return
+        if tf.status == RAISING_STEAM:
+            tf.status, tf.hours_left = SAILING, self.tf_step_hours(tf)
+            self._sync(tf)
+            return
+        tf.location = tf.route.pop(0)
+        tf.port_hours = 0
+        if tf.route:
+            tf.hours_left = self.tf_step_hours(tf)
+        else:
+            tf.status = AT_SEA if self.is_water(tf.location) else DOCKED
+            tf.hours_left = 0
+            if tf.status == DOCKED:
+                standing = self.port_standing(tf.nation, tf.location)
+                if standing in (FOREIGN, NEUTRAL):
+                    self._tell(tf.nation, f"{tf.name} puts in at {self.province_name(tf.location)}, a "
+                                          f"{'neutral' if standing == NEUTRAL else 'foreign'} port: "
+                                          f"{PORT_VISIT_HOURS} hours before it must leave"
+                               + (" or be interned." if standing == NEUTRAL else "."))
+        self._sync(tf)
+
+    def route_info(self, tf):
+        """(provinces left, hours to arrive) for the task force's voyage, or None."""
+        if tf is None or not getattr(tf, "route", None):
             return None
-        hours = ship.hours_left + self.step_hours(ship) * (len(ship.route) - 1)
-        if ship.status == RAISING_STEAM:
-            hours += self.step_hours(ship)
-        return list(ship.route), hours
+        step = self.tf_step_hours(tf)
+        hours = tf.hours_left + step * (len(tf.route) - 1)
+        if tf.status == RAISING_STEAM:
+            hours += step
+        return list(tf.route), hours
+
+    # --- Ports -----------------------------------------------------------------------------------
+
+    def _in_port(self, tf):
+        """A task force lying in a foreign port: the clock runs; in peace it is then asked to
+        leave, at war it is interned."""
+        if tf.status != DOCKED or tf.route or self.is_water(tf.location):
+            tf.port_hours = 0
+            return
+        standing = self.port_standing(tf.nation, tf.location)
+        if standing not in (FOREIGN, NEUTRAL):
+            tf.port_hours = 0
+            return
+        tf.port_hours += 1
+        if tf.port_hours < PORT_VISIT_HOURS:
+            return
+        host = self._root(self.port_owner(tf.location))
+        port = self.province_name(tf.location)
+        if standing == NEUTRAL:
+            ships = self.tf_ships(tf)
+            for ship in ships:
+                ship.interned_by = host
+            self._dissolve(tf, INTERNED)
+            self._tell(tf.nation, f"{tf.name} stayed past {PORT_VISIT_HOURS} hours in neutral {port}: "
+                                  f"{host} interns its {len(ships)} ships until the war is over.", public=True)
+            return
+        home = self.nearest_home_port(tf)
+        tf.port_hours = 0
+        if home is not None and self.order_move(tf.id, home):
+            self._tell(tf.nation, f"{host} asks {tf.name} to leave {port}: it sails for "
+                                  f"{self.province_name(home)}.")
+        else:
+            self._tell(tf.nation, f"{host} asks {tf.name} to leave {port}, but it has no way home.")
+
+    def nearest_home_port(self, tf):
+        """The closest port of its own nation it can reach: where it was formed first."""
+        if self.port_standing(tf.nation, tf.formed_at) == HOME and self.path(tf, tf.formed_at) is not None:
+            return tf.formed_at
+        best = None
+        for province in self.sim.game_map.provinces:
+            pid = province.get("id")
+            if pid == tf.location or not self.is_port(pid) or self.port_standing(tf.nation, pid) != HOME:
+                continue
+            route = self.path(tf, pid)
+            if route and (best is None or len(route) < best[0]):
+                best = (len(route), pid)
+        return best[1] if best else None
+
+    def can_repair(self, ship):
+        return (ship.status == DOCKED and not self.is_water(ship.location)
+                and self.port_standing(ship.nation, ship.location) in (HOME, ALLIED))
+
+    def daily_tick(self):
+        """Repairs and supplies in own and allied ports; interned ships go free once their war is over."""
+        for ship in sorted(self.ships.values(), key=lambda s: s.id):
+            if ship.status == INTERNED:
+                if self._war_of(ship.nation) is None:
+                    ship.status, ship.interned_by = DOCKED, None
+                    self._tell(ship.nation, f"The war is over: the {ship.name} is released at "
+                                            f"{self.province_name(ship.location)}.")
+                continue
+            if not self.can_repair(ship):
+                continue
+            ship.hull = min(100, ship.hull + REPAIR_PER_DAY)
+            ship.systems = min(100, ship.systems + REPAIR_PER_DAY)
+            ship.engine = min(100, ship.engine + REPAIR_PER_DAY)
+            ship.supply = min(100, ship.supply + RESUPPLY_PER_DAY)
+            if self.port_standing(ship.nation, ship.location) == HOME and ship.current_crew < ship.crew:
+                ship.current_crew = min(ship.crew, ship.current_crew + max(1, int(ship.crew * CREW_BACK_PER_DAY)))
+
+    # --- Sight -----------------------------------------------------------------------------------
+
+    def watched(self, tf):
+        """Land provinces a task force watches: the port it lies in, or the shores beside it."""
+        if not self.is_water(tf.location):
+            return [tf.location]
+        return sorted(n for n in self._neighbours(tf.location) if not self.is_water(n))
+
+    def tf_spotting(self, tf):
+        power = min(TF_SPOT_MAX, TF_SPOT_BASE + TF_SPOT_PER_SHIP * (len(tf.ship_ids) - 1))
+        return power + (TF_SPOT_PORT if not self.is_water(tf.location) else 0)
+
+    def spot_land(self, tf):
+        """Roll to spot other nations' units on the watched shores; forget those gone from them."""
+        sim = self.sim
+        watched = set(self.watched(tf))
+        root = self._root(tf.nation)
+        keep = []
+        for unit_id in tf.units_spoted:
+            unit = sim._find_unit_by_id(unit_id)
+            if unit is not None and unit.location in watched:
+                keep.append(unit_id)
+        tf.units_spoted = keep
+        power = self.tf_spotting(tf)
+        for province_id in sorted(watched):
+            for unit in sim.get_unit_by_location(province_id):
+                if unit.id in tf.units_spoted or self._root(unit.nation) == root:
+                    continue
+                if random.randint(0, 100) < (power + unit.visibility) // 2:
+                    tf.units_spoted.append(unit.id)
+
+    def ships_in_sight(self):
+        """Ships see other nations' ships only in the same province."""
+        by_place = {}
+        for ship in self.ships.values():
+            by_place.setdefault(ship.location, []).append(ship)
+        for tf in self.task_forces.values():
+            root = self._root(tf.nation)
+            tf.ships_seen = sorted(s.id for s in by_place.get(tf.location, []) if self._root(s.nation) != root)
+
+    def units_seen_by(self, roots):
+        """Land unit ids the task forces of these nations (root tags) watch."""
+        seen = set()
+        for tf in self.task_forces.values():
+            if self._root(tf.nation) in roots:
+                seen.update(tf.units_spoted)
+        return seen
+
+    def lit_by(self, roots):
+        """Provinces the ships of these nations light under the fog: where they are and the
+        shores beside them."""
+        lit = set()
+        for ship in self.ships.values():
+            if self._root(ship.nation) in roots:
+                lit.add(ship.location)
+                if self.is_water(ship.location):
+                    lit.update(self._neighbours(ship.location))
+        return lit
+
+    # --- Messages --------------------------------------------------------------------------------
+
+    def _tell(self, nation, text, public=False):
+        sim = self.sim
+        date = f"{getattr(sim, 'current_day', '')} {getattr(sim, 'current_month', '')}/{getattr(sim, 'current_year', '')}"
+        self.log.append((date, nation, text))
+        del self.log[:-200]
+        if self._root(nation) == self._root(getattr(sim, "player_nation", None)):
+            self.player_messages.append(text)
+            del self.player_messages[:-20]
+        politics = getattr(sim, "politics", None)
+        if public and politics is not None:
+            politics.add_log(self._root(nation), text)
 
     # --- Captains and admirals ---------------------------------------------------------------------
 

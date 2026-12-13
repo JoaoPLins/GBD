@@ -93,6 +93,9 @@ def build_war_game():
     war = quiet(sim.start_civil_war, "URU", 2)
     sim.diplomacy.player_override = True
     quiet(sim.diplomacy.sue_for_peace, war, "URU")
+    # A task force at sea, watching the coast.
+    tf, _ = sim.navy.form_task_force(["S1", "S2"], "surface")
+    sim.navy.order_move(tf.id, 117)
     tick(sim, 24)
     # A prisoner, and an event waiting for the player.
     rebel_units = {u.id for u in sim._all_units() if u.nation == "BLA"}
