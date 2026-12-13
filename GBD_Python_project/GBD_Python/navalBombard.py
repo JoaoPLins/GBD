@@ -1,9 +1,13 @@
 """Shore bombardment: a task force on the bombard mission shells a land province from the water
 beside it. Mixed into navy.NavyManager.
 
-* The order (order_bombard) names the province and a stance. The task force sails to the
-  water beside it that is deep enough (the nearest), then shells it every daylight hour while
-  it has shells and there is an enemy there (enemy units, or enemy land: its buildings).
+* The order (order_bombard) names the province and a stance. It puts the task force on the
+  bombard mission if it wasn't (its ships must all carry guns). A bombard task force takes the
+  order from a plain right click on an enemy shore too (wants_bombard). It sails to the water
+  beside it that is deep enough (the nearest), then shells it every daylight hour while it has
+  shells and there is an enemy there: enemy units, or enemy land with buildings standing.
+* Out of shells, or with a ship badly hit, it stops and sails for its nearest home port.
+* On enemy land the shells hit its buildings too (each hour one of them in reach).
 * Range (shipDesign.GUNS) decides the fight. Standing off (STAND_OFF), the task force lies at
   STAND_OFF_SHARE of its longest gun's range: only the guns that reach fire, and not well, but
   shore guns with less range can't answer. Closing in (CLOSE_IN_YARDS) every gun fires, better,
@@ -65,6 +69,22 @@ class BombardMixin:
         province = self._province_object(province_id)
         return province is not None and self.sim.at_war(tf.nation, getattr(province, "controller", None))
 
+    def _enemy_buildings(self, tf, province_id):
+        """The buildings standing on enemy land there: what the shells can wreck."""
+        if not self._enemy_land(tf, province_id):
+            return []
+        province = self._province_object(province_id)
+        return [b for b in getattr(province, "buildings", []) if getattr(b, "health", 0) > 0]
+
+    def _bombard_worth(self, tf, province_id):
+        return bool(self._bombard_enemies(tf, province_id) or self._enemy_buildings(tf, province_id))
+
+    def wants_bombard(self, tf, province_id):
+        """A plain right click on this province with the task force selected means 'shell it':
+        a bombard task force, a land province, an enemy there."""
+        return (tf is not None and tf.mission == "bombard" and not self.is_water(province_id)
+                and self._province(province_id) is not None and self._bombard_worth(tf, province_id))
+
     def has_shells(self, tf):
         return any(b["count"] and b.get("shells", 0) > 0 for s in self.tf_ships(tf) for b in s.batteries)
 
@@ -96,25 +116,34 @@ class BombardMixin:
         tf = self.task_forces.get(str(tf_id))
         if tf is None:
             return False, "No such task force."
-        if tf.mission != "bombard":
-            return False, f"{tf.name} is not on a bombardment mission."
         if self.is_water(province_id) or self._province(province_id) is None:
             return False, "Ships shell land: pick a province on the shore."
         name = self.province_name(province_id)
-        if not self._bombard_enemies(tf, province_id) and not self._enemy_land(tf, province_id):
+        if not self._bombard_worth(tf, province_id):
             return False, f"There is no enemy at {name}."
         if not self.has_shells(tf):
             return False, f"{tf.name} has no shells left."
         spot = self.bombard_spot(tf, province_id)
         if spot is None:
             return False, f"{name} has no water beside it deep enough for {tf.name} (draft {self.tf_draft(tf):g} m)."
+        changed = tf.mission != "bombard"
+        if changed:
+            ok, why = self.mission_check("bombard", self.tf_ships(tf))
+            if not ok:
+                return False, why
         if spot != tf.location and not self.order_move(tf.id, spot):
             return False, self.refusal or f"{tf.name} can't get to {self.province_name(spot)}."
+        if changed:
+            if getattr(self, "take_over", None):
+                self.take_over(tf)                         # a cargo force leaves the planner
+            tf.mission = "bombard"
         tf.bombard_target, tf.bombard_from, tf.bombard_stance = province_id, spot, stance
-        tf.bombard_today = [0, 0, 0, 0]
+        tf.bombard_today = [0, 0, 0, 0, 0]
         verb = "shells" if spot == tf.location else f"sails for {self.province_name(spot)} to shell"
         text = (f"{tf.name} {verb} {name}, {BOMBARD_STANCES[stance].lower()} "
                 f"({self.bombard_yards(tf, stance):,} yards).")
+        if changed:
+            text = f"{tf.name} is now on shore bombardment. " + text
         self._tell(tf.nation, text)
         return True, text
 
@@ -126,6 +155,18 @@ class BombardMixin:
         tf.bombard_target = tf.bombard_from = None
         if why:
             self._tell(tf.nation, f"{tf.name} stops shelling {self.province_name(target)}: {why}.", public=True)
+
+    def bombard_retreat(self, tf, why):
+        """Stop shelling and sail for the nearest home port (out of shells, or badly hit)."""
+        target = getattr(tf, "bombard_target", None)
+        where = self.province_name(target) if target is not None else self.province_name(tf.location)
+        self.stop_bombard(tf)
+        home = self.nearest_home_port(tf)
+        if home is not None and self.order_move(tf.id, home):
+            self._tell(tf.nation, f"{tf.name} stops shelling {where}: {why}. It sails home for "
+                                  f"{self.province_name(home)}.", public=True)
+        else:
+            self._tell(tf.nation, f"{tf.name} stops shelling {where}: {why}, and has no way home.", public=True)
 
     # --- The shelling ------------------------------------------------------------------------
 
@@ -145,7 +186,7 @@ class BombardMixin:
                 self.stop_bombard(tf)
                 continue
             enemies = self._bombard_enemies(tf, target)
-            enemy_land = self._enemy_land(tf, target)
+            enemy_land = bool(self._enemy_buildings(tf, target))
             if not enemies and not enemy_land:
                 self.stop_bombard(tf, "no enemy is left there")
                 continue
@@ -154,15 +195,18 @@ class BombardMixin:
                     self._bombard_report(tf)
                 continue
             if not self.has_shells(tf):
-                self.stop_bombard(tf, "it has fired its last shells")
+                self.bombard_retreat(tf, "it has fired its last shells")
                 continue
             self._fire_on_shore(tf, target, enemies, enemy_land)
             if tf.id in self.task_forces:
                 self._shore_fire(tf, target)
-            if tf.id in self.task_forces:
-                worst = min((s.hull for s in self.tf_ships(tf)), default=100)
-                if worst < WITHDRAW_HULL:
-                    self.stop_bombard(tf, f"a ship is badly hit (hull {worst:.0f})")
+            if tf.id not in self.task_forces:
+                continue
+            worst = min((s.hull for s in self.tf_ships(tf)), default=100)
+            if worst < WITHDRAW_HULL:
+                self.bombard_retreat(tf, f"a ship is badly hit (hull {worst:.0f})")
+            elif not self.has_shells(tf):
+                self.bombard_retreat(tf, "it has fired its last shells")
 
     def _fire_on_shore(self, tf, target, enemies, enemy_land):
         yards = self.bombard_yards(tf)
@@ -187,7 +231,7 @@ class BombardMixin:
         reach = reach_power / power
         combat = getattr(self.sim, "combat", None)
         if enemy_land:
-            self._shell_shore_building(target, power, reach)
+            tf.bombard_today[4] += self._shell_shore_building(target, power, reach)
         if not enemies or combat is None:
             return
         unit = random.choice(enemies)
@@ -212,17 +256,21 @@ class BombardMixin:
     def _shell_shore_building(self, province_id, power, reach):
         from combat import BUILDING_DAMAGE
         province = self._province_object(province_id)
-        buildings = [b for b in getattr(province, "buildings", []) if hasattr(b, "health")]
+        """One building standing there takes the hour's shells, if they reach it. Returns the
+        damage done."""
+        buildings = [b for b in getattr(province, "buildings", []) if getattr(b, "health", 0) > 0]
         if not buildings:
-            return
+            return 0
         building = random.choice(buildings)
         if building.building_type not in COASTAL_BUILDINGS and random.random() > reach:
-            return                                         # inland, out of reach
+            return 0                                       # inland, out of reach
+        before = building.health
         building.health = max(0, round(building.health - power * BUILDING_DAMAGE * random.uniform(0.5, 1.5), 1))
         building.repair_wait = None
         combat = getattr(self.sim, "combat", None)
         if combat is not None:
             combat.damaged.add(province_id)
+        return before - building.health
 
     def shore_guns(self, tf, province_id):
         """[(calibre, guns, range)] the shore can fire at the task force with."""
@@ -284,14 +332,16 @@ class BombardMixin:
         self._tell(ship.nation, f"The {ship.name} is sunk by {by} off {self.province_name(ship.location)}.", public=True)
 
     def _bombard_report(self, tf):
-        today = getattr(tf, "bombard_today", None) or [0, 0, 0, 0]
+        today = (list(getattr(tf, "bombard_today", None) or []) + [0] * 5)[:5]
         target = getattr(tf, "bombard_target", None)
         if target is not None and (today[3] or today[2]):
             text = (f"{tf.name} shelled {self.province_name(target)} today: {today[3]} shells, {today[0]} hits on troops, "
                     f"about {today[1]} casualties")
+            if today[4]:
+                text += f", {today[4]:.0f} points of damage to buildings"
             text += f"; shore guns hit us {today[2]} times." if today[2] else "."
             self._tell(tf.nation, text)
-        tf.bombard_today = [0, 0, 0, 0]
+        tf.bombard_today = [0, 0, 0, 0, 0]
 
     def refill_shells(self, ship):
         for b in ship.batteries:

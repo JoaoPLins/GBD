@@ -348,15 +348,17 @@ class TaskForce(Saveable):
         self.bombard_target = None         # bombard: the land province it shells...
         self.bombard_from = None           # ...from this water province...
         self.bombard_stance = STAND_OFF    # ...standing off or closing in (navalBombard)
-        self.bombard_today = [0, 0, 0, 0]  # hits on troops, casualties, hits taken, shells fired
+        self.bombard_today = [0, 0, 0, 0, 0]  # hits on troops, casualties, hits taken, shells fired,
+                                              # building damage done
 
     def after_load(self, ctx=None):
         self.__dict__.pop("ships_seen", None)
         for name, value in (("tfs_spoted", []), ("spoted_by", []), ("spoted_by_units", []), ("out_of_fuel", False),
                             ("automatic", True), ("cargo_mode", None), ("bombard_target", None),
-                            ("bombard_from", None), ("bombard_stance", STAND_OFF), ("bombard_today", [0, 0, 0, 0])):
+                            ("bombard_from", None), ("bombard_stance", STAND_OFF), ("bombard_today", [0, 0, 0, 0, 0])):
             if not hasattr(self, name):
                 setattr(self, name, list(value) if isinstance(value, list) else value)
+        self.bombard_today = (list(self.bombard_today) + [0] * 5)[:5]
 
     def label(self):
         return STATUS_LABELS.get(self.status, str(self.status))

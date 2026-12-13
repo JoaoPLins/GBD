@@ -971,7 +971,7 @@ class Graphics:
                 if guns:
                     lines.append("Shore guns: " + ", ".join(f"{n}x{c:g} in. ({r:,} yd)" for c, n, r in guns))
             elif navy.player_commands(tf):
-                lines.append("Ctrl+right click a shore province to shell it (with Shift: close in)")
+                lines.append("Right click an enemy shore to shell it (with Shift: close in)")
             lines.append(f"Shells: {share} (lowest ship); longest range {navy.longest_range(tf):,} yd")
         info = navy.route_info(tf)
         if info is not None:

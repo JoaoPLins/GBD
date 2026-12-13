@@ -28,10 +28,8 @@ def rebels_at(sim, pid):
     return [u for u in sim.get_unit_by_location(pid) if u.nation == "BLA"]
 
 
-def test_only_a_bombard_force_shells_and_only_an_enemy(sim):
+def test_only_an_enemy_shore_is_shelled(sim):
     nv = sim.navy
-    surface = form(sim, ["S1"], "surface")
-    assert not nv.order_bombard(surface.id, 2)[0]
     tf = form(sim, ["S2"], "bombard")
     assert not nv.order_bombard(tf.id, 2)[0]                   # no war: no enemy at Colonia
     war(sim)
@@ -105,6 +103,57 @@ def test_armour_stops_small_shells_and_a_ship_with_no_hull_sinks(sim):
     nv.hit_ship(rivera, 6.0, 3000, "test")
     assert "S2" not in nv.ships and tf.id not in nv.task_forces
     assert any("sunk" in text for _, _, text in nv.log)
+
+
+def test_ordering_a_bombardment_puts_the_force_on_the_mission(sim):
+    nv = sim.navy
+    war(sim)
+    surface = form(sim, ["S1"], "surface")
+    ok, text = nv.order_bombard(surface.id, 2)
+    assert ok and surface.mission == "bombard" and "now on shore bombardment" in text
+    cargo = form(sim, ["S5"], "cargo")                           # an unarmed cargo ship can't
+    assert not nv.order_bombard(cargo.id, 2)[0] and cargo.mission == "cargo"
+
+
+def test_a_right_click_on_an_enemy_shore_means_bombard(sim):
+    nv = sim.navy
+    tf = form(sim, ["S1"], "bombard")
+    surface = form(sim, ["S2"], "surface")
+    assert not nv.wants_bombard(tf, 2)                           # no war yet
+    war(sim)
+    assert nv.wants_bombard(tf, 2)
+    assert not nv.wants_bombard(tf, 116)                         # water: sail there
+    assert not nv.wants_bombard(surface, 2)                      # other missions sail (Ctrl to shell)
+
+
+def test_out_of_shells_it_sails_home(sim):
+    nv = sim.navy
+    war(sim)
+    tf = form(sim, ["S1"], "bombard")
+    tf.location, tf.status = nv.bombard_spot(tf, 2), navy.AT_SEA
+    nv._sync(tf)
+    tf.bombard_target, tf.bombard_from = 2, tf.location
+    for b in nv.ships["S1"].batteries:
+        b["shells"] = 1 if b["calibre"] == 3.0 else 0        # the last shell, fired this hour
+    hours(sim, 1, start_hour=10)
+    assert tf.bombard_target is None
+    assert tf.route and tf.route[-1] == nv.nearest_home_port(tf)
+    assert any("sails home" in text for _, _, text in nv.log)
+
+
+def test_shells_wreck_buildings_on_enemy_land(sim, monkeypatch):
+    nv = sim.navy
+    war(sim)
+    tf = form(sim, ["S1"], "bombard")
+    province = sim.game_map.get_province_object_by_id(2)
+    standing = [b for b in province.buildings if b.health > 0]
+    assert standing, "Colonia should have buildings"
+    monkeypatch.setattr(random, "random", lambda: 0.0)          # every shell reaches
+    tf.bombard_today = [0, 0, 0, 0, 0]
+    before = sum(b.health for b in standing)
+    tf.bombard_stance = nb.CLOSE_IN
+    nv._fire_on_shore(tf, 2, [], True)
+    assert sum(b.health for b in standing) < before and tf.bombard_today[4] > 0
 
 
 def test_a_force_badly_hit_stops_shelling(sim):

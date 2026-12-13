@@ -105,7 +105,7 @@ class Game:
         return {"unit_numbers": dict(getattr(self, "unit_numbers", {}))}
 
     def _order_ship(self, pos):
-        """Right click with a task force selected: sail there (water, or a port)."""
+        """Right click with a task force selected: sail there (water, or a port), or shell an enemy shore."""
         navy = getattr(self.simulation, "navy", None)
         tf = navy.task_forces.get(str(self.tf_selected)) if navy is not None else None
         if tf is None or not navy.player_commands(tf):
@@ -114,8 +114,9 @@ class Game:
         province = self.map.get_province_at_point(wx, wy)
         if province is None:
             return
-        if pygame.key.get_mods() & pygame.KMOD_CTRL:
-            # Ctrl + right click: shell that shore province (with Shift: close in).
+        if pygame.key.get_mods() & pygame.KMOD_CTRL or navy.wants_bombard(tf, province["id"]):
+            # Ctrl + right click (any task force with guns: it goes on shore bombardment), or a
+            # plain right click on an enemy shore with a bombard task force: shell it (Shift: close in).
             stance = "close_in" if pygame.key.get_mods() & pygame.KMOD_SHIFT else "stand_off"
             with self.simulation.state_lock:
                 ok, text = navy.order_bombard(tf.id, province["id"], stance)
