@@ -76,7 +76,7 @@ def test_the_player_loads_and_unloads_a_cargo_task_force_by_hand(sim):
     run(sim, 1)
     rate = navy.HANDLING_TONS_PER_LEVEL * 3 * navy.CARGO_POINTS_PER_TON
     assert nv.cargo_points(tf, "supply") == rate and montevideo.suply == before - rate
-    run(sim, 20)                                       # 1,200 t at 120 t an hour: full in 10
+    run(sim, 20)                                       # 1,100 t at 120 t an hour: full in 10
     assert nv.cargo_room_points(tf) == 0 and tf.cargo_mode is None
     aboard = nv.cargo_points(tf, "supply")
     assert montevideo.suply == before - aboard

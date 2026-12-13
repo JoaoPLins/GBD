@@ -21,6 +21,7 @@ from battlePanel import BattlePanel
 from warWindow import WarWindow
 from diplomacyWindow import DiplomacyWindow
 from portWindow import PortWindow
+from shipDesigner import ShipDesignWindow
 from saveMenu import SaveMenu
 from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
@@ -93,6 +94,7 @@ class Graphics:
         self.war_window = WarWindow(self)
         self.diplomacy_window = DiplomacyWindow(self)
         self.port_window = PortWindow(self)
+        self.ship_design_window = ShipDesignWindow(self)
         self.save_menu = SaveMenu(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
@@ -958,6 +960,19 @@ class Graphics:
                 lines.append(f"{naval.CARGO_MODES[tf.cargo_mode]} at {navy.handling_tons(tf)} t an hour")
             else:
                 lines.append("Automatic: the planner's to use" if tf.automatic else "Under your orders (port window)")
+        if tf.mission == "bombard" and self._is_player_side_nation(tf.nation):
+            shells = [s.shells_share() for s in navy.tf_ships(tf) if s.batteries]
+            share = f"{min(shells) * 100:.0f}%" if shells else "none"
+            if tf.bombard_target is not None:
+                stance = naval.BOMBARD_STANCES.get(tf.bombard_stance, tf.bombard_stance)
+                lines.append(f"Shelling {navy.province_name(tf.bombard_target)}: {stance.lower()} at "
+                             f"{navy.bombard_yards(tf):,} yd")
+                guns = navy.shore_guns(tf, tf.bombard_target)
+                if guns:
+                    lines.append("Shore guns: " + ", ".join(f"{n}x{c:g} in. ({r:,} yd)" for c, n, r in guns))
+            elif navy.player_commands(tf):
+                lines.append("Ctrl+right click a shore province to shell it (with Shift: close in)")
+            lines.append(f"Shells: {share} (lowest ship); longest range {navy.longest_range(tf):,} yd")
         info = navy.route_info(tf)
         if info is not None:
             lines.append(f"Bound for {navy.province_name(info[0][-1])}: {info[1]} h")
@@ -966,7 +981,7 @@ class Graphics:
         lines.append("")
         lines.append("Ships:")
         for ship in navy.tf_ships(tf):
-            lines.append(f"  {naval.KIND_SHORT.get(ship.kind, '')} {ship.name}  hull {ship.hull}")
+            lines.append(f"  {naval.KIND_SHORT.get(ship.kind, '')} {ship.name}  hull {ship.hull:g}  {ship.armament_text()}")
             lines.append(f"     crew {ship.current_crew}/{ship.crew}  coal {ship.fuel:.0f}/{ship.fuelCapacity}  "
                          f"food {ship.supply}")
         for line in lines:
@@ -1780,17 +1795,25 @@ class Graphics:
             self.screen.blit(label, label.get_rect(midleft=(box.left + 21, box.centery)))
 
     def draw_bombardments(self) -> None:
-        """A dashed orange line from guns we can see to the province they shell, with a burst."""
+        """A dashed orange line from guns (and ships) we can see to the province they shell, with a burst."""
         sim = getattr(self.game, "simulation", None)
         combat = getattr(sim, "combat", None) if sim is not None else None
-        if combat is None or not combat.bombardments:
+        navy = getattr(sim, "navy", None) if sim is not None else None
+        shelling = []
+        if combat is not None:
+            for unit_id, province_id in list(combat.bombardments.items()):
+                unit = self._find_unit_by_id(unit_id)
+                if unit is not None and self._is_unit_visible_to_player(unit):
+                    shelling.append((unit.location, province_id))
+        if navy is not None:
+            for tf in list(navy.task_forces.values()):
+                if getattr(tf, "bombard_target", None) is not None and not tf.route and self._tf_visible(tf):
+                    shelling.append((tf.location, tf.bombard_target))
+        if not shelling:
             return
         color = (236, 140, 40)
-        for unit_id, province_id in list(combat.bombardments.items()):
-            unit = self._find_unit_by_id(unit_id)
-            if unit is None or not self._is_unit_visible_to_player(unit):
-                continue
-            start, end = self._province_screen_center(unit.location), self._province_screen_center(province_id)
+        for location, province_id in shelling:
+            start, end = self._province_screen_center(location), self._province_screen_center(province_id)
             if start is None or end is None:
                 continue
             dx, dy = end[0] - start[0], end[1] - start[1]
@@ -2024,6 +2047,9 @@ class Graphics:
                 f"IP {int(player.influence_points)} (+{ip_day:.1f}/day)")
         rect = pygame.Rect(0, 0, font.size(text)[0] + 24, date_rect.height)
         rect.topright = (date_rect.left - 4, 0)
+        buttons = getattr(getattr(self, "save_menu", None), "load_button_rect", None)
+        if buttons is not None and rect.left < buttons.right + 8:
+            rect.topright = (date_rect.right, date_rect.bottom + 2)    # no room in the bar: under the date
         cache = self._top_bar_panels
         if rect.size not in cache:
             cache[rect.size] = theme.make_steel_panel(rect.size)
@@ -2670,7 +2696,7 @@ class Graphics:
         self.draw_battle_markers()
 
         # Map mode buttons and legend (hidden under the logistics window).
-        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open:
+        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open:
             self._map_mode_button_rects = []
         else:
             self._draw_map_mode_bar()
@@ -2686,6 +2712,7 @@ class Graphics:
         self.hq_window.draw_open_button()
         self.war_window.draw_open_button()
         self.diplomacy_window.draw_open_button()
+        self.ship_design_window.draw_open_button()
         self.save_menu.draw_open_button()
         self.logistics_window.draw()
         self.industry_window.draw()
@@ -2694,6 +2721,7 @@ class Graphics:
         self.hq_window.draw()
         self.war_window.draw()
         self.diplomacy_window.draw()
+        self.ship_design_window.draw()
         self.port_window.draw()
 
         # Draw UI on top of all world elements

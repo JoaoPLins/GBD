@@ -34,7 +34,7 @@ def test_transports_are_troop_ships_and_cargo_ships(sim):
     assert {navy.TROOP_SHIP, navy.CARGO_SHIP} <= kinds and "transport" not in kinds
     maldonado, rio_negro = sim.navy.ships["S4"], sim.navy.ships["S5"]
     assert maldonado.kind == navy.TROOP_SHIP and maldonado.troop_room() == 400
-    assert rio_negro.kind == navy.CARGO_SHIP and rio_negro.cargo_room() == 1200
+    assert rio_negro.kind == navy.CARGO_SHIP and rio_negro.cargo_room() == 1100
     assert sim.navy.ships["S1"].cargo_room() == 0
 
 
@@ -206,10 +206,10 @@ def test_at_war_a_neutral_port_interns_ships_that_stay(sim, monkeypatch):
 
 def test_own_ports_repair_and_resupply(sim):
     ship = sim.navy.ships["S1"]
-    ship.hull, ship.engine, ship.supply, ship.current_crew = 50, 80, 10, 50
+    ship.hull, ship.engine, ship.supply, ship.current_crew = 50, 80, 10, 20
     sim.navy.daily_tick()
     assert ship.hull == 50 + navy.REPAIR_PER_DAY and ship.engine == 80 + navy.REPAIR_PER_DAY
-    assert ship.supply == 10 + navy.RESUPPLY_PER_DAY and ship.current_crew > 50
+    assert ship.supply == 10 + navy.RESUPPLY_PER_DAY and ship.current_crew > 20
 
 
 # --- Sight --------------------------------------------------------------------------------------
@@ -438,7 +438,7 @@ def test_a_force_idling_at_sea_runs_out_of_coal(sim):
     tf = form(sim, ["S1"])
     tf.location, tf.status = 116, navy.AT_SEA
     sim.navy._sync(tf)
-    sim.navy.ships["S1"].fuel = 0.05
+    sim.navy.ships["S1"].fuel = 0.01
     sail(sim, 1)
     assert tf.out_of_fuel and tf.status == navy.AT_SEA
     assert sim.navy.order_move(tf.id, 1) == [] and "coal" in sim.navy.refusal

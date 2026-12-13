@@ -49,6 +49,13 @@ land combat, supply, the war AI and incursions never see them.
   port's pace. A manual one is worked by the player in port (cargo_mode: load supply, load
   ammo or unload) and sailed by hand.
 
+* Designs (shipDesign.py): every ship is built to a design, a Rule the Waves weight budget of
+  hull, engines, armour and up to three batteries of guns. The ship takes its speed, crew, coal,
+  guns (Ship.batteries, with the shells aboard) and armour from it. A gun's calibre sets its
+  range, the armour it pierces and its damage.
+* Shore bombardment (navalBombard.py): a bombard task force shells a shore province from the
+  water beside it, standing off at its guns' range or closing in.
+
 Ship and task force status: DOCKED (in a port, at a berth), AT_SEA (stopped on water),
 RAISING_STEAM, SAILING, INTERNED (ships only), ANCHORED (in a port, no berth free).
 """
@@ -57,7 +64,9 @@ import math
 import random
 from collections import deque
 
+import shipDesign as design
 from gamePaths import DATA_DIR
+from navalBombard import BombardMixin, BOMBARD_STANCES, STAND_OFF
 from savegame import Saveable
 
 DEFAULT_SHIPS_JSON = DATA_DIR / "starting_ships.json"
@@ -231,6 +240,39 @@ class Ship(Saveable):
         self.officers = []                 # person ids
         self.tf_id = None                  # the task force it sails in
         self.interned_by = None            # the neutral nation holding it
+        self.design_id = None              # the ShipDesign it was built to
+        self.batteries = []                # main, secondary, tertiary: calibre, count, mount, rounds, shells aboard
+        self.belt = 0.0                    # armour, inches
+        self.deck = 0.0
+        self.turret = 0.0
+        self.torpedoes = 0                 # tubes
+
+    @classmethod
+    def from_design(cls, row, plan):
+        """A ship of the data built to a design: its numbers come from the design."""
+        ship = cls(row["id"], row["name"], plan.name, plan.kind, row["nation"], int(row["location"]),
+                   int(row.get("home", row["location"])), hq_id=row.get("hq"), Mcrew=plan.min_crew(),
+                   crew=plan.crew(), guns=plan.gun_count(), speed=plan.speed, spot=plan.spot, Mfuel=plan.fuel,
+                   draft=plan.draft, fuel_use=plan.fuel_use(), sail=plan.sail, displacement=plan.displacement,
+                   keel=plan.length)
+        ship.design_id = plan.id
+        ship.batteries = [dict(b, shells=b["count"] * b["rounds"]) for b in plan.batteries if b["count"]]
+        ship.belt, ship.deck, ship.turret, ship.torpedoes = plan.belt, plan.deck, plan.turret, plan.torpedoes
+        ship.current_crew = ship.crew
+        ship.troopCapacity = ship.crew + plan.troops
+        ship.cargocapacity = plan.cargo
+        ship.marines = min(ship.crew, int(row.get("marines", 0)))
+        return ship
+
+    def armament_text(self):
+        parts = [f"{b['count']}x{b['calibre']:g}" for b in self.batteries]
+        if self.torpedoes:
+            parts.append(f"{self.torpedoes} TT")
+        return ", ".join(parts) or "unarmed"
+
+    def shells_share(self):
+        full = sum(b["count"] * b["rounds"] for b in self.batteries)
+        return sum(b.get("shells", 0) for b in self.batteries) / full if full else 0.0
 
     def label(self):
         return STATUS_LABELS.get(self.status, str(self.status))
@@ -270,11 +312,14 @@ class Ship(Saveable):
     def after_load(self, ctx=None):
         for name, value in (("current_speed", 0.0), ("issailboat", False), ("FuelConsuption", 0.0),
                             ("spotEquipment", 1), ("fuelCapacity", 0), ("fuel", 0.0), ("displacement", 0),
-                            ("keel", 0.0)):
+                            ("keel", 0.0), ("design_id", None), ("belt", 0.0), ("deck", 0.0), ("turret", 0.0),
+                            ("torpedoes", 0)):
             if not hasattr(self, name):
                 setattr(self, name, value)
         if not hasattr(self, "size"):
             self.size = ship_size(self.displacement, self.keel)
+        if not hasattr(self, "batteries"):
+            self.batteries = []
 
 
 class TaskForce(Saveable):
@@ -300,11 +345,16 @@ class TaskForce(Saveable):
         self.out_of_fuel = False           # stopped where its coal ran out
         self.automatic = True              # cargo: the logistics planner may give it orders
         self.cargo_mode = None             # cargo worked by hand in port: a CARGO_MODES key
+        self.bombard_target = None         # bombard: the land province it shells...
+        self.bombard_from = None           # ...from this water province...
+        self.bombard_stance = STAND_OFF    # ...standing off or closing in (navalBombard)
+        self.bombard_today = [0, 0, 0, 0]  # hits on troops, casualties, hits taken, shells fired
 
     def after_load(self, ctx=None):
         self.__dict__.pop("ships_seen", None)
         for name, value in (("tfs_spoted", []), ("spoted_by", []), ("spoted_by_units", []), ("out_of_fuel", False),
-                            ("automatic", True), ("cargo_mode", None)):
+                            ("automatic", True), ("cargo_mode", None), ("bombard_target", None),
+                            ("bombard_from", None), ("bombard_stance", STAND_OFF), ("bombard_today", [0, 0, 0, 0])):
             if not hasattr(self, name):
                 setattr(self, name, list(value) if isinstance(value, list) else value)
 
@@ -327,7 +377,7 @@ class NavalHQ(Saveable):
         self.staff = []                    # person ids
 
 
-class NavyManager(Saveable):
+class NavyManager(BombardMixin, Saveable):
     SAVE_KIND = "navy"
     NOT_SAVED = {"_areas": "map area of each province, worked out from the static polygons on demand"}
 
@@ -337,6 +387,8 @@ class NavyManager(Saveable):
     def __init__(self, simulation):
         self.sim = simulation
         self.ships = {}                    # ship id -> Ship
+        self.designs = {}                  # design id -> shipDesign.ShipDesign
+        self.next_design = 1
         self.task_forces = {}              # task force id -> TaskForce
         self.hqs = {}                      # naval HQ id -> NavalHQ
         self.depth = {}                    # water province id -> metres (others are open sea)
@@ -349,7 +401,7 @@ class NavyManager(Saveable):
 
     def after_load(self, ctx=None):
         self._areas = {}
-        for name, value in (("task_forces", {}), ("next_tf", 1), ("last_day", None), ("log", []), ("player_messages", [])):
+        for name, value in (("task_forces", {}), ("next_tf", 1), ("designs", {}), ("next_design", 1), ("last_day", None), ("log", []), ("player_messages", [])):
             if not hasattr(self, name):
                 setattr(self, name, value)
 
@@ -365,7 +417,16 @@ class NavyManager(Saveable):
         for row in data.get("naval_hqs", []):
             hq = NavalHQ(row["id"], row["name"], row["nation"], int(row["location"]))
             self.hqs[hq.id] = hq
+        for row in data.get("designs", []):
+            plan = design.ShipDesign.from_data(row)
+            self.designs[plan.id] = plan
         for row in data.get("ships", []):
+            plan = self.designs.get(row.get("design"))
+            if plan is not None:
+                ship = Ship.from_design(row, plan)
+                ship.status = DOCKED if not self.is_water(ship.location) else AT_SEA
+                self.ships[ship.id] = ship
+                continue
             crew = int(row.get("crew", 0))
             ship = Ship(row["id"], row["name"], row.get("class", ""), row.get("kind", "gunboat"), row["nation"],
                         int(row["location"]), int(row.get("home", row["location"])), hq_id=row.get("hq"),
@@ -737,6 +798,44 @@ class NavyManager(Saveable):
     def tf_speed(self, tf):
         return min((s.speed * max(0.2, s.engine / 100) for s in self.tf_ships(tf)), default=0.0)
 
+    # --- Designs -----------------------------------------------------------------------------------
+
+    def designs_of(self, tag):
+        return sorted((d for d in self.designs.values() if d.nation == tag), key=lambda d: (d.year, d.name))
+
+    def ships_of_design(self, design_id):
+        return sorted((s for s in self.ships.values() if s.design_id == design_id), key=lambda s: s.id)
+
+    def new_design_id(self, nation):
+        while f"{nation}-D{self.next_design}" in self.designs:
+            self.next_design += 1
+        design_id = f"{nation}-D{self.next_design}"
+        self.next_design += 1
+        return design_id
+
+    def save_design(self, draft):
+        """Keep a design drawn in the designer (a new one, or a change to one no ship is built to).
+        Returns (design or None, message)."""
+        problems = draft.problems()
+        if problems:
+            return None, problems[0]
+        old = self.designs.get(draft.id)
+        if old is not None and self.ships_of_design(old.id):
+            return None, f"Ships are built to the {old.name}: save it as a new design."
+        if any(d.name == draft.name and d.id != draft.id and d.nation == draft.nation for d in self.designs.values()):
+            return None, f"There is already a design called {draft.name}."
+        self.designs[draft.id] = draft
+        return draft, f"Design {draft.name} saved."
+
+    def delete_design(self, design_id):
+        plan = self.designs.get(design_id)
+        if plan is None:
+            return False, "No such design."
+        if self.ships_of_design(design_id):
+            return False, f"Ships are built to the {plan.name}."
+        del self.designs[design_id]
+        return True, f"Design {plan.name} deleted."
+
     # --- Task forces -------------------------------------------------------------------------------
 
     def mission_check(self, mission, ships):
@@ -942,6 +1041,7 @@ class NavyManager(Saveable):
         route = self.order_move(tf_id, destination)
         if tf is not None and (route or (destination == tf.location and self.refusal is None)):
             self.take_over(tf)
+            self.stop_bombard(tf)
         return route
 
     def stop(self, tf_id):
@@ -972,6 +1072,7 @@ class NavyManager(Saveable):
             if tf.id in self.task_forces:
                 self._take_berth(tf)
                 self._work_cargo(tf)
+        self.bombard_hour()
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
             self.spot_land(tf)
         self.spot_ships()
@@ -1163,6 +1264,7 @@ class NavyManager(Saveable):
                 ship.supply = min(100, ship.supply + int(RESUPPLY_PER_DAY * pace))
             if not self.can_repair(ship):
                 continue
+            self.refill_shells(ship)
             ship.hull = min(100, ship.hull + REPAIR_PER_DAY)
             ship.systems = min(100, ship.systems + REPAIR_PER_DAY)
             ship.engine = min(100, ship.engine + REPAIR_PER_DAY)

@@ -83,6 +83,12 @@ class PortWindow(LogisticsWindow):
         game.train_selected = None
         self.close()
 
+    def open_designs(self):
+        window = getattr(self.graphics, "ship_design_window", None)
+        if window is not None:
+            self.close()
+            window.open_for()
+
     def pick_cargo(self, tf_id):
         self.cargo_tf = tf_id
 
@@ -144,6 +150,8 @@ class PortWindow(LogisticsWindow):
         screen.blit(title, (rect.left + 14, rect.top + 10))
         quit_rect = pygame.Rect(rect.right - 74, rect.top + 8, 62, title.get_height() + 4)
         self._button(quit_rect, "Close", self.close, accent=CANCEL_ACCENT)
+        designs_rect = pygame.Rect(quit_rect.left - 130, quit_rect.top, 122, quit_rect.height)
+        self._button(designs_rect, "Ship designs", self.open_designs, accent=TAB_ACCENT)
         tag = self.graphics.player_nation_tag
         standing = navy.port_standing(tag, port) if tag else naval.HOME
         color = GOOD if standing in (naval.HOME, naval.ALLIED) else BAD if standing == naval.ENEMY else WARN
@@ -151,7 +159,7 @@ class PortWindow(LogisticsWindow):
         if standing in (naval.HOME, naval.ALLIED):
             note += ": ships repair here"
         self._text(note, (rect.left + 24 + title.get_width(), rect.top + 14), color,
-                   width=quit_rect.left - rect.left - 40 - title.get_width())
+                   width=designs_rect.left - rect.left - 40 - title.get_width())
 
         pad = 12
         inner = pygame.Rect(rect.left + pad, quit_rect.bottom + 10, rect.width - 2 * pad,
@@ -182,7 +190,7 @@ class PortWindow(LogisticsWindow):
                                f"berths {navy.berths_used(port)}/{navy.port_berths(port)}, cargo {rate} t an hour "
                                f"at a berth, {naval.ANCHOR_TONS_PER_HOUR} at anchor")
         line_h = self.graphics.ui_font.get_linesize()
-        fractions = [0.04, 0.20, 0.15, 0.12, 0.06, 0.06, 0.06, 0.09, 0.09]
+        fractions = [0.04, 0.17, 0.13, 0.11, 0.05, 0.05, 0.05, 0.08, 0.18]
         widths = [int(area.width * f) for f in fractions]
         widths.append(area.width - sum(widths))
         rows = []
@@ -205,7 +213,7 @@ class PortWindow(LogisticsWindow):
             elif ship.kind == naval.CARGO_SHIP:
                 carry = f"{ship.cargo + ship.ammo:.0f}/{ship.cargocapacity} t"
             else:
-                carry = f"{ship.guns} guns"
+                carry = ship.armament_text()
             crew_color = BAD if ship.current_crew < ship.neededCrew else (
                 WARN if ship.current_crew < ship.crew else theme.PANEL_TEXT)
             hull_color = GOOD if ship.hull >= 90 else WARN if ship.hull >= 50 else BAD

@@ -114,6 +114,14 @@ class Game:
         province = self.map.get_province_at_point(wx, wy)
         if province is None:
             return
+        if pygame.key.get_mods() & pygame.KMOD_CTRL:
+            # Ctrl + right click: shell that shore province (with Shift: close in).
+            stance = "close_in" if pygame.key.get_mods() & pygame.KMOD_SHIFT else "stand_off"
+            with self.simulation.state_lock:
+                ok, text = navy.order_bombard(tf.id, province["id"], stance)
+            if not ok:
+                self._message(f"{tf.name} can't bombard: {text}", error=True)
+            return
         with self.simulation.state_lock:
             route = navy.player_order_move(tf.id, province["id"])
         if not route and navy.refusal:
@@ -201,7 +209,7 @@ class Game:
         self._drag_select_active = False
         graphics = self.graphics
         for name in ("logistics_window", "industry_window", "politics_window", "people_window",
-                     "hq_window", "war_window", "diplomacy_window", "port_window"):
+                     "hq_window", "war_window", "diplomacy_window", "port_window", "ship_design_window"):
             window = getattr(graphics, name, None)
             if window is not None and getattr(window, "open", False) and hasattr(window, "close"):
                 window.close()
@@ -563,6 +571,8 @@ class Game:
                         continue
                     if self.graphics.port_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.ship_design_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     if self.graphics.battle_panel.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     self.graphics.scroll_people_overlay(event.y * -3)
@@ -579,6 +589,11 @@ class Game:
                 if creation_window.open:
                     if event.button == 1:
                         creation_window.handle_click(*event.pos)
+                    continue
+                design_window = self.graphics.ship_design_window
+                if event.button == 1 and design_window.handle_click(*event.pos):
+                    continue
+                if design_window.rect is not None and design_window.rect.collidepoint(event.pos):
                     continue
                 port_window = self.graphics.port_window
                 if event.button == 1 and port_window.handle_click(*event.pos):
@@ -849,6 +864,10 @@ class Game:
                 if diplomacy_rect is not None and diplomacy_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
+                design_rect = self.graphics.ship_design_window.rect
+                if design_rect is not None and design_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
                 port_rect = self.graphics.port_window.rect
                 if port_rect is not None and port_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
@@ -1034,6 +1053,10 @@ class Game:
                     self.graphics.diplomacy_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.diplomacy_window.open:
                     self.graphics.diplomacy_window.close()
+                elif event.key == pygame.K_n:
+                    self.graphics.ship_design_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.ship_design_window.open:
+                    self.graphics.ship_design_window.close()
                 elif event.key == pygame.K_ESCAPE and self.graphics.port_window.open:
                     self.graphics.port_window.close()
                 elif event.key == pygame.K_TAB:
