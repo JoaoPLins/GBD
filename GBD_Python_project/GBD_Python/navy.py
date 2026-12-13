@@ -128,7 +128,7 @@ class Ship(Saveable):
     SAVE_KIND = "ship"
 
     def __init__(self, ship_id, name, ship_class, kind, nation, location, home, hq_id=None, Mcrew=0,
-                 crew=0, guns=0, speed=10, draft=3.0, troops=0):
+                 crew=0, guns=0, speed=10,spot=1,Mfuel =10, draft=3.0, troops=0):
         self.id = str(ship_id)
         self.name = name
         self.ship_class = ship_class
@@ -140,8 +140,13 @@ class Ship(Saveable):
         self.neededCrew = int(Mcrew)       #show minimal crew required.
         self.crew = int(crew)              #optmal crew.
         self.current_crew = 0              #shows the ammount of crew currently in the ship,
-        self.guns = int(guns)
-        self.speed = float(speed)          # knots
+        self.guns = int(guns)              
+        self.speed = float(speed)          # knots(maximum speed speed)
+        self.current_speed = 0
+        self.issailboat = False            #ships that don't have engine doesn't use fuel, but engine value then is considered like the sails I guess. 
+        self.FuelConsuption=0
+        self.spotEquipment = int(spot)     #use this value to help calculate the spotting, it both needs the commanders hability + spot - size region
+        self.fuelCapacity = int(Mfuel)     #max ammount the ship can cary of fuel around. 
         self.draft = float(draft)          # metres
         self.troops = int(troops)          # men aboard now (not the crew): see troopCapacity
         self.cargo = 0                     #this will carry cargo (supply or equipment)
@@ -151,9 +156,9 @@ class Ship(Saveable):
         self.cargocapacity = 0             #how much the ship can carry
         self.troopCapacity = 0             #how many troops the ship can carry (crew is included on this so the real value is capacity - crew. and crew can't be bigger than this value.)
         self.marines = 0                   #how many of the crew are to be marines.
-        self.moral = 100
+        self.moral = 100                   #engine power. 
         self.engine = 100                  #ship's engine(if 100% = 100% speed, also may suffer from reability.)
-        self.supply = 100
+        self.supply = 100                  #ammount of cargo the ship is taking to feed everyone in the ship. 
         self.status = DOCKED
         self.captain_id = 0
         self.officers = []                 # person ids
