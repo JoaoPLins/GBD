@@ -128,7 +128,7 @@ class Ship(Saveable):
     SAVE_KIND = "ship"
 
     def __init__(self, ship_id, name, ship_class, kind, nation, location, home, hq_id=None, Mcrew=0,
-                 crew=0, guns=0, speed=10,spot=1,Mfuel =10, draft=3.0, troops=0):
+                 crew=0, guns=0, speed=10,spot=1,Mfuel =10, draft=3.0, size, displacement, troops=0):
         self.id = str(ship_id)
         self.name = name
         self.ship_class = ship_class
@@ -145,9 +145,11 @@ class Ship(Saveable):
         self.current_speed = 0
         self.issailboat = False            #ships that don't have engine doesn't use fuel, but engine value then is considered like the sails I guess. 
         self.FuelConsuption=0
-        self.spotEquipment = int(spot)     #use this value to help calculate the spotting, it both needs the commanders hability + spot - size region
+        self.spotEquipment = int(spot)     #use this value to help calculate the spotting, it both needs the commanders hability + spot + speed(since if its speed is faster it can look more space) - size region and size of the enemy boat(if is smaller its harder to spot). 
         self.fuelCapacity = int(Mfuel)     #max ammount the ship can cary of fuel around. 
         self.draft = float(draft)          # metres
+        self.size = size                   #how easy would be to spot this ship
+        self.displacement = displacement 
         self.troops = int(troops)          # men aboard now (not the crew): see troopCapacity
         self.cargo = 0                     #this will carry cargo (supply or equipment)
         self.ammo = 0                      #this will carry ammo, the ammo and cargo, are part of cargo capacity. therefore the ship can't carry more then its capacity.
