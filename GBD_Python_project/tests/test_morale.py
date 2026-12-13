@@ -252,3 +252,12 @@ def test_a_government_with_no_land_and_no_army_gives_up(sim, monkeypatch):
     monkeypatch.setattr(d, "deal", lambda w, tag, terms: ("we_surrender" in terms, 0, 0))
     assert quiet(d.ai_consider, war, "URU") == "peace"
     assert not war.active
+
+
+def test_a_bad_war_score_alone_does_not_make_a_strong_side_sue(sim, monkeypatch):
+    war = rising(sim)
+    d = sim.diplomacy
+    d.player_override = False
+    monkeypatch.setattr(d, "position", lambda w, tag: (100, 0.7))
+    monkeypatch.setattr(d, "war_score", lambda w, side: (-60, []))
+    assert quiet(d.ai_consider, war, "URU") is None and war.active

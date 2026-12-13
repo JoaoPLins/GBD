@@ -80,7 +80,7 @@ AI_SUE_MORALE = 35            # sue below this morale...
 AI_SUE_STRENGTH = 0.35        # ...or with fewer than this many men for each of the enemy's
 AI_DESPERATE_MORALE = 20      # below these it will offer to surrender
 AI_DESPERATE_STRENGTH = 0.2
-AI_DESPERATE_SCORE = -35      # or with the war score this far against it...
+AI_DESPERATE_SCORE = -35      # or, once suing, with the war score this far against it...
 AI_GIVE_UP_REFUSALS = 2       # ...or once it has looked for a way out this many times in a row
                               # and found nothing the enemy would take short of its surrender
 
@@ -712,11 +712,12 @@ class DiplomacyManager(Saveable):
         ours, theirs = self._sides(war, tag)
         score, _ = self.war_score(war, ours)
         beaten = self.beaten(tag)            # no land and no army of its own: allies can't save it
-        if morale >= AI_SUE_MORALE and ratio >= AI_SUE_STRENGTH and score > AI_DESPERATE_SCORE and not beaten:
+        # The war score alone doesn't make a side sue: a rising's first rush can put it far
+        # behind while its army is whole. Once it does sue, a bad score makes it give in.
+        if morale >= AI_SUE_MORALE and ratio >= AI_SUE_STRENGTH and not beaten:
             return None
         why = ("nothing left to fight with" if beaten else f"morale {morale:.0f}" if morale < AI_SUE_MORALE
-               else f"outnumbered {1 / max(ratio, 0.01):.1f} to 1" if ratio < AI_SUE_STRENGTH
-               else f"war score {score}")
+               else f"outnumbered {1 / max(ratio, 0.01):.1f} to 1")
         refusals = self.__dict__.setdefault("refusals", {})
         key = (war.id, self._root(tag))
         desperate = (beaten or morale < AI_DESPERATE_MORALE or ratio < AI_DESPERATE_STRENGTH
