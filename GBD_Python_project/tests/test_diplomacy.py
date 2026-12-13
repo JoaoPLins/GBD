@@ -319,7 +319,7 @@ def test_after_the_blancos_win_the_colorados_can_rise(sim):
     assert main is not None and d.capital("COL").province_id == main.location
 
 
-def test_a_winner_always_takes_an_unconditional_surrender(sim, monkeypatch):
+def test_a_winner_always_takes_the_unconditional_surrender_of_a_beaten_side(sim, monkeypatch):
     war = quiet(sim.start_civil_war, "URU", 2)
     d = sim.diplomacy
     monkeypatch.setattr(d, "war_score", lambda w, side: (-90 if "URU" in side else 90, []))

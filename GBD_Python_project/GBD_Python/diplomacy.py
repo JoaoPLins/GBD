@@ -458,8 +458,9 @@ class DiplomacyManager(Saveable):
         counter = self.counters.get(war.id)
         if counter is not None and self.talks.get(war.id) == self._root(tag):
             limit = max(limit, counter["value"])     # they'll take what they themselves offered
-        if "we_surrender" in terms:
-            # Nothing is worth more than our surrender: they always take it without conditions.
+        if "we_surrender" in terms and (score <= AI_DESPERATE_SCORE or self.beaten(tag)):
+            # A side that is truly beaten has nothing more to give: they take its surrender
+            # without conditions (a rising just begun is weak, not beaten).
             limit = max(limit, self.term_value(war, tag, "we_surrender", terms))
         return value <= limit, value, limit
 
