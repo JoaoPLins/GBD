@@ -12,6 +12,7 @@ import random
 
 import combat as combat_module
 import ranks
+from savegame import Saveable
 
 COURT_AP = 1                       # each verdict costs the player this many action points
 
@@ -39,7 +40,12 @@ ARREST_FACTION_OPINION = -4
 MILITIA = 6
 
 
-class PrisonManager:
+class PrisonManager(Saveable):
+    SAVE_KIND = "prisons"
+
+    def save_key(self):
+        return "prisons"
+
     def __init__(self, simulation):
         self.sim = simulation
         self.last_arrest_month = None

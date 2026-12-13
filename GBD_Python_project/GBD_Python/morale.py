@@ -15,6 +15,7 @@
 """
 import random
 import statistics
+from savegame import Saveable
 
 MORALE_FULL = 100
 NON_COMBAT_TYPES = (4, 5)      # headquarters and supply columns don't set the mood
@@ -46,7 +47,16 @@ RALLY_BASE = 4
 RALLY_PER_SKILL = 1 / 12          # army skill 60 -> +5
 
 
-class MoraleManager:
+class MoraleManager(Saveable):
+    SAVE_KIND = "morale"
+    NOT_SAVED = {"_cache": "median morale per nation for the current tick; recomputed on the next tick"}
+
+    def save_key(self):
+        return "morale"
+
+    def after_load(self, ctx):
+        self._cache = {}
+
     def __init__(self, simulation):
         self.sim = simulation
         self.last_speech = {}         # person id -> day

@@ -6,22 +6,28 @@ nation queue for the player and pause the game; the AI takes the first option ev
 Data: QgizFiles/events.json.
 """
 
+from gamePaths import PROJECT_DIR
 import json
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
+from savegame import Saveable
 
-EVENTS_JSON = Path(__file__).resolve().parent.parent / "QgizFiles" / "events.json"
+EVENTS_JSON = PROJECT_DIR / "QgizFiles" / "events.json"
 
 
 @dataclass
-class EventOption:
+class EventOption(Saveable):
+    SAVE_BY_VALUE = True
+
     label: str
     effects: dict = field(default_factory=dict)
 
 
 @dataclass
-class Event:
+class Event(Saveable):
+    SAVE_BY_VALUE = True
+
     id: str
     title: str
     text: str
@@ -33,7 +39,7 @@ class Event:
 
 
 @dataclass
-class FiredEvent:
+class FiredEvent(Saveable):
     event: Event
     nation: str
     for_player: bool
@@ -77,7 +83,19 @@ def describe_effects(effects, faction_name=None):
     return ", ".join(parts) or "No effect"
 
 
-class EventManager:
+class EventManager(Saveable):
+    SAVE_KIND = "events"
+    NOT_SAVED = {"events": "static catalog from events.json, loaded by every new game "
+                           "(pending events keep their own copy of the event they show)"}
+
+    def save_key(self):
+        return "events"
+
+    def after_load(self, ctx):
+        if ctx.created(self):
+            self.events = {}
+            self.load(EVENTS_JSON)
+
     def __init__(self, simulation, path=EVENTS_JSON):
         self.simulation = simulation
         self.events = {}

@@ -11,9 +11,15 @@ UI uses (e.g. Simulation.set_logistics_hub), so the simulation stays the one
 place where game state changes.
 """
 
+from savegame import Saveable
 
-class GovernmentAI:
+
+class GovernmentAI(Saveable):
     """Government decisions: budget, goals, events, confidence (not built yet)."""
+    SAVE_KIND = "government_ai"
+
+    def save_key(self):
+        return str(self.nation_ai.tag)
 
     def __init__(self, nation_ai):
         self.nation_ai = nation_ai
@@ -22,8 +28,12 @@ class GovernmentAI:
         pass
 
 
-class ArmyAI:
+class ArmyAI(Saveable):
     """Army decisions: where to put logistics hubs and, at war, where to march (warAI.py)."""
+    SAVE_KIND = "army_ai"
+
+    def save_key(self):
+        return str(self.nation_ai.tag)
 
     def __init__(self, nation_ai):
         self.nation_ai = nation_ai
@@ -94,7 +104,12 @@ class ArmyAI:
             manager._debug(f"AI placed logistics hub in province {province_id}")
 
 
-class NationAI:
+class NationAI(Saveable):
+    SAVE_KIND = "nation_ai"
+
+    def save_key(self):
+        return str(self.tag)
+
     def __init__(self, tag, simulation):
         self.tag = tag
         self.simulation = simulation

@@ -27,13 +27,14 @@ Type DEBUG on first; the other commands only work in debug mode.
     PLAN [nation]  the war AI's plan: strategy, goal, main body, target, raids
     CLEAR          clear the console
 """
+from gamePaths import WRITE_DIR
 from pathlib import Path
 
 import pygame
 
 import uiTheme as theme
 
-LOG_FILE = Path(__file__).resolve().parent.parent / "debug_log.txt"
+LOG_FILE = WRITE_DIR / "debug_log.txt"
 OUTPUT_LINES = 400          # lines the console keeps
 VISIBLE_LINES = 14
 HISTORY = 50                # commands kept for the up/down keys

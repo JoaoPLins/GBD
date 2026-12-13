@@ -1,10 +1,17 @@
+from gamePaths import PROJECT_DIR
 import json
 from pathlib import Path
 from typing import List, Dict, Optional, Any
+from savegame import Saveable
 
 
-class Nation:
+class Nation(Saveable):
     """Represents a nation or state in the game."""
+    SAVE_KIND = "nation"
+
+    def save_key(self):
+        return str(self.tag)
+
     
     def __init__(
         self,
@@ -85,8 +92,13 @@ class Nation:
                 return None
         return None
 
-class NationManager:
+class NationManager(Saveable):
     """Manages loading and accessing nations from JSON data."""
+    SAVE_KIND = "nations"
+
+    def save_key(self):
+        return "nations"
+
     
     def __init__(self):
         """Initialize the nation manager."""
@@ -174,7 +186,7 @@ class NationManager:
 if __name__ == "__main__":
     # Create manager and load nations
     manager = NationManager()
-    manager.load_from_json(Path(__file__).resolve().parent.parent / "QgizFiles" / "nations.json")
+    manager.load_from_json(PROJECT_DIR / "QgizFiles" / "nations.json")
     
     # Print all nations
     for nation in manager.get_all_nations():

@@ -34,6 +34,7 @@ import random
 from collections import defaultdict
 
 import lifecycle
+from savegame import Saveable, save_factory
 
 ATTACK, DEFEND, GUERRILLA, SECURE = 10, 5, 9, 7
 BOMBARD = 17              # artillery shelling a neighbouring province (not a battle stance)
@@ -159,7 +160,21 @@ def light(hour):
     return 0.3
 
 
-class Battle:
+# Named (not lambdas) so the defaultdicts that use them can be saved.
+@save_factory
+def _soldier_counts():
+    return defaultdict(int)
+
+
+@save_factory
+def _new_war_stats():
+    return {"killed": defaultdict(int), "captured": defaultdict(int), "destroyed": defaultdict(int),
+            "surrendered": defaultdict(int), "trains": defaultdict(int)}
+
+
+class Battle(Saveable):
+    SAVE_KIND = "battle"
+
     def __init__(self, battle_id, province_id, tag_a, tag_b):
         self.id = battle_id
         self.province_id = province_id
@@ -207,7 +222,12 @@ class Battle:
         del self.log[:-LOG_LINES]
 
 
-class CombatManager:
+class CombatManager(Saveable):
+    SAVE_KIND = "combat"
+
+    def save_key(self):
+        return "combat"
+
     def __init__(self, simulation):
         self.sim = simulation
         self.battles = {}         # province id -> active Battle
@@ -217,12 +237,10 @@ class CombatManager:
         self._distance_why = ""
         self.war_losses = defaultdict(int)   # root nation tag -> soldiers lost in battle
         self.retreating = {}      # unit id -> province it falls back to; can't be caught meanwhile
-        self.prisoners = defaultdict(lambda: defaultdict(int))   # captor root tag -> {origin root tag: soldiers}
+        self.prisoners = defaultdict(_soldier_counts)            # captor root tag -> {origin root tag: soldiers}
         self.captured_people = defaultdict(list)                 # captor root tag -> person ids held
         # Per war (war id): {"killed": {root tag: n}, "captured": {root tag: n}, "destroyed": {root tag: units}}
-        self.war_stats = defaultdict(lambda: {"killed": defaultdict(int), "captured": defaultdict(int),
-                                              "destroyed": defaultdict(int), "surrendered": defaultdict(int),
-                                              "trains": defaultdict(int)})   # trains captured, by captor
+        self.war_stats = defaultdict(_new_war_stats)   # "trains": trains captured, by captor
         self.damaged = set()      # province ids with buildings to repair
         self.holding_off = {}     # unit id -> battle hour since its commander waits at the edge for better odds
         self.bombardments = {}    # artillery unit id -> neighbouring province it shells
@@ -666,7 +684,7 @@ class CombatManager:
     def _approach_distance(self, battle):
         sim = self.sim
         ticks = 0
-        for unit_id in battle.approaching:
+        for unit_id in sorted(battle.approaching, key=str):   # sorted: a set's order isn't kept by a save
             t_idx = sim._find_timer_index(unit_id)
             if t_idx is not None:
                 ticks = max(ticks, sim.moviment_time[t_idx][1])
@@ -740,7 +758,7 @@ class CombatManager:
         else:
             battle.distance = self._approach_distance(battle)
             self._note(battle, "Distance", f"Enemy marching in from the next province: distance {battle.distance}",
-                       *battle.approaching)
+                       *sorted(battle.approaching, key=str))
 
         self._resolve_hour(battle, close_sides == {"a", "b"})
         self._cornered_hour(battle)
@@ -1054,7 +1072,7 @@ class CombatManager:
 
     def _cornered_hour(self, battle):
         """Cornered units fight on while they have rounds; with none left they lay down their arms."""
-        for unit_id in list(battle.cornered):
+        for unit_id in sorted(battle.cornered, key=str):
             unit = self.sim._find_unit_by_id(unit_id)
             if unit is None or battle.side_of(unit_id) is None:
                 battle.cornered.discard(unit_id)
@@ -1357,7 +1375,7 @@ class CombatManager:
 
     def repair_buildings(self):
         """Once a day, damaged buildings away from a battle mend; badly hit ones wait out a cooldown."""
-        for province_id in list(self.damaged):
+        for province_id in sorted(self.damaged, key=str):
             if province_id in self.battles:
                 continue
             province = self.sim.game_map.get_province_object_by_id(province_id)

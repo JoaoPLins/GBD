@@ -30,6 +30,7 @@ from pathlib import Path
 
 from events import Event, EventOption
 from politics import DEFAULT_POLITICS_JSON
+from savegame import Saveable
 
 MAJOR, MINOR = "major", "minor"
 
@@ -95,7 +96,12 @@ def _clip(value, low, high):
     return max(low, min(high, value))
 
 
-class DiplomacyManager:
+class DiplomacyManager(Saveable):
+    SAVE_KIND = "diplomacy"
+
+    def save_key(self):
+        return "diplomacy"
+
     def __init__(self, simulation):
         self.sim = simulation
         self.influence = []          # dicts: nation, major, backs, influence, base, threshold, intervened
@@ -752,7 +758,7 @@ class DiplomacyManager:
             self._revert_occupations(war)
             war.active = False
             war.ended = self._date()
-            war.terms = terms
+            war.terms = list(terms)          # its own copy: the treaty log keeps another
             for entry in self.influence:
                 if entry["intervened"] == war.id:
                     entry["intervened"] = None
@@ -764,7 +770,7 @@ class DiplomacyManager:
             self.counters.pop(war.id, None)
             labels = ", ".join(TERMS[t]["label"] for t in terms) or "white peace"
             text = f"Peace in the {war.name} ({labels}). {text}"
-            self.treaties.append((self._date(), war.name, terms, text))
+            self.treaties.append((self._date(), war.name, list(terms), text))
             for side_tag in set(war.side_a + war.side_b):
                 self._log(side_tag, text)
         return text

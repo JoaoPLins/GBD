@@ -1,8 +1,10 @@
+from gamePaths import PROJECT_DIR
 from ast import Pass
 import json
 from pathlib import Path
 
 from equipment import add_stock, remove_stock
+from savegame import Saveable
 
 #totalUnits = 0
 
@@ -10,8 +12,10 @@ from equipment import add_stock, remove_stock
 LOGISTICS_SOLDIER_CARRY = 30
 
 
-class Unit:
+class Unit(Saveable):
     """Represents a single military unit."""
+    SAVE_KIND = "unit"
+
     
     def __init__(self, unit_id, name, nation, location, home, army, soldiers, type_of_unit, leader_id, reserve, logistics, suply, status):
         """
@@ -566,7 +570,9 @@ class NavyUnits:
         self.counter = 0
     
     
-class trainUnits:
+class trainUnits(Saveable):
+    SAVE_KIND = "train"
+
 
     def __init__(self, id, health, speed, lvl, location, nation, status=0, loaded_units=None):
         self.id = id
@@ -705,7 +711,7 @@ class trainUnits:
         return self.troopsCapacity
     
 
-class UnitGroup:
+class UnitGroup(Saveable):
     """Represents a group/army of units that can be managed together."""
     
     def __init__(self, group_id, nation):
@@ -881,7 +887,7 @@ def load_starting_units():
               - Value: UnitGroup object containing all units in that army
     """
     # Get the path to starting_units.json relative to this file
-    current_dir = Path(__file__).parent.parent
+    current_dir = PROJECT_DIR
     units_file = current_dir / "QgizFiles" / "starting_units.json"
     
     with open(units_file, 'r') as f:
@@ -928,7 +934,7 @@ def load_starting_trains():
               - Value: trainUnits object containing all attributes of the train
     """
     # Get the path to starting_trains.json relative to this file
-    current_dir = Path(__file__).parent.parent
+    current_dir = PROJECT_DIR
     trains_file = current_dir / "QgizFiles" / "starting_trains.json"
     
     with open(trains_file, 'r') as f:
