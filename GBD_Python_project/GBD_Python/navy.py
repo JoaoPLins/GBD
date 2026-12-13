@@ -23,7 +23,9 @@ land combat, supply, the war AI and incursions never see them.
   task force's with its ships.
   It watches the shores beside it (and the port it lies in) for units (spot_land) and its
   own province for other task forces (spot_ships): ships meet only in the same province.
-  What it spotted stays spotted while both stay there.
+  The other way round, land units on those shores roll to spot it with their own spotting,
+  less the size of the water, against its visibility (spot_from_shore). What is spotted stays
+  spotted while both stay where they are.
 * Fuel and food: a steamer burns coal every hour it sails, more the faster it goes (the
   square of the speed it makes against its top speed); a task force won't leave without the
   coal for the voyage and stops where its coal runs out. Sailing ships burn none. Supply
@@ -253,11 +255,12 @@ class TaskForce(Saveable):
         self.units_spoted = []             # land unit ids it watches
         self.tfs_spoted = []               # other nations' task force ids it has spotted
         self.spoted_by = []                # other nations' task force ids that have spotted it
+        self.spoted_by_units = []          # other nations' land unit ids that have spotted it from the shore
         self.out_of_fuel = False           # stopped where its coal ran out
 
     def after_load(self, ctx=None):
         self.__dict__.pop("ships_seen", None)
-        for name, value in (("tfs_spoted", []), ("spoted_by", []), ("out_of_fuel", False)):
+        for name, value in (("tfs_spoted", []), ("spoted_by", []), ("spoted_by_units", []), ("out_of_fuel", False)):
             if not hasattr(self, name):
                 setattr(self, name, list(value) if isinstance(value, list) else value)
 
@@ -687,6 +690,8 @@ class NavyManager(Saveable):
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
             self.spot_land(tf)
         self.spot_ships()
+        for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
+            self.spot_from_shore(tf)
         day = getattr(self.sim, "tick_count", 0) // 24
         if day != self.last_day:
             self.last_day = day
@@ -905,12 +910,46 @@ class NavyManager(Saveable):
                     tf.tfs_spoted.append(other.id)
                     other.spoted_by.append(tf.id)
 
+    def unit_spotting(self, unit, tf):
+        """A land unit's eyes on a task force: its own spotting (as against units in a province
+        beside it, or in its own when the force lies in its port), less the size of the water."""
+        where = 0 if self.is_water(tf.location) else 1
+        try:
+            power = unit.return_spotting(where)
+        except (AttributeError, IndexError, TypeError):
+            power = 0
+        return max(0, power - self.size_penalty(tf.location))
+
+    def spot_from_shore(self, tf):
+        """Land units on the shores a task force passes (or in the port it lies in) roll to spot
+        it: (their spotting less the size of the water + its visibility) / 2. Ships are seen by
+        their size. A unit keeps it in sight while both stay where they are."""
+        sim = self.sim
+        watched = set(self.watched(tf))
+        root = self._root(tf.nation)
+        keep = []
+        for unit_id in tf.spoted_by_units:
+            unit = sim._find_unit_by_id(unit_id)
+            if unit is not None and unit.location in watched:
+                keep.append(unit_id)
+        tf.spoted_by_units = keep
+        visibility = self.tf_visibility(tf)
+        for province_id in sorted(watched):
+            for unit in sim.get_unit_by_location(province_id):
+                if unit.id in tf.spoted_by_units or self._root(unit.nation) == root:
+                    continue
+                if random.randint(0, 100) < (self.unit_spotting(unit, tf) + visibility) // 2:
+                    tf.spoted_by_units.append(unit.id)
+
     def tfs_seen_by(self, roots):
-        """Task force ids the task forces of these nations (root tags) have spotted."""
+        """Task force ids these nations (root tags) have spotted: from their ships or from the shore."""
         seen = set()
         for tf in self.task_forces.values():
             if self._root(tf.nation) in roots:
                 seen.update(tf.tfs_spoted)
+            elif any(self._root(getattr(self.sim._find_unit_by_id(u), "nation", None)) in roots
+                     for u in tf.spoted_by_units):
+                seen.add(tf.id)
         return seen
 
     def units_seen_by(self, roots):

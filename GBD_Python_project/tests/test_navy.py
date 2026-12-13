@@ -365,3 +365,37 @@ def test_visibility_is_the_ships_size_not_its_crew():
     assert small.visibility() == 19 and big.visibility() == navy.VISIBILITY_MAX
     longer = navy.Ship("X3", "Long", "", "gunboat", "URU", 1, 1, displacement=400, keel=90)
     assert longer.visibility() > small.visibility()
+
+
+def test_land_units_on_the_shore_spot_task_forces_by_their_size(sim, monkeypatch):
+    nv = sim.navy
+    tf = form(sim, ["S10", "S11"])                     # Argentine armored cruisers
+    tf.location, tf.status = 116, navy.AT_SEA
+    nv._sync(tf)
+    shore = _coast(sim, 116)
+    watcher = next(u for u in sim._all_units() if u.nation == "URU" and u.type in (1, 2))
+    watcher.location = shore
+    monkeypatch.setattr(random, "randint", lambda a, b: b)            # every roll fails
+    nv.spot_from_shore(tf)
+    assert tf.spoted_by_units == [] and tf.id not in nv.tfs_seen_by({"URU"})
+    monkeypatch.setattr(random, "randint", lambda a, b: a)            # every roll succeeds
+    nv.spot_from_shore(tf)
+    assert watcher.id in tf.spoted_by_units and tf.id in nv.tfs_seen_by({"URU"})
+    monkeypatch.setattr(random, "randint", lambda a, b: b)
+    nv.spot_from_shore(tf)
+    assert watcher.id in tf.spoted_by_units            # stays in sight while both stay
+    watcher.location = next(p.province_id for p in sim.game_map.provinceObjects
+                            if not p.iswater and not nv.is_port(p.province_id))
+    nv.spot_from_shore(tf)
+    assert watcher.id not in tf.spoted_by_units        # the unit marched inland
+    # A big ship is easier to make out from the shore than a small one, and the open sea is harder.
+    gunboat = form(sim, ["S1"])
+    gunboat.location = 116
+    watcher.location = shore
+    chance = lambda force: (nv.unit_spotting(watcher, force) + nv.tf_visibility(force)) // 2
+    assert chance(tf) > chance(gunboat)
+    big = max((p["id"] for p in sim.game_map.provinces if nv.is_water(p["id"])), key=nv.region_size)
+    watcher.unit_spotting = [500, 500]
+    near = nv.unit_spotting(watcher, tf)
+    tf.location = big
+    assert nv.unit_spotting(watcher, tf) == max(0, near - navy.SIZE_PENALTY_MAX)
