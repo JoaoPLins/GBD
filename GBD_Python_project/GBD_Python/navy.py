@@ -16,9 +16,18 @@ land combat, supply, the war AI and incursions never see them.
   a warship of a nation at war in a neutral port gets no repairs or supplies there, and
   if it is still there when the time is up it is interned (laid up, crew held) until its
   war ends. An enemy port can't be entered.
-* Sight: a task force watches the land beside it (and the port it lies in) and spots the
-  units there with rolls like the army's (spot_land); ships see other ships only in the
-  same province (ships_in_sight).
+* Sight, rolled every hour like the army's (spotting): a task force's eyes are its best
+  spotting gear (spotEquipment), its commander's skill and its number of ships, less the
+  size of the water it sails (a small river reach is easy to watch, the open sea is not).
+  Against that, a ship's visibility grows with its size and a task force's with its ships.
+  It watches the shores beside it (and the port it lies in) for units (spot_land) and its
+  own province for other task forces (spot_ships): ships meet only in the same province.
+  What it spotted stays spotted while both stay there.
+* Fuel and food: a steamer burns coal every hour it sails, more the faster it goes (the
+  square of the speed it makes against its top speed); a task force won't leave without the
+  coal for the voyage and stops where its coal runs out. Sailing ships burn none. Supply
+  (food) runs down at sea and the crew's morale with it once it is gone. Own and allied
+  ports refuel and resupply.
 * A ship has a captain and officers; a naval HQ has an admiral and staff. They are people
   with the job Navy (job 6) and a naval rank (NAVY_RANKS). At the start each navy takes
   them from the adults of its home ports first, then of its other ports, then of the rest
@@ -90,11 +99,24 @@ MISSION_ORDER = ("surface", "bombard", "raiding", "cargo", "transport", "invasio
 PORT_VISIT_HOURS = 48       # how long a task force may lie in a foreign port
 REPAIR_PER_DAY = 5          # hull, systems and engine points back per day in an own port
 RESUPPLY_PER_DAY = 25
+REFUEL_PER_DAY = 0.5        # of the bunkers, per day in an own or allied port
 CREW_BACK_PER_DAY = 0.1     # of the full crew, per day in a home port
-TF_SPOT_BASE = 30           # a task force's eyes on the shore...
-TF_SPOT_PER_SHIP = 5        # ...more ships, more eyes...
-TF_SPOT_MAX = 60            # ...up to this
-TF_SPOT_PORT = 15           # ...and better in a port, among the people ashore
+SUPPLY_PER_DAY_AT_SEA = 3   # food runs out after about a month at sea...
+HUNGRY_MORALE_PER_DAY = 5   # ...then the crew's morale goes
+
+# Sight (tf_spotting, tf_visibility): a roll each hour, (spotting + visibility) / 2 out of 100.
+SPOT_BASE = 20
+SPOT_PER_EQUIPMENT = 10     # per point of the best spotEquipment in the task force
+SPOT_SKILL_DIVISOR = 4      # the commander's skill (0-100) adds up to 25
+SPOT_PER_EXTRA_SHIP = 3     # more ships, more lookouts...
+SPOT_EXTRA_SHIPS_MAX = 15   # ...up to this
+SPOT_IN_PORT = 15           # better ashore from a port, among the people there
+SIZE_REFERENCE = 2000       # map area of a water province that costs nothing to watch...
+SIZE_PENALTY_PER_DOUBLING = 10   # ...each doubling past it costs this...
+SIZE_PENALTY_MAX = 45            # ...up to this (the open ocean)
+VISIBILITY_PER_CREW = 10    # a ship's visibility: its crew / this (a big ship is seen far off)...
+VISIBILITY_MAX = 50
+VISIBILITY_PER_EXTRA_SHIP = 5    # ...and a task force's grows with its ships
 
 # Standing of a port to a task force (port_standing).
 HOME, ALLIED, FOREIGN, NEUTRAL, ENEMY = "home", "allied", "foreign", "neutral", "enemy"
@@ -128,7 +150,7 @@ class Ship(Saveable):
     SAVE_KIND = "ship"
 
     def __init__(self, ship_id, name, ship_class, kind, nation, location, home, hq_id=None, Mcrew=0,
-                 crew=0, guns=0, speed=10,spot=1,Mfuel =10, draft=3.0, troops=0):
+                 crew=0, guns=0, speed=10, spot=1, Mfuel=10, draft=3.0, troops=0, fuel_use=0.0, sail=False):
         self.id = str(ship_id)
         self.name = name
         self.ship_class = ship_class
@@ -142,11 +164,12 @@ class Ship(Saveable):
         self.current_crew = 0              #shows the ammount of crew currently in the ship,
         self.guns = int(guns)              
         self.speed = float(speed)          # knots(maximum speed speed)
-        self.current_speed = 0
-        self.issailboat = False            #ships that don't have engine doesn't use fuel, but engine value then is considered like the sails I guess. 
-        self.FuelConsuption=0
+        self.current_speed = 0.0           # knots it makes now: its task force's pace while sailing, else 0
+        self.issailboat = bool(sail)       #ships that don't have engine doesn't use fuel, but engine value then is considered like the sails I guess.
+        self.FuelConsuption = float(fuel_use)  # tons of coal an hour at top speed (fuel_per_hour)
         self.spotEquipment = int(spot)     #use this value to help calculate the spotting, it both needs the commanders hability + spot - size region
-        self.fuelCapacity = int(Mfuel)     #max ammount the ship can cary of fuel around. 
+        self.fuelCapacity = int(Mfuel)     #max ammount the ship can cary of fuel around. (tons of coal)
+        self.fuel = float(self.fuelCapacity)   # tons of coal in the bunkers now
         self.draft = float(draft)          # metres
         self.troops = int(troops)          # men aboard now (not the crew): see troopCapacity
         self.cargo = 0                     #this will carry cargo (supply or equipment)
@@ -156,7 +179,7 @@ class Ship(Saveable):
         self.cargocapacity = 0             #how much the ship can carry
         self.troopCapacity = 0             #how many troops the ship can carry (crew is included on this so the real value is capacity - crew. and crew can't be bigger than this value.)
         self.marines = 0                   #how many of the crew are to be marines.
-        self.moral = 100                   #engine power. 
+        self.moral = 100                   # the crew's morale (falls when the food runs out)
         self.engine = 100                  #ship's engine(if 100% = 100% speed, also may suffer from reability.)
         self.supply = 100                  #ammount of cargo the ship is taking to feed everyone in the ship. 
         self.status = DOCKED
@@ -181,6 +204,22 @@ class Ship(Saveable):
     def can_sail(self):
         return self.current_crew >= self.neededCrew and self.status != INTERNED
 
+    def fuel_per_hour(self, knots):
+        """Coal burnt in an hour at this speed: the full FuelConsuption at top speed, less as the
+        square of the speed below it. A sailing ship burns none."""
+        if self.issailboat or self.speed <= 0:
+            return 0.0
+        return self.FuelConsuption * min(1.0, knots / self.speed) ** 2
+
+    def visibility(self):
+        return min(VISIBILITY_MAX, self.crew // VISIBILITY_PER_CREW)
+
+    def after_load(self, ctx=None):
+        for name, value in (("current_speed", 0.0), ("issailboat", False), ("FuelConsuption", 0.0),
+                            ("spotEquipment", 1), ("fuelCapacity", 0), ("fuel", 0.0)):
+            if not hasattr(self, name):
+                setattr(self, name, value)
+
 
 class TaskForce(Saveable):
     SAVE_KIND = "task_force"
@@ -199,7 +238,15 @@ class TaskForce(Saveable):
         self.hours_left = 0                # until the next province (or until steam is up)
         self.port_hours = 0                # hours in the foreign port it lies in
         self.units_spoted = []             # land unit ids it watches
-        self.ships_seen = []               # other nations' ship ids in the same province
+        self.tfs_spoted = []               # other nations' task force ids it has spotted
+        self.spoted_by = []                # other nations' task force ids that have spotted it
+        self.out_of_fuel = False           # stopped where its coal ran out
+
+    def after_load(self, ctx=None):
+        self.__dict__.pop("ships_seen", None)
+        for name, value in (("tfs_spoted", []), ("spoted_by", []), ("out_of_fuel", False)):
+            if not hasattr(self, name):
+                setattr(self, name, list(value) if isinstance(value, list) else value)
 
     def label(self):
         return STATUS_LABELS.get(self.status, str(self.status))
@@ -222,6 +269,7 @@ class NavalHQ(Saveable):
 
 class NavyManager(Saveable):
     SAVE_KIND = "navy"
+    NOT_SAVED = {"_areas": "map area of each province, worked out from the static polygons on demand"}
 
     def save_key(self):
         return "navy"
@@ -237,8 +285,10 @@ class NavyManager(Saveable):
         self.last_day = None               # the day repairs last ran
         self.log = []                      # (date, nation, text)
         self.player_messages = []          # texts for the player, the game shows and clears them
+        self._areas = {}                   # province id -> map area (region_size)
 
     def after_load(self, ctx=None):
+        self._areas = {}
         for name, value in (("task_forces", {}), ("next_tf", 1), ("last_day", None), ("log", []), ("player_messages", [])):
             if not hasattr(self, name):
                 setattr(self, name, value)
@@ -260,7 +310,8 @@ class NavyManager(Saveable):
             ship = Ship(row["id"], row["name"], row.get("class", ""), row.get("kind", "gunboat"), row["nation"],
                         int(row["location"]), int(row.get("home", row["location"])), hq_id=row.get("hq"),
                         Mcrew=row.get("min_crew", math.ceil(crew * 0.6)), crew=crew, guns=row.get("guns", 0),
-                        speed=row.get("speed", 10), draft=row.get("draft", 3.0))
+                        speed=row.get("speed", 10), spot=row.get("spot", 1), Mfuel=row.get("fuel_capacity", 0),
+                        draft=row.get("draft", 3.0), fuel_use=row.get("fuel_use", 0.0), sail=row.get("sail", False))
             ship.current_crew = crew
             ship.troopCapacity = max(crew, int(row.get("troop_capacity", crew)))
             ship.cargocapacity = int(row.get("cargo_capacity", 0))
@@ -300,6 +351,25 @@ class NavyManager(Saveable):
 
     def deep_enough(self, ship, province_id):
         return self.depth_of(province_id) >= ship.draft
+
+    def region_size(self, province_id):
+        """Map area of a province (from its polygons), worked out once."""
+        areas = self._areas
+        if province_id not in areas:
+            from shapely.geometry import Polygon
+            province = self._province(province_id) or {}
+            areas[province_id] = sum(Polygon(p).area for p in province.get("polygons", []) if len(p) > 2)
+        return areas[province_id]
+
+    def size_penalty(self, province_id):
+        """What a big stretch of water costs the lookouts: nothing up to SIZE_REFERENCE, then
+        SIZE_PENALTY_PER_DOUBLING for each doubling, up to SIZE_PENALTY_MAX. None in port."""
+        if not self.is_water(province_id):
+            return 0
+        area = self.region_size(province_id)
+        if area <= SIZE_REFERENCE:
+            return 0
+        return min(SIZE_PENALTY_MAX, int(SIZE_PENALTY_PER_DOUBLING * math.log2(area / SIZE_REFERENCE)))
 
     def step_hours(self, ship):
         speed = max(1.0, ship.speed * max(0.2, ship.engine / 100))
@@ -562,7 +632,16 @@ class NavyManager(Saveable):
             return []
         if not route:
             return []
+        hours = self.tf_step_hours(tf) * len(route)
+        need = self.fuel_needed(tf, hours)
+        short = [s for s in self.tf_ships(tf) if s.fuel + 1e-9 < need[s.id]]
+        if short:
+            ship = short[0]
+            self.refusal = (f"{tf.name} can't reach {name}: the {ship.name} needs {need[ship.id]:.0f} t of coal "
+                            f"and has {ship.fuel:.0f} t.")
+            return []
         tf.route = route
+        tf.out_of_fuel = False
         if tf.status == DOCKED:
             tf.status, tf.hours_left = RAISING_STEAM, STEAM_HOURS
         elif tf.status != RAISING_STEAM:
@@ -580,8 +659,10 @@ class NavyManager(Saveable):
         self._sync(tf)
 
     def _sync(self, tf):
+        knots = self.tf_speed(tf) if tf.status == SAILING else 0.0
         for ship in self.tf_ships(tf):
             ship.location, ship.status = tf.location, tf.status
+            ship.current_speed = knots
 
     def hourly_tick(self):
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
@@ -591,13 +672,15 @@ class NavyManager(Saveable):
             self._in_port(tf)
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
             self.spot_land(tf)
-        self.ships_in_sight()
+        self.spot_ships()
         day = getattr(self.sim, "tick_count", 0) // 24
         if day != self.last_day:
             self.last_day = day
             self.daily_tick()
 
     def _advance(self, tf):
+        if tf.status == SAILING and not self._burn(tf):
+            return
         tf.hours_left -= 1
         if tf.hours_left > 0:
             return
@@ -620,6 +703,34 @@ class NavyManager(Saveable):
                                           f"{PORT_VISIT_HOURS} hours before it must leave"
                                + (" or be interned." if standing == NEUTRAL else "."))
         self._sync(tf)
+
+    def _burn(self, tf):
+        """An hour's coal for every ship. False (and the task force stops) when one has none left."""
+        knots = self.tf_speed(tf)
+        empty = None
+        for ship in self.tf_ships(tf):
+            ship.fuel = max(0.0, ship.fuel - ship.fuel_per_hour(knots))
+            if ship.fuel <= 0 and ship.fuel_per_hour(knots) > 0 and empty is None:
+                empty = ship
+        if empty is None:
+            return True
+        tf.route, tf.hours_left, tf.out_of_fuel = [], 0, True
+        tf.status = AT_SEA if self.is_water(tf.location) else DOCKED
+        self._sync(tf)
+        self._tell(tf.nation, f"{tf.name} stops off {self.province_name(tf.location)}: the {empty.name} "
+                              f"is out of coal.", public=True)
+        return False
+
+    def fuel_needed(self, tf, hours):
+        """Coal each ship needs for this many hours of sailing at the task force's pace."""
+        knots = self.tf_speed(tf)
+        return {s.id: s.fuel_per_hour(knots) * hours for s in self.tf_ships(tf)}
+
+    def range_hours(self, tf):
+        """Hours it can sail on the coal it has (None: no limit, a sailing force)."""
+        knots = self.tf_speed(tf)
+        hours = [s.fuel / s.fuel_per_hour(knots) for s in self.tf_ships(tf) if s.fuel_per_hour(knots) > 0]
+        return min(hours) if hours else None
 
     def route_info(self, tf):
         """(provinces left, hours to arrive) for the task force's voyage, or None."""
@@ -683,7 +794,8 @@ class NavyManager(Saveable):
                 and self.port_standing(ship.nation, ship.location) in (HOME, ALLIED))
 
     def daily_tick(self):
-        """Repairs and supplies in own and allied ports; interned ships go free once their war is over."""
+        """Food runs down at sea; own and allied ports repair, refuel and resupply; interned ships go
+        free once their war is over."""
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
             if ship.status == INTERNED:
                 if self._war_of(ship.nation) is None:
@@ -691,8 +803,13 @@ class NavyManager(Saveable):
                     self._tell(ship.nation, f"The war is over: the {ship.name} is released at "
                                             f"{self.province_name(ship.location)}.")
                 continue
+            if self.is_water(ship.location):
+                ship.supply = max(0, ship.supply - SUPPLY_PER_DAY_AT_SEA)
+                if ship.supply <= 0:
+                    ship.moral = max(0, ship.moral - HUNGRY_MORALE_PER_DAY)
             if not self.can_repair(ship):
                 continue
+            ship.fuel = min(float(ship.fuelCapacity), ship.fuel + ship.fuelCapacity * REFUEL_PER_DAY)
             ship.hull = min(100, ship.hull + REPAIR_PER_DAY)
             ship.systems = min(100, ship.systems + REPAIR_PER_DAY)
             ship.engine = min(100, ship.engine + REPAIR_PER_DAY)
@@ -708,9 +825,33 @@ class NavyManager(Saveable):
             return [tf.location]
         return sorted(n for n in self._neighbours(tf.location) if not self.is_water(n))
 
-    def tf_spotting(self, tf):
-        power = min(TF_SPOT_MAX, TF_SPOT_BASE + TF_SPOT_PER_SHIP * (len(tf.ship_ids) - 1))
-        return power + (TF_SPOT_PORT if not self.is_water(tf.location) else 0)
+    def commander_skill(self, tf):
+        """The commander's skill (the army skill stands in until people have a naval one)."""
+        person = self.sim.people_manager.get_person(self.commander_id(tf) or 0)
+        return int(getattr(person, "skill_navy", getattr(person, "skill_army", 0)) or 0) if person else 0
+
+    def tf_spotting(self, tf, ashore=False):
+        """A task force's eyes: its best spotting gear, its commander's skill and its number of
+        ships, less the size of the water it is on (and better ashore from a port)."""
+        ships = self.tf_ships(tf)
+        if not ships:
+            return 0
+        power = SPOT_BASE + SPOT_PER_EQUIPMENT * max(s.spotEquipment for s in ships)
+        power += self.commander_skill(tf) // SPOT_SKILL_DIVISOR
+        power += min(SPOT_EXTRA_SHIPS_MAX, SPOT_PER_EXTRA_SHIP * (len(ships) - 1))
+        power -= self.size_penalty(tf.location)
+        if ashore and not self.is_water(tf.location):
+            power += SPOT_IN_PORT
+        return max(0, power)
+
+    def tf_visibility(self, tf):
+        ships = self.tf_ships(tf)
+        if not ships:
+            return 0
+        return max(s.visibility() for s in ships) + VISIBILITY_PER_EXTRA_SHIP * (len(ships) - 1)
+
+    def spot_chance(self, tf, target_visibility, ashore=False):
+        return (self.tf_spotting(tf, ashore) + target_visibility) // 2
 
     def spot_land(self, tf):
         """Roll to spot other nations' units on the watched shores; forget those gone from them."""
@@ -723,22 +864,40 @@ class NavyManager(Saveable):
             if unit is not None and unit.location in watched:
                 keep.append(unit_id)
         tf.units_spoted = keep
-        power = self.tf_spotting(tf)
         for province_id in sorted(watched):
             for unit in sim.get_unit_by_location(province_id):
                 if unit.id in tf.units_spoted or self._root(unit.nation) == root:
                     continue
-                if random.randint(0, 100) < (power + unit.visibility) // 2:
+                if random.randint(0, 100) < self.spot_chance(tf, unit.visibility, ashore=True):
                     tf.units_spoted.append(unit.id)
 
-    def ships_in_sight(self):
-        """Ships see other nations' ships only in the same province."""
-        by_place = {}
-        for ship in self.ships.values():
-            by_place.setdefault(ship.location, []).append(ship)
-        for tf in self.task_forces.values():
+    def spot_ships(self):
+        """Each task force rolls to spot other nations' task forces in its own province (ships
+        meet only there); what it spotted stays spotted while both stay there."""
+        forces = sorted(self.task_forces.values(), key=lambda t: t.number)
+        for tf in forces:
+            tf.tfs_spoted = [i for i in tf.tfs_spoted
+                             if i in self.task_forces and self.task_forces[i].location == tf.location]
+        for tf in forces:
+            tf.spoted_by = [i for i in tf.spoted_by if i in self.task_forces and tf.id in self.task_forces[i].tfs_spoted]
+        for tf in forces:
             root = self._root(tf.nation)
-            tf.ships_seen = sorted(s.id for s in by_place.get(tf.location, []) if self._root(s.nation) != root)
+            for other in forces:
+                if other is tf or other.location != tf.location or self._root(other.nation) == root:
+                    continue
+                if other.id in tf.tfs_spoted:
+                    continue
+                if random.randint(0, 100) < self.spot_chance(tf, self.tf_visibility(other)):
+                    tf.tfs_spoted.append(other.id)
+                    other.spoted_by.append(tf.id)
+
+    def tfs_seen_by(self, roots):
+        """Task force ids the task forces of these nations (root tags) have spotted."""
+        seen = set()
+        for tf in self.task_forces.values():
+            if self._root(tf.nation) in roots:
+                seen.update(tf.tfs_spoted)
+        return seen
 
     def units_seen_by(self, roots):
         """Land unit ids the task forces of these nations (root tags) watch."""

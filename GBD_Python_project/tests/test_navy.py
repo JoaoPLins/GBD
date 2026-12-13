@@ -239,17 +239,109 @@ def test_a_task_force_spots_units_on_the_shore_beside_it(sim, monkeypatch):
     assert unit.id not in tf.units_spoted              # gone from the shore: lost
 
 
-def test_ships_see_other_ships_only_in_the_same_province(sim):
+def _meet(sim, a, b, where=116):
+    for tf in (a, b):
+        tf.location, tf.status = where, navy.AT_SEA
+        sim.navy._sync(tf)
+
+
+def test_ships_spot_other_ships_by_rolls_and_only_in_the_same_province(sim, monkeypatch):
     ours, theirs = form(sim, ["S1"]), form(sim, ["S16"])
-    ours.location, theirs.location = 116, 117
-    sim.navy._sync(ours)
+    _meet(sim, ours, theirs)
+    theirs.location = 117
     sim.navy._sync(theirs)
-    sim.navy.ships_in_sight()
-    assert ours.ships_seen == []
+    monkeypatch.setattr(random, "randint", lambda a, b: a)            # every roll succeeds
+    sim.navy.spot_ships()
+    assert ours.tfs_spoted == []                                       # not in the same province
     theirs.location = 116
     sim.navy._sync(theirs)
-    sim.navy.ships_in_sight()
-    assert ours.ships_seen == ["S16"] and theirs.ships_seen == ["S1"]
+    monkeypatch.setattr(random, "randint", lambda a, b: b)            # every roll fails
+    sim.navy.spot_ships()
+    assert ours.tfs_spoted == [] and theirs.tfs_spoted == []           # there, but not seen yet
+    monkeypatch.setattr(random, "randint", lambda a, b: a)
+    sim.navy.spot_ships()
+    assert ours.tfs_spoted == [theirs.id] and theirs.spoted_by == [ours.id]
+    assert theirs.id in sim.navy.tfs_seen_by({"URU"})
+    monkeypatch.setattr(random, "randint", lambda a, b: b)
+    sim.navy.spot_ships()
+    assert ours.tfs_spoted == [theirs.id]                              # spotted stays spotted...
+    theirs.location = 117
+    sim.navy._sync(theirs)
+    sim.navy.spot_ships()
+    assert ours.tfs_spoted == [] and theirs.spoted_by == []            # ...until one of them leaves
+
+
+def test_spotting_is_gear_and_commander_and_ships_less_the_size_of_the_sea(sim, monkeypatch):
+    nv = sim.navy
+    gunboat = form(sim, ["S1"])
+    cruisers = form(sim, ["S10", "S11"])
+    for tf in (gunboat, cruisers):
+        tf.location, tf.status = 114, navy.AT_SEA                      # a small stretch of the Plate
+    monkeypatch.setattr(nv, "commander_skill", lambda tf: 40)
+    assert nv.size_penalty(114) == 0
+    assert nv.tf_spotting(gunboat) == navy.SPOT_BASE + navy.SPOT_PER_EQUIPMENT * 1 + 10
+    assert nv.tf_spotting(cruisers) == (navy.SPOT_BASE + navy.SPOT_PER_EQUIPMENT * 3 + 10
+                                        + navy.SPOT_PER_EXTRA_SHIP)
+    big = max((p["id"] for p in sim.game_map.provinces if nv.is_water(p["id"])), key=nv.region_size)
+    assert nv.size_penalty(big) == navy.SIZE_PENALTY_MAX
+    gunboat.location = big
+    assert nv.tf_spotting(gunboat) < nv.tf_spotting(cruisers)
+    # A big ship is easier to see than a gunboat, and a bigger task force than a lone ship.
+    assert nv.tf_visibility(cruisers) > nv.tf_visibility(gunboat)
+
+
+def test_steamers_burn_coal_and_slower_is_cheaper(sim):
+    cruiser = sim.navy.ships["S10"]
+    assert cruiser.fuel == cruiser.fuelCapacity > 0
+    assert cruiser.fuel_per_hour(cruiser.speed) == cruiser.FuelConsuption
+    assert cruiser.fuel_per_hour(cruiser.speed / 2) == cruiser.FuelConsuption / 4
+    cruiser.issailboat = True
+    assert cruiser.fuel_per_hour(cruiser.speed) == 0
+
+
+def test_a_voyage_burns_coal_and_sets_the_speed_made(sim):
+    tf = form(sim, ["S1"])
+    ship = sim.navy.ships["S1"]
+    sim.navy.order_move(tf.id, 94)
+    sail(sim, navy.STEAM_HOURS)
+    assert ship.fuel == ship.fuelCapacity and ship.current_speed == ship.speed   # raising steam is free
+    sail(sim, 3)
+    assert ship.fuel < ship.fuelCapacity
+    sail(sim, sim.navy.route_info(tf)[1])
+    assert ship.current_speed == 0
+
+
+def test_no_voyage_without_the_coal_and_a_force_stops_when_it_runs_out(sim):
+    tf = form(sim, ["S1", "S2"])
+    rivera = sim.navy.ships["S2"]
+    rivera.fuel = 0.5
+    assert sim.navy.order_move(tf.id, 94) == [] and "coal" in sim.navy.refusal
+    rivera.fuel = rivera.fuelCapacity
+    assert sim.navy.order_move(tf.id, 94)
+    sail(sim, navy.STEAM_HOURS + sim.navy.tf_step_hours(tf))           # out of port, at sea
+    assert sim.navy.is_water(tf.location)
+    rivera.fuel = 0.01
+    sail(sim, 1)
+    assert tf.out_of_fuel and not tf.route and tf.status == navy.AT_SEA
+    assert sim.navy.order_move(tf.id, 1) == [] and "coal" in sim.navy.refusal
+
+
+def test_food_runs_down_at_sea_then_morale(sim):
+    tf = form(sim, ["S1"])
+    _meet(sim, tf, tf)
+    ship = sim.navy.ships["S1"]
+    sim.navy.daily_tick()
+    assert ship.supply == 100 - navy.SUPPLY_PER_DAY_AT_SEA and ship.moral == 100
+    ship.supply = 0
+    sim.navy.daily_tick()
+    assert ship.moral == 100 - navy.HUNGRY_MORALE_PER_DAY
+
+
+def test_own_ports_refuel(sim):
+    ship = sim.navy.ships["S10"]
+    ship.fuel = 0
+    sim.navy.daily_tick()
+    assert ship.fuel == ship.fuelCapacity * navy.REFUEL_PER_DAY
 
 
 def test_the_navy_is_saved_and_loaded(sim, tmp_path):
