@@ -25,6 +25,7 @@ Type DEBUG on first; the other commands only work in debug mode.
     ARREST [id]    a guard asks you to arrest that person (default: the likeliest suspect)
     AIARMY [on|off]   the war AI commands your army too (to watch a war play out)
     PLAN [nation]  the war AI's plan: strategy, goal, main body, target, raids
+    SHIPS [nation]  the ships (default: yours): where, status, captain, voyage
     INCURSIONS [n] [nation]   troops on neutral land now, border clashes, border guards,
                    pressure, interned men, and the last n incursions (default 20)
     CLEAR          clear the console
@@ -84,6 +85,7 @@ class DebugConsole:
             "AIARMY": self.cmd_aiarmy,
             "PLAN": self.cmd_plan,
             "INCURSIONS": self.cmd_incursions,
+            "SHIPS": self.cmd_ships,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -427,6 +429,28 @@ class DebugConsole:
         sim.ai_commands_player_army = self._switch(args, getattr(sim, "ai_commands_player_army", False))
         self.write("The war AI commands your army (each morning)." if sim.ai_commands_player_army
                    else "You command your army.", GOOD)
+
+    def cmd_ships(self, args):
+        sim = self.sim
+        navy = getattr(sim, "navy", None)
+        if navy is None:
+            self.write("No navies.", BAD)
+            return
+        tag = args[0].upper() if args else sim._get_root_nation_tag(sim.player_nation)
+        ships = [s for s in navy.ships.values() if sim._get_root_nation_tag(s.nation) == tag or s.nation == tag]
+        if not ships:
+            self.write(f"{tag} has no ships.", DIM)
+            return
+        name = lambda pid: getattr(sim.game_map.get_province_object_by_id(pid), "name", pid)
+        for hq in sorted({s.hq_id for s in ships if s.hq_id}):
+            entry = navy.hqs.get(hq)
+            if entry is not None:
+                self.write(f"{entry.name} at {name(entry.location)}: {navy.person_name(entry.admiral_id)}", INFO)
+        for ship in sorted(ships, key=lambda s: s.id):
+            info = navy.route_info(ship)
+            voyage = f", to {name(info[0][-1])} in {info[1]} h" if info else ""
+            self.write(f"  {ship.id} {ship.name} ({ship.ship_class}) at {name(ship.location)}: {ship.label()}{voyage}; "
+                       f"{navy.person_name(ship.captain_id)}", LOG_COLOR)
 
     def cmd_incursions(self, args):
         count, tag = 20, None

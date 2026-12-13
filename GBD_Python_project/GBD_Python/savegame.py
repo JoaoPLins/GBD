@@ -148,7 +148,7 @@ class Saveable:
 
 # The game modules that hold saved classes. A save may name a class whose module the running game
 # hasn't imported yet (warAI is imported only once a war needs it), so the loader imports it.
-GAME_MODULES = ("ai", "combat", "diplomacy", "events", "gameMap", "incursions", "morale", "nations",
+GAME_MODULES = ("ai", "combat", "diplomacy", "events", "gameMap", "incursions", "morale", "nations", "navy",
                 "people", "politics", "prisoners", "provinces", "simulation", "units", "warAI")
 
 

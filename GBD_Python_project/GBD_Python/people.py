@@ -418,6 +418,7 @@ class People(Saveable):
             3: "Politician",
             4: "Revolutionary",
             5: "Nepo",
+            6: "Navy",
         }
         return labels.get(self.job, str(self.job))
 

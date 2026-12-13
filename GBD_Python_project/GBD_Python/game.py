@@ -90,6 +90,7 @@ class Game:
         self.unit_selected = 0
         self.unit_multi_selected = []
         self.train_selected = None
+        self.ship_selected = None
         self.province_selected = 0
         self._drag_select_active = False
         self._drag_select_moved = False
@@ -102,6 +103,21 @@ class Game:
     def _save_extra(self):
         """UI-side state the game needs back after a load (unit numbering lives on Game)."""
         return {"unit_numbers": dict(getattr(self, "unit_numbers", {}))}
+
+    def _order_ship(self, pos):
+        """Right click with a ship selected: sail there (water, or a port)."""
+        navy = getattr(self.simulation, "navy", None)
+        ship = navy.ships.get(str(self.ship_selected)) if navy is not None else None
+        if ship is None or not navy.player_commands(ship):
+            return
+        wx, wy = self.graphics.screen_to_world(*pos)
+        province = self.map.get_province_at_point(wx, wy)
+        if province is None:
+            return
+        with self.simulation.state_lock:
+            route = navy.order_move(ship.id, province["id"])
+        if not route and navy.refusal:
+            self._message(navy.refusal, error=True)
 
     def _message(self, text, error=False):
         menu = getattr(self.graphics, "save_menu", None)
@@ -173,6 +189,7 @@ class Game:
         self.unit_selected = 0
         self.unit_multi_selected = []
         self.train_selected = None
+        self.ship_selected = None
         self.province_selected = 0
         self._drag_select_active = False
         graphics = self.graphics
@@ -371,6 +388,7 @@ class Game:
         self.unit_selected = unit.id
         self.unit_multi_selected = [unit.id]
         self.train_selected = None
+        self.ship_selected = None
         return unit, f"Created {name} ({unit.id})."
 
     def create_unit(
@@ -707,10 +725,24 @@ class Game:
 
                     wx, wy = self.graphics.screen_to_world(mx, my)
 
+                    # Ships first: their markers sit on the water and just off the coast.
+                    ship = self.graphics.get_ship_at_point(wx, wy, after=self.ship_selected)
+                    if ship is not None:
+                        self.train_selected = None
+                        self.ship_selected = ship.id
+                        self.unit_selected = 0
+                        self.unit_multi_selected = []
+                        self.province_selected = ship.location
+                        self.graphics.close_people_overlay()
+                        self.graphics._unit_status_dropdown_open = False
+                        self.graphics.end_unit_target_size_input()
+                        continue
+
                     # Check train clicks first.
                     train = self.graphics.get_train_at_point(wx, wy)
                     if train is not None:
                         self.train_selected = str(train.id)
+                        self.ship_selected = None
                         self.unit_selected = 0
                         self.unit_multi_selected = []
                         self.province_selected = getattr(train, "location", 0)
@@ -730,6 +762,7 @@ class Game:
 
                         print(f"Clicked on unit {unit.id} (Army {unit.army}, Nation: {unit.nation})")
                         self.train_selected = None
+                        self.ship_selected = None
                         self.unit_selected = unit.id
                         self.unit_multi_selected = [unit.id]
                         self.province_selected = unit.location
@@ -742,6 +775,7 @@ class Game:
                         if province:
                             self.province_selected = province["id"]
                             self.train_selected = None
+                            self.ship_selected = None
                             self.unit_selected = 0  # Deselect unit if clicked on a province
                             self.unit_multi_selected = []
                             self.graphics.close_people_overlay()
@@ -751,6 +785,7 @@ class Game:
                         else:
                             print("Clicked outside any province or unit")
                             self.train_selected = None
+                            self.ship_selected = None
                             self.unit_selected = 0  # Deselect unit if clicked on empty space
                             self.unit_multi_selected = []
                             self.province_selected = 0
@@ -804,6 +839,7 @@ class Game:
                         if selected_units:
                             selected_ids = [unit.id for unit in selected_units]
                             self.train_selected = None
+                            self.ship_selected = None
                             self.unit_multi_selected = selected_ids
                             self.unit_selected = selected_ids[0]
                             self.province_selected = getattr(selected_units[0], "location", 0)
@@ -813,12 +849,16 @@ class Game:
                             print(f"Drag-selected {len(selected_ids)} units")
                         else:
                             self.train_selected = None
+                            self.ship_selected = None
                             self.unit_multi_selected = []
                             self.unit_selected = 0
 
                     self._drag_select_active = False
                     self._drag_select_moved = False
                 elif event.button == 3:  # Right click
+                    if self.ship_selected is not None:
+                        self._order_ship(event.pos)
+                        continue
                     if self.train_selected is not None:
                         train = self._find_train_by_id(self.train_selected)
                         if train is None:

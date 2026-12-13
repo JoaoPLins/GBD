@@ -13,7 +13,7 @@ def quiet(fn, *args, **kwargs):
 
 
 def test_army_people_have_ranks_and_minors_are_cadets(sim):
-    army = [p for p in sim.people_manager.people_list[2:] if p.type == 1]
+    army = [p for p in sim.people_manager.people_list[2:] if p.type == 1 and p.job != 6]   # 6: navy, own ranks
     assert army
     for person in army:
         if person.age < 18:

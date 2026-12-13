@@ -17,6 +17,7 @@ from diplomacy import DiplomacyManager
 from morale import MoraleManager
 from prisoners import PrisonManager
 from incursions import IncursionManager
+from navy import NavyManager
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -153,6 +154,9 @@ class Simulation(threading.Thread, Saveable):
 		self.starting_oob()
 		self._build_home_army()
 		self.starter_jobs()
+		# The navies find their captains and admirals among those the army hasn't posted yet.
+		self.navy = NavyManager(self).load()
+		self.navy.assign_crews()
 		self.fill_officer_pool()
 		self._fit_player_rank()
 		for unit in self._all_units():
@@ -260,6 +264,10 @@ class Simulation(threading.Thread, Saveable):
 		self._process_mobilization()
 		self._process_movements()
 		self._process_train_movements()
+		navy = getattr(self, "navy", None)
+		if navy is not None:
+			with self._state_lock:
+				navy.hourly_tick()
 		self.Unit_spotting()
 		with self._state_lock:
 			self.combat.tick()
@@ -2001,16 +2009,31 @@ class Simulation(threading.Thread, Saveable):
 			return False, "Only at peace."
 		return True, ""
 
+	def demobilize_units(self, hq):
+		"""The units an HQ stands down: everything under it, and for the nation's Main HQ also
+		every unit no HQ commands (the province militia, mostly). Supply columns keep working."""
+		units = self.command_units(hq)
+		main = self.main_hq_for(hq.nation)
+		if main is not None and main.id == hq.id:
+			covered = {u.id for u in units}
+			for other in self._all_units():
+				if other.nation == hq.nation and other.type == 5 and other.id not in covered:
+					covered.update(u.id for u in self.command_units(other))
+			units += [u for u in self._all_units() if u.nation == hq.nation and u.id not in covered]
+		return [u for u in units if getattr(u, "home", None) is not None and getattr(u, "type", None) != 4
+				and getattr(u, "soldiers", 0) > 0]
+
 	def demobilize(self, hq_id):
-		"""Every unit under the HQ marches home. There militia secure the province; the others
-		are quartered in its army bases and forts, artillery first, as far as there is room,
-		and the rest go into reserve. Returns (ok, message)."""
+		"""Every unit under the HQ (the whole army for the Main HQ) marches home. There militia
+		secure the province and HQs stay ready to command; the others are quartered in its army
+		bases and forts, artillery first, as far as there is room, and the rest go into reserve.
+		Returns (ok, message)."""
 		with self._state_lock:
 			hq = self._find_unit_by_id(hq_id)
 			ok, why = self.can_demobilize(hq)
 			if not ok:
 				return False, why
-			units = [u for u in self.command_units(hq) if getattr(u, "home", None) is not None]
+			units = self.demobilize_units(hq)
 			by_home = {}
 			for unit in units:
 				by_home.setdefault(unit.home, []).append(unit)
@@ -2024,6 +2047,8 @@ class Simulation(threading.Thread, Saveable):
 				for unit in group:
 					if unit.type == 6:
 						status = 7                      # militia secure their home province
+					elif unit.type == 5:
+						status = 1                      # an HQ stays ready to command
 					elif int(unit.soldiers) <= room:
 						status, room = 2, room - int(unit.soldiers)
 						quartered += 1
@@ -2036,7 +2061,8 @@ class Simulation(threading.Thread, Saveable):
 					elif self.pathing(unit.id, home):
 						self.demobilizing[unit.id] = status
 						marching += 1
-			text = (f"{hq.name} stands down {len(units)} units: {marching} march home, "
+			militia = sum(1 for u in units if u.type == 6)
+			text = (f"{hq.name} stands down {len(units)} units ({militia} militia): {marching} march home, "
 					f"{quartered} quartered, {reserve} to reserve.")
 			self.politics.add_log(hq.nation, text)
 			return True, text

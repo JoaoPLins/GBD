@@ -50,7 +50,7 @@ def test_only_an_hq_of_ours(sim):
 
 def test_units_march_home_and_stand_down(sim):
     hq = main_hq(sim)
-    units = [u for u in sim.command_units(hq) if u.home is not None]
+    units = sim.demobilize_units(hq)
     for unit in units:
         if unit.type != 5:
             away(sim, unit)
@@ -59,27 +59,35 @@ def test_units_march_home_and_stand_down(sim):
     march(sim)
     for unit in units:
         assert unit.location == unit.home, unit.name
-        assert unit.status in ((7,) if unit.type == 6 else (0, 2)), (unit.name, unit.status)
+        if unit.type in (5, 6):
+            assert unit.status == {6: 7, 5: 1}[unit.type], (unit.name, unit.status)   # militia secure, HQs ready
+        else:
+            assert unit.status in (0, 2), (unit.name, unit.status)                  # quartered or reserve
 
 
-def test_artillery_takes_the_quarters_first_and_the_rest_go_to_reserve(sim, monkeypatch):
+def test_the_main_hq_brings_home_militia_no_hq_commands(sim):
     hq = main_hq(sim)
-    units = [u for u in sim.command_units(hq) if u.type in (1, 2, 3)]
-    home = units[0].home
-    for unit in units[:3]:
-        unit.home = home
-    guns = units[2]
-    guns.type = 3
-    room = int(guns.soldiers) + 1             # room for the guns and nothing else
-    monkeypatch.setattr(sim, "quarters_capacity", lambda province_id: room if province_id == home else 0)
-    for unit in sim._all_units():
-        if unit.location == home and unit.status == 2 and unit not in units[:3]:
-            unit.status = 1
+    commanded = set()
+    for other in sim._all_units():
+        if other.nation == sim.player_nation and other.type == 5:
+            commanded.update(u.id for u in sim.command_units(other))
+    loose = next(u for u in sim._all_units() if u.nation == sim.player_nation and u.type == 6)
+    for parent in sim._all_units():                    # attached to no HQ, like most province militia
+        if loose.id in (getattr(parent, "subordinate_units_ids", None) or []):
+            parent.subordinate_units_ids.remove(loose.id)
+    away(sim, loose)
     quiet(sim.demobilize, hq.id)
     march(sim)
-    assert guns.status == 2
-    others = [u for u in units[:2] if int(u.soldiers) > 1]
-    assert others and all(u.status == 0 for u in others)
+    assert loose.location == loose.home and loose.status == 7
+
+
+def test_another_hq_stands_down_only_its_own(sim):
+    hq = main_hq(sim)
+    other = next((u for u in sim._all_units() if u.nation == sim.player_nation and u.type == 5 and u.id != hq.id), None)
+    if other is None:
+        return
+    mine = {u.id for u in sim.command_units(other)}
+    assert {u.id for u in sim.demobilize_units(other)} <= mine
 
 
 def test_new_orders_cancel_the_stand_down(sim):
@@ -89,4 +97,21 @@ def test_new_orders_cancel_the_stand_down(sim):
     quiet(sim.demobilize, hq.id)
     assert unit.id in sim.demobilizing
     quiet(sim.pathing, unit.id, unit.location)
+    assert unit.id not in sim.demobilizing
+
+
+def test_a_unit_stands_down_only_when_it_gets_home(sim):
+    hq = main_hq(sim)
+    unit = next(u for u in sim.demobilize_units(hq) if u.type in (1, 2, 3))
+    away(sim, unit)
+    men = int(unit.soldiers)
+    quiet(sim.demobilize, hq.id)
+    assert unit.id in sim.demobilizing
+    for _ in range(400):
+        quiet(sim._process_mobilization)
+        quiet(sim._process_movements)
+        if unit.location == unit.home:
+            break
+        assert unit.status in (1, 3, 4) and int(unit.soldiers) == men     # still marching, nobody sent home
+    assert unit.location == unit.home and unit.status in (0, 2)
     assert unit.id not in sim.demobilizing

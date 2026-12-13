@@ -24,7 +24,7 @@ The game is meant to be sandbox-like: scenarios are options, but wars and crises
 | Role           | Army                                                      | Government                                                          |
 | Combat         | Land: attack, defense, retreat, supply                    | Full nine-roll sequence, weather, desertion, naval combat, landings |
 | Logistics      | Auto and manual orders                                    | Standing routes                                                     |
-| Rivers         | Water types, ship draft, river supply with 1–2 ship types | Blockades, more ships                                               |
+| Rivers         | Water types, ship draft (built), river supply with 1–2 ship types | Blockades, more ships                                               |
 | Commanders     | Stalling and refusal                                      | Own initiative, revolt, defection                                   |
 | Politics       | Parties, factions, balance of power, character actions; budget, goals, events, confidence | Family ties, Brazil's states and oligarchies |
 | Foreign powers | A few scripted events                                     | Europe, USA and neighbours as actors                                |
@@ -124,6 +124,17 @@ Built in `warAI.py` (`WarPlanner`), run daily by each nation's AI. Debug console
 - The war AI never moves the player's units (only with the console's AIARMY on). Each nation moves only its own units: Brazil doesn't move Rio Grande do Sul's (how states' units work is still to be designed).
 - A rising raises volunteers every month in the provinces it holds (0.3% of the party's supporters), so holding land matters for the rebels.
 - If the Blancos take the government, a Colorado rising works the same way with the sides inverted.
+
+### Navy
+
+Built in `navy.py` (`NavyManager`, `Ship`, `NavalHQ`), data in `QgizFiles/starting_ships.json`. Kept apart from the army's units: land combat, supply, the war AI and incursions never see ships.
+
+- Ships start docked in their home ports (a land province on the water). Uruguay has three gunboats and a transport; Argentina armored cruisers, coast defence ships, a cruiser and river gunboats; Brazil coast defence ships and torpedo gunboats at Rio Grande.
+- Movement like the army's, by water: a ship sails a water province at a time (60 nautical miles over its speed in knots, so a 20-knot cruiser takes 3 hours a step, a 10-knot gunboat 6). A docked ship raises steam for 6 hours first; one at sea sails at once. It can't enter water shallower than its draft (the data's "depth": the rivers, the Plate and the Lagoa dos Patos; the rest is open sea).
+- On the map: one marker per nation and province (on the water, or just off the coast in a port), the count when there are several. Click it to select a ship (again for the next one there), right click water or a port to sail, a blue line shows the voyage and the arrival time. The side panel shows the ship, its captain, HQ and admiral.
+- People with the job Navy (6) serve on ships and naval HQs, with naval ranks (Lieutenant to Admiral) in `navy_rank` and their title. Each ship has a captain (rank by crew size) and an officer per 60 crew (up to 6); each naval HQ an admiral (rank by its ships) and 2 staff. At the start they come from adults the army hasn't posted: home ports first, then other ports, then the rest of the country (Brazil's ships take men from Rio Grande do Sul too).
+- Debug console `SHIPS [nation]`.
+- Later: task forces, naval combat, blockades, carrying troops and supply by river and sea.
 
 ### Save and load
 

@@ -1,0 +1,35 @@
+{
+  "_note": "Ships and naval HQs at the start of 1904. speed in knots, draft in metres, crew in men, guns counted, troops: men it can carry. depth: the shallowest a water province gets (metres); a ship can't sail where the water is shallower than its draft. Water provinces not listed are open sea.",
+  "depth": {
+    "24": 3, "25": 4,
+    "109": 7, "110": 5, "111": 4, "112": 3, "113": 6, "114": 6, "119": 6, "120": 6,
+    "143": 4, "144": 3, "145": 3
+  },
+  "naval_hqs": [
+    {"id": "N1", "name": "Comandancia General de Marina", "nation": "URU", "location": 1},
+    {"id": "N2", "name": "Escuadra de Mar", "nation": "ARG", "location": 94},
+    {"id": "N3", "name": "Flotilla de Rios", "nation": "ARG", "location": 94},
+    {"id": "N4", "name": "Divisao Naval do Sul", "nation": "BRA", "location": 27}
+  ],
+  "ships": [
+    {"id": "S1", "name": "General Artigas", "class": "Gunboat", "kind": "gunboat", "nation": "URU", "location": 1, "home": 1, "hq": "N1", "crew": 80, "guns": 4, "speed": 10, "draft": 2.5, "troops": 0},
+    {"id": "S2", "name": "General Rivera", "class": "Gunboat", "kind": "gunboat", "nation": "URU", "location": 1, "home": 1, "hq": "N1", "crew": 70, "guns": 3, "speed": 9, "draft": 2.4, "troops": 0},
+    {"id": "S3", "name": "General Suarez", "class": "Gunboat", "kind": "gunboat", "nation": "URU", "location": 1, "home": 1, "hq": "N1", "crew": 60, "guns": 2, "speed": 9, "draft": 2.2, "troops": 0},
+    {"id": "S4", "name": "Maldonado", "class": "Transport", "kind": "transport", "nation": "URU", "location": 1, "home": 1, "hq": "N1", "crew": 40, "guns": 0, "speed": 8, "draft": 3.0, "troops": 400},
+
+    {"id": "S10", "name": "Garibaldi", "class": "Garibaldi armored cruiser", "kind": "armored_cruiser", "nation": "ARG", "location": 94, "home": 94, "hq": "N2", "crew": 500, "guns": 24, "speed": 19, "draft": 7.3, "troops": 0},
+    {"id": "S11", "name": "San Martin", "class": "Garibaldi armored cruiser", "kind": "armored_cruiser", "nation": "ARG", "location": 94, "home": 94, "hq": "N2", "crew": 500, "guns": 24, "speed": 19, "draft": 7.3, "troops": 0},
+    {"id": "S12", "name": "Pueyrredon", "class": "Garibaldi armored cruiser", "kind": "armored_cruiser", "nation": "ARG", "location": 101, "home": 101, "hq": "N2", "crew": 500, "guns": 24, "speed": 19, "draft": 7.3, "troops": 0},
+    {"id": "S13", "name": "Libertad", "class": "Libertad coast defence ship", "kind": "coast_defence", "nation": "ARG", "location": 94, "home": 94, "hq": "N2", "crew": 320, "guns": 12, "speed": 14, "draft": 4.0, "troops": 0},
+    {"id": "S14", "name": "Independencia", "class": "Libertad coast defence ship", "kind": "coast_defence", "nation": "ARG", "location": 94, "home": 94, "hq": "N2", "crew": 320, "guns": 12, "speed": 14, "draft": 4.0, "troops": 0},
+    {"id": "S15", "name": "Nueve de Julio", "class": "Protected cruiser", "kind": "cruiser", "nation": "ARG", "location": 101, "home": 101, "hq": "N2", "crew": 380, "guns": 16, "speed": 22, "draft": 5.8, "troops": 0},
+    {"id": "S16", "name": "Parana", "class": "River gunboat", "kind": "river_gunboat", "nation": "ARG", "location": 94, "home": 94, "hq": "N3", "crew": 90, "guns": 6, "speed": 11, "draft": 2.0, "troops": 0},
+    {"id": "S17", "name": "Rosario", "class": "River gunboat", "kind": "river_gunboat", "nation": "ARG", "location": 94, "home": 94, "hq": "N3", "crew": 90, "guns": 6, "speed": 11, "draft": 2.0, "troops": 0},
+    {"id": "S18", "name": "Pampa", "class": "Transport", "kind": "transport", "nation": "ARG", "location": 94, "home": 94, "hq": "N3", "crew": 60, "guns": 0, "speed": 10, "draft": 3.5, "troops": 800},
+
+    {"id": "S20", "name": "Floriano", "class": "Deodoro coast defence ship", "kind": "coast_defence", "nation": "BRA", "location": 27, "home": 27, "hq": "N4", "crew": 200, "guns": 10, "speed": 15, "draft": 4.0, "troops": 0},
+    {"id": "S21", "name": "Deodoro", "class": "Deodoro coast defence ship", "kind": "coast_defence", "nation": "BRA", "location": 27, "home": 27, "hq": "N4", "crew": 200, "guns": 10, "speed": 15, "draft": 4.0, "troops": 0},
+    {"id": "S22", "name": "Tymbira", "class": "Tupy torpedo gunboat", "kind": "torpedo_gunboat", "nation": "BRA", "location": 27, "home": 27, "hq": "N4", "crew": 130, "guns": 6, "speed": 20, "draft": 3.0, "troops": 0},
+    {"id": "S23", "name": "Tupy", "class": "Tupy torpedo gunboat", "kind": "torpedo_gunboat", "nation": "BRA", "location": 27, "home": 27, "hq": "N4", "crew": 130, "guns": 6, "speed": 20, "draft": 3.0, "troops": 0}
+  ]
+}
