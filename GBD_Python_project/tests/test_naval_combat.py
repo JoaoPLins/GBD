@@ -120,7 +120,7 @@ def test_fire_control_lays_the_guns_better(sim):
     ship = nv.ships["S1"]
     plain = nv.ship_aim(ship)
     ship.fire_control = 3
-    assert nv.ship_aim(ship) == plain * design.fire_control_accuracy(3) / design.fire_control_accuracy(1)
+    assert abs(nv.ship_aim(ship) - plain * design.fire_control_accuracy(3) / design.fire_control_accuracy(1)) < 1e-9
     ship.fire_control = 0
     assert nv.ship_aim(ship) < plain
     plan = nv.designs["ARG-GARIBALDI"]
@@ -232,13 +232,9 @@ def test_a_captain_may_refuse_to_withdraw_and_face_a_court_martial(sim, monkeypa
     with contextlib.redirect_stdout(io.StringIO()):
         sim.events.choose(0)
     assert captain.prisoner_of == "URU"
+    first = ship.officers[0]
     nv.fill_posts()
-    assert not ship.captain_id                                           # no officer aboard to step up
-    officer_id = nv.ships["S10"].officers.pop()                         # give it one
-    sim.people_manager.get_person(officer_id).Unit = f"ship:{ship.id}"
-    ship.officers.append(officer_id)
-    nv.fill_posts()
-    assert ship.captain_id == officer_id and not ship.officers          # the first officer takes command
+    assert ship.captain_id == first and first not in ship.officers      # the first officer takes command
 
 
 def test_survivors_are_picked_up_by_friends_or_taken_by_the_enemy(sim):

@@ -1105,6 +1105,8 @@ class SurfaceMixin:
         or in a home port a new captain comes aboard. Officers no longer aboard are struck off."""
         from navy import captain_rank, rank_name
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
+            if getattr(ship, "civilian", False):
+                continue
             post = f"ship:{ship.id}"
             ship.officers = [i for i in ship.officers if getattr(self._person(i), "Unit", None) == post
                              and getattr(self._person(i), "alive", False)]

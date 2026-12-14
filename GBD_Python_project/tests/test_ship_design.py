@@ -15,7 +15,9 @@ def gunboat(**changes):
 
 def test_every_starting_design_is_sound_and_every_ship_is_built_to_one(sim):
     nv = sim.navy
-    assert len(nv.designs) == 15
+    assert len([p for p in nv.designs.values() if "-MER-" not in p.id]) == 15
+    merchant = [p for p in nv.designs.values() if "-MER-" in p.id]
+    assert merchant and any(p.sail for p in merchant) and all(p.hull == "merchant" for p in merchant)
     for plan in nv.designs.values():
         assert plan.sound(), (plan.name, plan.problems())
     for ship in nv.ships.values():

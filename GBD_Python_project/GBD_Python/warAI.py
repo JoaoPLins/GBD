@@ -178,6 +178,7 @@ class WarPlanner(Saveable):
         return [u for u in sim._all_units()
                 if u.nation == self.tag and getattr(u, "soldiers", 0) > 0
                 and getattr(u, "type", None) not in FIELD_TYPES_EXCLUDED
+                and not getattr(u, "naval_guard", None)          # a naval HQ's guard holds its post
                 and (ai_army or not sim.player_commands(u))]
 
     def hungry(self, unit):

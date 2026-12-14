@@ -26,6 +26,7 @@ class PortWindow(LogisticsWindow):
         self.message = ""
         self.message_ok = True
         self.cargo_tf = None         # the cargo task force the cargo strip shows
+        self.merchant = None         # a merchant ship picked to requisition
 
     def simulation(self):
         return getattr(self.game, "simulation", None)
@@ -74,6 +75,21 @@ class PortWindow(LogisticsWindow):
         self.message, self.message_ok = text, tf is not None
         if tf is not None:
             self.picked = []
+
+    def _our_merchant(self, ship):
+        sim = self.simulation()
+        return sim._get_root_nation_tag(ship.nation) == sim._get_root_nation_tag(sim.player_nation)
+
+    def pick_merchant(self, ship_id):
+        self.merchant = None if self.merchant == ship_id else ship_id
+
+    def requisition(self):
+        navy = self.navy()
+        sim = self.simulation()
+        ok, text = navy.requisition(self.merchant, by=sim.people_manager.get_player())
+        self.message, self.message_ok = text, ok
+        if ok:
+            self.merchant = None
 
     def land_crews(self):
         """The picked ships' crews go ashore as naval brigades (rifles from the province)."""
@@ -227,6 +243,8 @@ class PortWindow(LogisticsWindow):
                 where, where_color = (tf.name if tf else "-"), theme.PANEL_TEXT
                 if ship.status == naval.ANCHORED:
                     where, where_color = f"{where}, at anchor", WARN
+            elif ship.civilian:
+                where, where_color = "merchant ship", theme.PANEL_TEXT_DIM
             elif getattr(ship, "landed_unit", None):
                 where, where_color = "crew ashore", WARN
             else:
@@ -251,6 +269,12 @@ class PortWindow(LogisticsWindow):
             name_color = theme.PANEL_TEXT if ours else theme.PANEL_TEXT_DIM
 
             def hook(row_rect, cols, ship=ship, free=free):
+                if ship.civilian and self._our_merchant(ship):
+                    x, w = cols[0]
+                    box = pygame.Rect(x + 2, row_rect.top + 2, min(w - 4, row_rect.height - 4), row_rect.height - 4)
+                    self._button(box, "+", lambda i=ship.id: self.pick_merchant(i),
+                                 accent=TAB_ON if self.merchant == ship.id else TAB_ACCENT)
+                    return
                 if not free:
                     return
                 x, w = cols[0]
@@ -304,7 +328,21 @@ class PortWindow(LogisticsWindow):
                      self.reembark, accent=TAB_ACCENT, enabled=bool(back) and len(back) == len(picked))
         self._button(pygame.Rect(area.right - 160, y - 4, 160, line_h + 8), "Form task force", self.form,
                      accent=TAB_ON, enabled=ok)
-        if len(picked) == 1 and not ok and not land and not back and not self.message:
+        merchant = navy.ships.get(self.merchant) if getattr(self, "merchant", None) else None
+        if merchant is not None and merchant.location == self.port:
+            player = self.simulation().people_manager.get_player()
+            ap, ip = navy.requisition_cost(merchant, player)
+            can, why = navy.can_requisition(merchant, player)
+            y2 = y + line_h + 8
+            label = f"Requisition the {merchant.name} ({ap} AP, {ip} IP)"
+            w = self.graphics.ui_font.size(label)[0] + 22
+            self._button(pygame.Rect(area.right - w, y2 - 2, w, line_h + 6), label, self.requisition,
+                         accent=TAB_ON, enabled=can)
+            self._text(why or ("Merchant shipping isn't the navy's: taking it costs dear"
+                               + ("" if navy.player_controls_navy() else ", and the Marina resents it") + "."),
+                       (area.left, y2), theme.PANEL_TEXT_DIM, width=area.width - w - 12)
+            y = y2
+        elif len(picked) == 1 and not ok and not land and not back and not self.message:
             why = navy.can_land(picked[0])[1] if not getattr(picked[0], "landed_unit", None) \
                 else navy.can_reembark(picked[0])[1]
             self._text(why, (area.left, y + line_h + 2), theme.PANEL_TEXT_DIM, width=area.width - 170)

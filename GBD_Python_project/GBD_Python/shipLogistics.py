@@ -196,11 +196,14 @@ class ShipLogisticsMixin:
 		if navy is None:
 			return 0
 		tfs = self._available_cargo_tfs()
-		if not tfs:
-			return 0
 		needs = self.hub_needs()
 		order = sorted((h for h, need in needs.items() if need > 0 and navy.is_port(h)),
 					   key=lambda h: (self.priority_rank("province", h), -needs[h]))
+		# What the hubs on the water still want once every free cargo ship has sailed: an AI navy
+		# short of shipping requisitions merchant ships (navyCommand.ai_requisition).
+		self.ship_shortfall = sum(needs[h] for h in order)
+		if not tfs:
+			return 0
 		spare = self._ports_with_spare("supply")
 		created = 0
 		for hub_id in order:
@@ -220,6 +223,7 @@ class ShipLogisticsMixin:
 				if spare[source] <= 0:
 					spare.pop(source)
 				need -= assignment["target_amount"]
+				self.ship_shortfall = max(0, self.ship_shortfall - assignment["target_amount"])
 				created += 1
 		return created
 

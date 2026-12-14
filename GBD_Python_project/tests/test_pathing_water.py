@@ -25,6 +25,9 @@ class DummyArmy:
         self.nation = nation
         self.units = {unit.id: unit}
 
+    def add_unit(self, unit):
+        self.units[unit.id] = unit
+
     def get_unit(self, unit_id):
         return self.units.get(unit_id)
 

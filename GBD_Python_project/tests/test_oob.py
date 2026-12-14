@@ -19,6 +19,8 @@ def test_tree_starts_at_main_hq(sim):
     for unit, depth in rows[1:]:
         if unit.type == 6:
             assert sim.oob_parent(unit.id) is home and depth == 2       # militia under the Home Army
+        elif getattr(unit, "naval_guard", None):
+            assert sim.oob_parent(unit.id).naval_hq == unit.naval_guard and depth == 2   # under its naval HQ
         elif unit.id != home.id:
             assert depth == 1
     assert {u.id for u, _ in rows} == {u.id for u in sim._all_units() if u.nation == "URU"}

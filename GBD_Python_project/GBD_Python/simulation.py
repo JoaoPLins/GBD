@@ -158,6 +158,7 @@ class Simulation(threading.Thread, Saveable):
 		# The navies find their captains and admirals among those the army hasn't posted yet.
 		self.navy = NavyManager(self).load()
 		self.navy.assign_crews()
+		self.navy.build_hq_units()
 		self.fill_officer_pool()
 		self._fit_player_rank()
 		for unit in self._all_units():
@@ -1211,6 +1212,8 @@ class Simulation(threading.Thread, Saveable):
 		main = self.main_hq_for(unit.nation)
 		if main is not None and main.id == unit.id:
 			return None
+		if self._naval_unit(unit):
+			return max(1, round(int(getattr(unit, "soldiers", 0) or 0) / OFFICER_MEN), len(getattr(unit, "officers", [])))
 		if getattr(unit, "type", None) == 5:
 			return max(1, round(self.command_men(unit) / HQ_OFFICER_MEN))
 		return max(1, round(int(getattr(unit, "soldiers", 0) or 0) / OFFICER_MEN))   # 599 men still get 6
@@ -1353,6 +1356,8 @@ class Simulation(threading.Thread, Saveable):
 			cap = self.officer_cap(unit)
 			if leader is None or leader.Personality == 0 or cap is None or len(unit.officers) >= cap:
 				continue
+			if self._naval_unit(unit):
+				continue             # the navy's units take naval officers (navyCommand)
 			if random.random() >= OFFICER_REQUEST_CHANCE:
 				continue
 			pool = [p for p in self.officer_pool(unit.nation) if self.can_be_officer(p, unit)[0]]
@@ -1914,12 +1919,18 @@ class Simulation(threading.Thread, Saveable):
 		by.influence_points -= ip
 		return True, ""
 
+	def _naval_unit(self, unit):
+		navy = getattr(self, "navy", None)
+		return navy is not None and navy.is_naval_unit(unit)
+
 	def appoint_commander(self, unit_id, person_id, by=None):
 		"""Give a unit a new commander. by: the person doing it (the player pays action points)."""
 		unit = self._find_unit_by_id(unit_id)
 		person = self.people_manager.get_person(person_id)
 		if unit is None or person is None:
 			return False, "No such unit or person."
+		if self._naval_unit(unit):
+			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
 		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 		if current is not None and current.Personality == 0:
 			return False, "You command this unit yourself."
@@ -1952,6 +1963,8 @@ class Simulation(threading.Thread, Saveable):
 		unit = self._find_unit_by_id(unit_id)
 		if unit is None:
 			return False, "No such unit."
+		if self._naval_unit(unit):
+			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
 		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 		if current is None:
 			return False, "The unit has no commander."
@@ -2087,8 +2100,8 @@ class Simulation(threading.Thread, Saveable):
 		if not nation or nation != self.player_nation:
 			return False
 		navy = getattr(self, "navy", None)
-		if getattr(unit, "naval_ship", None) and navy is not None and not navy.player_controls_navy(nation):
-			return False             # a naval brigade answers to the navy's chief
+		if navy is not None and navy.is_naval_unit(unit) and not navy.player_controls_navy(nation):
+			return False             # naval HQs, guards and brigades answer to the navy's chief
 		return True
 
 	def at_war(self, tag_a, tag_b):
@@ -2219,7 +2232,8 @@ class Simulation(threading.Thread, Saveable):
 
 			# 1. Commanders choose a side.
 			government_units = [u for u in self._all_units() if getattr(u, "nation", None) == nation_tag]
-			defecting = [u for u in government_units if self._unit_joins_rising(u, party_id, rebel_leader, head_of_state)]
+			defecting = [u for u in government_units if not self._naval_unit(u)
+						 and self._unit_joins_rising(u, party_id, rebel_leader, head_of_state)]
 			defecting_ids = {u.id for u in defecting}
 
 			# 2. Provinces the party holds go over unless a loyal unit stands in them.

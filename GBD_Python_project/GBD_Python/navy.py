@@ -82,8 +82,8 @@ NAVY_RANKS = ["Lieutenant", "Lieutenant Commander", "Commander", "Captain", "Com
 NAVY_RANKS_SHORT = ["Lt.", "Lt. Cdr.", "Cdr.", "Capt.", "Cdre.", "R. Adm.", "V. Adm.", "Adm."]
 CAPTAIN_RANK_FOR_CREW = [(80, 0), (200, 1), (400, 2)]   # bigger crews: Captain (3)
 ADMIRAL_RANK_FOR_SHIPS = [(3, 4), (6, 5)]                # more ships: Vice Admiral (6)
-CREW_PER_OFFICER = 60       # a ship carries one officer for this many men...
-MAX_SHIP_OFFICERS = 6       # ...up to this many
+CREW_PER_OFFICER = 40       # a ship carries a first officer and one more for this many men...
+MAX_SHIP_OFFICERS = 8       # ...up to this many
 HQ_STAFF = 2                # officers on a naval HQ's staff
 ADULT_AGE = 18
 
@@ -243,6 +243,7 @@ class Ship(Saveable):
         self.status = DOCKED
         self.captain_id = 0
         self.officers = []                 # person ids
+        self.civilian = False              # merchant shipping: not the navy's until requisitioned
         self.landed_unit = None            # the naval brigade its crew forms ashore (navyCommand.land_crew)
         self.tf_id = None                  # the task force it sails in
         self.interned_by = None            # the neutral nation holding it
@@ -321,7 +322,7 @@ class Ship(Saveable):
         for name, value in (("current_speed", 0.0), ("issailboat", False), ("FuelConsuption", 0.0),
                             ("spotEquipment", 1), ("fuelCapacity", 0), ("fuel", 0.0), ("displacement", 0),
                             ("keel", 0.0), ("design_id", None), ("belt", 0.0), ("deck", 0.0), ("turret", 0.0),
-                            ("torpedoes", 0), ("fire_control", 1), ("landed_unit", None)):
+                            ("torpedoes", 0), ("fire_control", 1), ("landed_unit", None), ("civilian", False)):
             if not hasattr(self, name):
                 setattr(self, name, value)
         if not hasattr(self, "size"):
@@ -393,6 +394,13 @@ class NavalHQ(Saveable):
         self.location = location
         self.admiral_id = 0
         self.staff = []                    # person ids
+        self.unit_id = None                # its HQ unit on the map (navyCommand.build_hq_units)
+        self.guard_id = None               # and the guard under it
+
+    def after_load(self, ctx=None):
+        for name in ("unit_id", "guard_id"):
+            if not hasattr(self, name):
+                setattr(self, name, None)
 
 
 class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin, Saveable):
@@ -447,6 +455,7 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
             plan = self.designs.get(row.get("design"))
             if plan is not None:
                 ship = Ship.from_design(row, plan)
+                ship.civilian = bool(row.get("civilian", False))
                 ship.status = DOCKED if not self.is_water(ship.location) else AT_SEA
                 self.ships[ship.id] = ship
                 continue
@@ -892,6 +901,8 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
         for ship in ships:
             if ship.nation != nation or ship.location != port:
                 return None, "A task force is formed of one nation's ships in one port."
+            if ship.civilian:
+                return None, f"The {ship.name} is a merchant ship: requisition it first."
             if ship.tf_id:
                 return None, f"The {ship.name} already sails in {self.task_forces[ship.tf_id].name}."
             if ship.status == INTERNED:
@@ -1272,7 +1283,8 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
         groups = {}
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
             root = self._root(ship.nation)
-            if (not self.ai_runs(ship.nation) or ship.tf_id or ship.status != DOCKED or not is_warship(ship) or ship.guns <= 0
+            if (not self.ai_runs(ship.nation) or ship.civilian or ship.tf_id or ship.status != DOCKED
+                    or not is_warship(ship) or ship.guns <= 0
                     or not ship.can_sail() or self.port_standing(ship.nation, ship.location) != HOME):
                 continue
             if not any(self.sim.at_war(root, other) for other in sorted(armed) if other != root):
@@ -1287,7 +1299,7 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
         """The AI puts its free cargo ships lying in its own ports into cargo task forces, so
         its logistics planner can use them."""
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
-            if (ship.kind == CARGO_SHIP and self.ai_runs(ship.nation) and not ship.tf_id and ship.status == DOCKED
+            if (ship.kind == CARGO_SHIP and self.ai_runs(ship.nation) and not ship.civilian and not ship.tf_id and ship.status == DOCKED
                     and self.port_standing(ship.nation, ship.location) == HOME and ship.can_sail()):
                 self.form_task_force([ship.id], "cargo")
 
@@ -1296,6 +1308,9 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
         self.ai_form_surface()
         self.ai_bombard()
         self.check_brigades()
+        self.sync_hq_units()
+        self.ai_land_crews()
+        self.ai_requisition()
         if getattr(self.sim, "current_day", 0) == 1:
             self.academy_tick()
         self._daily_ships()
@@ -1325,7 +1340,8 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
             ship.hull = min(100, ship.hull + REPAIR_PER_DAY)
             ship.systems = min(100, ship.systems + REPAIR_PER_DAY)
             ship.engine = min(100, ship.engine + REPAIR_PER_DAY)
-            if self.port_standing(ship.nation, ship.location) == HOME and ship.current_crew < ship.crew:
+            if (self.port_standing(ship.nation, ship.location) == HOME and ship.current_crew < ship.crew
+                    and not ship.landed_unit):
                 ship.current_crew = min(ship.crew, ship.current_crew + max(1, int(ship.crew * CREW_BACK_PER_DAY)))
 
     # --- Sight -----------------------------------------------------------------------------------
@@ -1500,12 +1516,14 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
                 self._post(person, 2, f"nhq:{hq.id}")
                 hq.staff.append(person.id)
         for ship in sorted(self.ships.values(), key=lambda s: (-s.crew, s.id)):
+            if ship.civilian:
+                continue                   # merchant masters are not the navy's officers
             if not ship.captain_id:
                 person = self._recruit(ship.nation, [ship.home], best=True)
                 if person is not None:
                     self._post(person, captain_rank(ship.crew), f"ship:{ship.id}")
                     ship.captain_id = person.id
-            wanted = min(MAX_SHIP_OFFICERS, ship.crew // CREW_PER_OFFICER)
+            wanted = min(MAX_SHIP_OFFICERS, 1 + ship.crew // CREW_PER_OFFICER)
             while len(ship.officers) < wanted:
                 person = self._recruit(ship.nation, [ship.home])
                 if person is None:
@@ -1517,9 +1535,10 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
         self._join_navy_faction(posted)
         self.academy_tick()
 
-    def _recruit(self, nation, homes, best=False):
+    def _recruit(self, nation, homes, best=False, types=(1,)):
         """An unassigned adult of the nation: from these provinces first, then its ports,
-        then anywhere. best: the most senior; otherwise the youngest (junior officers)."""
+        then anywhere. best: the most senior; otherwise the youngest (junior officers).
+        types: the person types taken (1, the officer class; a merchant's master may be another)."""
         people = self.sim.people_manager
         root = self.sim._get_root_nation_tag(nation)
         # A navy serves its whole country: Brazil's ships take men from Rio Grande do Sul too.
@@ -1528,15 +1547,21 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
                 and (p.nation == nation or self.sim._get_root_nation_tag(p.nation) == root)
                 and getattr(p, "Personality", 3) != 0 and p.age >= ADULT_AGE
                 and getattr(p, "Unit", 0) in (0, None, "") and getattr(p, "job", 0) in (0, NAVY_JOB)
-                and getattr(p, "type", 0) == 1]
+                and getattr(p, "type", 0) in types]
         if not pool:
             return None
+        politics = getattr(self.sim, "politics", None)
+        state = politics.nation_politics(root) if politics is not None and hasattr(politics, "nation_politics") else None
+        ruling = getattr(state, "ruling_party", None)
+
         def order(p):
             if getattr(p, "job", 0) == NAVY_JOB:          # an officer ashore awaiting a post comes first
-                return (-1, -int(getattr(p, "navy_rank", 0) or 0), p.id)
+                return (-1, 0, -int(getattr(p, "navy_rank", 0) or 0), p.id)
+            # The navy's officers come from the governing party first (a state's own navy).
+            other_party = 1 if ruling is not None and p.party != ruling else 0
             here = (0 if p.home in homes else 1 if self.is_port(p.home) else 2) + (0 if p.nation == nation else 3)
             seniority = -(p.age + p.skill_navy / 2) if best else p.age
-            return (here, seniority, p.id)
+            return (other_party, here, seniority, p.id)
         return min(pool, key=order)
 
     def _post(self, person, rank, post):

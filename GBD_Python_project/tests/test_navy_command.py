@@ -132,14 +132,22 @@ def test_putting_our_own_admiral_at_the_head_gives_us_the_navy(sim):
     assert chief.Unit == f"nhq:{hq.id}" and chief.id in hq.staff              # the old chief takes their staff post
 
 
-def test_ships_stay_loyal_behind_a_loyal_chief(sim):
+def test_ships_stay_loyal_behind_a_loyal_chief_but_rebel_captains_mutiny(sim, monkeypatch):
     nv = sim.navy
     chief = nv.navy_chief("URU")
     chief.loyalty = 80
-    for ship in nv.ships_of("URU"):
-        sim.people_manager.get_person(ship.captain_id).party = 2
+    rebels_at_heart = {nv.ships["S2"].captain_id}
+    monkeypatch.setattr(sim.politics, "joins_rising", lambda person, leader, head: person.id in rebels_at_heart)
+    men = nv.ships["S2"].current_crew
     war(sim)
     assert all(s.nation == "URU" for s in nv.ships.values() if s.id in {"S1", "S2", "S3", "S4", "S5"})
+    rebels = sim.politics.nation_politics("URU").civil_war.side_b[0]
+    mutineers = [u for u in sim._all_units() if u.nation == rebels and u.name.endswith("Mutineers")]
+    assert len(mutineers) == 1 and mutineers[0].soldiers == men
+    assert mutineers[0].leader_id in rebels_at_heart
+    s2 = nv.ships["S2"]
+    assert s2.current_crew == 0 and s2.landed_unit is None and s2.captain_id not in rebels_at_heart
+    assert nv.ships["S1"].current_crew > 0
 
 
 def test_a_disloyal_chief_takes_the_ships_whose_captains_rise(sim, monkeypatch):
@@ -286,3 +294,132 @@ def test_a_lost_brigade_leaves_its_ship_without_a_crew(sim):
     quiet(nv.check_brigades)
     assert ship.landed_unit is None and ship.current_crew == 0
     assert sim.people_manager.get_person(ship.captain_id).Unit == f"ship:{ship.id}"
+
+
+# --- Naval HQ units, their guards and the officers aboard ----------------------------------------
+
+def test_each_naval_hq_stands_on_the_map_with_a_guard(sim):
+    nv = sim.navy
+    for hq in nv.hqs.values():
+        unit = nv.hq_unit_of(hq.id)
+        assert unit is not None and unit.type == 5 and unit.naval_hq == hq.id
+        assert unit.location == hq.location and unit.leader_id == hq.admiral_id
+        assert unit.officers == list(hq.staff)
+        guard = sim._find_unit_by_id(hq.guard_id)
+        assert guard.naval_guard == hq.id and guard.soldiers == command.GUARD_MEN
+        assert guard.id in unit.subordinate_units_ids and sum(guard.equipment.values()) == command.GUARD_MEN
+        leader = sim.people_manager.get_person(guard.leader_id)
+        assert leader.job == navy.NAVY_JOB and leader.Unit == guard.id
+    uru = nv.hq_unit_of(nv.chief_hq("URU").id)
+    guard = sim._find_unit_by_id(nv.chief_hq("URU").guard_id)
+    assert not sim.player_commands(uru) and not sim.player_commands(guard)   # the Marina's
+    command_navy(sim)
+    assert sim.player_commands(uru) and sim.player_commands(guard)
+
+
+def test_the_hq_unit_follows_its_admiral(sim):
+    nv = sim.navy
+    hq = nv.chief_hq("URU")
+    unit = nv.hq_unit_of(hq.id)
+    other = next(p for p in sim.people_manager.people_list[1:]
+                 if p is not None and p.alive and p.job == navy.NAVY_JOB and p.id != hq.admiral_id
+                 and p.id not in hq.staff and p.age >= 18)
+    hq.admiral_id = other.id
+    nv.sync_hq_units()
+    assert unit.leader_id == other.id and other.rank >= sim.required_rank(unit)
+
+
+def test_ships_carry_an_officer_for_every_forty_men(sim):
+    nv = sim.navy
+    for ship in nv.ships.values():
+        if ship.civilian:
+            continue
+        wanted = min(navy.MAX_SHIP_OFFICERS, 1 + ship.crew // navy.CREW_PER_OFFICER)
+        assert 1 <= len(ship.officers) <= wanted
+    big = max((s for s in nv.ships.values() if not s.civilian), key=lambda s: s.crew)
+    assert len(big.officers) > 2
+
+
+def test_a_brigade_lands_with_its_officers_under_its_naval_hq(sim):
+    nv = sim.navy
+    ship = nv.ships["S1"]
+    arm(sim, ship.location)
+    officers = list(ship.officers)
+    _, _, unit = nv.land_crew(ship.id)
+    assert unit.officers == officers
+    assert sim.oob_parent(unit.id) is nv.hq_unit_of(ship.hq_id)
+
+
+# --- When the AI lands a crew, and mutinies ------------------------------------------------------
+
+def test_the_ai_lands_the_crew_of_a_wreck_or_a_ship_without_coal(sim):
+    nv = sim.navy
+    wreck, dry, sound = nv.ships["S1"], nv.ships["S2"], nv.ships["S3"]
+    for ship in (wreck, dry, sound):
+        arm(sim, ship.location, 2000)
+    assert nv.ai_runs("URU")
+    wreck.hull = command.LAND_HULL - 1
+    dry.fuel = 0
+    quiet(nv.ai_land_crews)
+    assert wreck.landed_unit and dry.landed_unit and not sound.landed_unit
+    assert nv.land_reason(sound) is None
+
+
+def test_the_player_lands_crews_themselves(sim):
+    nv = sim.navy
+    command_navy(sim)
+    ship = nv.ships["S1"]
+    arm(sim, ship.location)
+    ship.hull = 5
+    quiet(nv.ai_land_crews)
+    assert not ship.landed_unit                             # the AI leaves the player's ships alone
+
+
+# --- Merchant shipping ---------------------------------------------------------------------------
+
+def test_every_navy_has_merchant_shipping_out_of_its_hands(sim):
+    nv = sim.navy
+    for tag in ("URU", "ARG", "BRA"):
+        merchants = nv.merchant_ships(tag)
+        assert merchants and any(s.issailboat for s in merchants) and any(not s.issailboat for s in merchants)
+        for ship in merchants:
+            assert ship.captain_id in (0, None) and not ship.officers
+            assert not nv.player_commands(ship)
+    command_navy(sim)
+    merchant = nv.merchant_ships("URU")[0]
+    assert not nv.player_commands(merchant)
+    tf, text = nv.form_task_force([merchant.id], "cargo")
+    assert tf is None and "requisition" in text
+
+
+def test_requisitioning_a_merchant_ship_costs_more_without_the_navy(sim):
+    nv = sim.navy
+    me = player(sim)
+    ship = nv.merchant_ships("URU")[0]
+    ap, ip_outside = nv.requisition_cost(ship, me)
+    command_navy(sim)
+    _, ip_inside = nv.requisition_cost(ship, me)
+    assert ap == command.REQUISITION_AP and ip_outside == ip_inside * command.OUTSIDE_PROMOTE_FACTOR
+    me.action_points, me.influence_points = 0, 1000
+    assert not nv.can_requisition(ship, me)[0]
+    me.action_points = 5
+    ok, text = nv.requisition(ship.id, me)
+    assert ok, text
+    assert me.action_points == 4 and me.influence_points == 1000 - ip_inside
+    assert not ship.civilian and ship.hq_id == nv.chief_hq("URU").id
+    assert ship.captain_id and nv.player_commands(ship)
+    assert nv.ships[ship.id] not in nv.merchant_ships("URU")
+
+
+def test_an_ai_navy_short_of_shipping_requisitions_a_steamer(sim):
+    nv = sim.navy
+    war(sim)
+    manager = sim._get_logistics_manager("URU")
+    sim.current_day = 7
+    manager.ship_shortfall = 0
+    quiet(nv.ai_requisition)
+    assert all(s.civilian for s in nv.merchant_ships("URU")) and len(nv.merchant_ships("URU")) == 5
+    manager.ship_shortfall = 500
+    quiet(nv.ai_requisition)
+    taken = [s for s in nv.ships.values() if s.id.startswith("M") and s.nation == "URU" and not s.civilian]
+    assert len(taken) == 1 and not taken[0].issailboat and taken[0].captain_id

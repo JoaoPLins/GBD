@@ -31,7 +31,7 @@ def test_the_ships_load_docked_in_their_ports(sim):
     assert {s.nation for s in ships.values()} >= {"URU", "ARG", "BRA"}
     for ship in ships.values():
         assert sim.navy.is_port(ship.location) and ship.status == navy.DOCKED
-        assert ship.hq_id in sim.navy.hqs
+        assert ship.hq_id in sim.navy.hqs or ship.civilian      # merchant ships answer to no HQ
         assert ship.current_crew == ship.crew and 0 < ship.neededCrew < ship.crew
         assert ship.troopCapacity >= ship.crew and ship.marines <= ship.crew
         assert ship.tf_id is None
@@ -49,8 +49,12 @@ def test_transports_are_troop_ships_and_cargo_ships(sim):
 def test_every_ship_has_a_captain_and_every_hq_an_admiral_from_the_navy(sim):
     people = sim.people_manager
     for ship in sim.navy.ships.values():
+        if ship.civilian:
+            assert not ship.captain_id and not ship.officers        # merchant masters aren't the navy's
+            continue
         captain = people.get_person(ship.captain_id)
         assert captain is not None, ship.name
+        assert ship.officers                                         # a first officer at least
         assert captain.job == navy.NAVY_JOB and captain.title in navy.NAVY_RANKS
         assert sim._get_root_nation_tag(captain.nation) == sim._get_root_nation_tag(ship.nation)
         assert captain.Unit == f"ship:{ship.id}"
@@ -67,6 +71,8 @@ def test_every_ship_has_a_captain_and_every_hq_an_admiral_from_the_navy(sim):
 def test_nobody_serves_in_the_army_and_the_navy(sim):
     navy_people = {p.id for p in sim.people_manager.people_list[1:] if p is not None and p.job == navy.NAVY_JOB}
     for unit in sim._all_units():
+        if sim.navy.is_naval_unit(unit):
+            continue                                                 # the navy's own units on land
         assert getattr(unit, "leader_id", 0) not in navy_people
         assert not set(getattr(unit, "officers", [])) & navy_people
 
