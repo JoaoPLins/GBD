@@ -1089,6 +1089,9 @@ class Game:
                 elif event.key == pygame.K_4:
                     self.simulation.set_speed(5.0)
                     print("Simulation speed set to 5.0x")
+                elif event.key == pygame.K_5:
+                    self.simulation.set_speed(24.0)
+                    print("Simulation speed set to 24.0x (a day a second)")
                 elif event.key == pygame.K_l:
                     self.graphics.logistics_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.logistics_window.open:

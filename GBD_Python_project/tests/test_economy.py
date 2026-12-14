@@ -20,6 +20,9 @@ def sim():
     return build_sim()
 
 
+MONTH_ROUNDING = 40      # the month's book keeps whole points, the day's sums keep fractions
+
+
 def _private(simulation, tag, building_type):
     for province in simulation.economy._provinces():
         if province.controller != tag:
@@ -77,12 +80,14 @@ def test_a_month_pays_owners_taxes_the_treasury_and_funds_the_army(sim):
     _, item = _private(sim, "URU", 4)
     owner = sim.people_manager.get_person(item.owner_id)
     wealth, treasury, funds = owner.wealth, economy.treasury["URU"], economy.army_funds["URU"]
-    economy.monthly_tick()
+    with contextlib.redirect_stdout(io.StringIO()):
+        economy.run_month()                          # thirty days, then the month's end
     book = economy.last_month["URU"]
     assert owner.wealth > wealth
     assert book["taxes"] > 0 and book["customs"] > 0 and book["army_grant"] > 0
-    assert book["export_tons"] > 0 and economy.port_tons(1) > 0     # estancias ship through Montevideo
-    assert economy.army_funds["URU"] == funds + book["army_grant"] - book["payroll"]
+    assert book["export_tons"] > 0                   # estancias ship through Montevideo
+    assert economy.army_funds["URU"] == pytest.approx(
+        funds + book["army_grant"] - book["payroll"] - book["procurement"], abs=MONTH_ROUNDING)
     assert economy.treasury["URU"] != treasury
 
 
@@ -145,7 +150,7 @@ def test_unpaid_soldiers_lose_morale(sim):
     economy.army_funds["URU"] = 0
     units = [u for u in sim._all_units() if u.nation == "URU" and u.soldiers > 0]
     before = {u.id: u.morale for u in units}
-    economy.pay_soldiers("URU")
+    economy.pay_soldiers("URU", 1 / 30)               # a day's pay
     assert economy.month["URU"]["unpaid_pay"] > 0
     assert all(u.morale < before[u.id] for u in units)
 
@@ -171,8 +176,11 @@ def test_a_merchant_sails_off_the_map_sells_and_brings_the_weapons_home(sim):
         voyage = economy.voyages.get("M1")
         seen.add(voyage["stage"] if voyage else "home")
         if voyage and voyage["stage"] == ABROAD:
-            assert ship.status == naval.ABROAD
+            assert ship.status == naval.ABROAD and not ship.tf_id         # off the map
             assert ship.location in economy._exits()
+        elif voyage:
+            tf = navy.tf_of(ship)                    # under way: a task force on the map
+            assert tf is None or (tf.mission == naval.TRADE and tf.name == ship.name)
         if "home" in seen and ABROAD in seen:
             break
     assert {OUTBOUND, ABROAD, INBOUND, "home"} <= seen
@@ -200,3 +208,79 @@ def test_a_dead_owners_property_goes_to_an_heir(sim):
     assert item.owner_id != owner.id
     heir = sim.people_manager.get_person(item.owner_id)
     assert heir is not None and heir.alive
+
+
+def _under_way(sim):
+    """The Saturno out of Montevideo with wool, and Mausers ordered from Germany."""
+    economy, navy = sim.economy, sim.navy
+    economy.army_funds["URU"] = 1_000_000
+    economy.place_order("URU", 5, 500)
+    economy.port_stock[1] = {"wool": 600.0}
+    with contextlib.redirect_stdout(io.StringIO()):
+        economy.merchants_day()
+    ship = navy.ships["M1"]
+    tf = navy.tf_of(ship)
+    assert tf is not None and tf.mission == naval.TRADE and tf.route
+    return ship, tf
+
+
+def test_a_merchant_under_way_is_a_task_force_nobody_orders(sim):
+    ship, tf = _under_way(sim)
+    navy = sim.navy
+    assert tf.manual and not tf.automatic
+    assert not navy.player_commands(tf)              # its owner's, not the navy's
+    assert not navy._wants_battle(tf, None)        # a merchant never seeks a fight
+
+
+def test_a_merchant_sunk_at_sea_takes_the_weapons_aboard_down(sim):
+    economy, navy = sim.economy, sim.navy
+    ship, tf = _under_way(sim)
+    voyage = economy.voyages["M1"]
+    order = economy.orders[0]
+    order["status"] = "shipping"                     # as on the way home
+    voyage["stage"] = INBOUND
+    with contextlib.redirect_stdout(io.StringIO()):
+        navy.sink(ship, None)
+        economy.hourly_tick()
+    assert "M1" not in economy.voyages
+    assert order["status"] == "lost" and order["ship"] is None
+    assert any("sunk" in line[2] for line in economy.log)
+
+
+def test_a_merchant_taken_as_a_prize_is_lost_to_its_owner(sim):
+    economy = sim.economy
+    ship, tf = _under_way(sim)
+    order = economy.orders[0]
+    ship.nation = "BLA"                              # taken (navalCombat._capture)
+    with contextlib.redirect_stdout(io.StringIO()):
+        economy.hourly_tick()
+    assert "M1" not in economy.voyages
+    assert ship.owner_id == 0
+    assert order["status"] == "waiting" and order["ship"] is None     # not loaded yet: the next ship takes it
+
+
+def test_an_enemy_warship_brings_a_merchant_to_battle_and_it_runs(sim):
+    import navalCombat as nc
+    from test_naval_combat import at_sea, rebel_ships, war
+    from test_navy import form
+    navy = sim.navy
+    ship, tf = _under_way(sim)
+    war(sim)
+    rebel_ships(sim, ["S11"])
+    raider = form(sim, ["S11"], "surface")
+    at_sea(sim, tf)
+    at_sea(sim, raider)
+    raider.tfs_spoted.append(tf.id)
+    tf.tfs_spoted.append(raider.id)
+    assert navy._wants_battle(raider, tf)
+    sim.current_hour = 10
+    battle = navy._open_battle(raider, tf)
+    assert "M1" in battle.ships
+    side = battle.ships["M1"]["side"]
+    assert navy._commander_intent(battle, side) == nc.BREAK
+
+
+def test_speed_five_runs_a_day_a_second():
+    import gameGraphics
+    steps = gameGraphics.Graphics.SPEED_STEPS
+    assert len(steps) == 5 and steps[-1] == 24.0

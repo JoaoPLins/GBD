@@ -187,6 +187,7 @@ class EconomyWindow(LogisticsWindow):
                 status = {"waiting": f"waiting for a ship{' (the ' + ship.name + ')' if ship else ''}",
                           "shipping": f"aboard the {ship.name if ship else '?'}",
                           "delivered": f"delivered to {economy._name(order['delivered_to'])}",
+                          "lost": "lost at sea with the ship",
                           "partly delivered": f"partly delivered (no storage at {economy._name(order['delivered_to'])})"}
                 text = (f"{order['count']:,} {item.name if item else '?'} from {economy.market_name(order['market'])} "
                         f"({economy.money(tag, order['cost'])}): {status.get(order['status'], order['status'])}")

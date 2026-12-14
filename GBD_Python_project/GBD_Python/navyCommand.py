@@ -148,6 +148,7 @@ class NavyCommandMixin:
     def player_commands(self, thing):
         return (thing is not None and thing.nation == self.sim.player_nation
                 and not getattr(thing, "civilian", False)
+                and getattr(thing, "mission", None) != "trade"      # a merchant sails for its owner
                 and self.player_controls_navy(thing.nation))
 
     def player_command_side(self, battle):

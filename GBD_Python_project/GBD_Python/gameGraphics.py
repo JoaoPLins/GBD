@@ -2125,8 +2125,8 @@ class Graphics:
         return scaled
 
     MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-    # Speed keys 1-4 map to these multipliers in game.py.
-    SPEED_STEPS = (1.0, 2.0, 3.0, 5.0)
+    # Speed keys 1-5 map to these multipliers in game.py (5: a day a second, for long voyages and trade).
+    SPEED_STEPS = (1.0, 2.0, 3.0, 5.0, 24.0)
 
     def _draw_top_bar(self, year: int, month: int, day: int, hour: int, speed: float, paused: bool, map_right: int) -> None:
         """Date, speed pips and pause state, in the top-right corner of the map (the window buttons fill the left)."""

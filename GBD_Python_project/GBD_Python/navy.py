@@ -124,7 +124,12 @@ MISSIONS = {
                   "text": "Troop ships carrying men to a friendly port, warships as escort."},
     "invasion":  {"label": "Naval invasion", "needs": (TROOP_SHIP,), "warship": True,
                   "text": "Troop ships and warships to land men on a hostile shore."},
+    # A merchant ship on a voyage for its owner (economy.py): never formed by hand, takes no orders,
+    # runs from a fight.
+    "trade":     {"label": "Merchant voyage",
+                  "text": "A merchant ship trading for its owner: to a port, or to the edge of the map and beyond."},
 }
+TRADE = "trade"
 MISSION_ORDER = ("surface", "bombard", "raiding", "cargo", "transport", "invasion")
 
 IDLE_FUEL_SHARE = 0.15      # idle at sea, fires banked: this share of the top-speed coal an hour
@@ -942,6 +947,8 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
         tf = self.task_forces.get(str(tf_id))
         if tf is None:
             return False, "No such task force."
+        if tf.mission == TRADE:
+            return False, f"The {tf.name} is on a merchant voyage: it answers to its owner, not the navy."
         if self.is_water(tf.location):
             return False, f"{tf.name} is at sea: bring it into port to disband it."
         if tf.status != DOCKED:

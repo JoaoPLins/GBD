@@ -29,7 +29,6 @@ generator of their own), so the economy never changes the game's random numbers.
 """
 
 import json
-import math
 import random
 from collections import deque
 
@@ -54,6 +53,7 @@ REQUISITION_OPINION_MIN = 5     # ...at least this...
 REQUISITION_OPINION_MAX = 40    # ...at most this
 REQUISITION_MONTHS = 12
 LOG_KEPT = 300
+DAYS_PER_MONTH = 30            # the game's months are 30 days
 
 # Voyage stages.
 FETCH, OUTBOUND, ABROAD, INBOUND = "fetch", "out", "abroad", "in"
@@ -74,13 +74,17 @@ def new_ledger():
 
 class EconomyManager(Saveable):
     SAVE_KIND = "economy"
-    NOT_SAVED = {"data": "economy.json, loaded by every new game"}
+    NOT_SAVED = {"data": "economy.json, loaded by every new game",
+                 "_port_cache": "each province's export port, worked out again every day"}
 
     def save_key(self):
         return "economy"
 
     def after_load(self, ctx=None):
         self.data = load_data()
+        self._port_cache = {}
+        if not hasattr(self, "pending_revenue"):
+            self.pending_revenue = {}
 
     def __init__(self, sim, data=None):
         self.sim = sim
@@ -95,6 +99,8 @@ class EconomyManager(Saveable):
         self.next_order = 1
         self.requisitions = {}      # nation tag -> {owner id: points taken unpaid this month}
         self.market_sold = {}       # market tag -> tons sold there lately (halved each month)
+        self.pending_revenue = {}   # nation tag -> revenue of the day not yet shared out (hand_out_revenue)
+        self._port_cache = {}
         self.log = []               # (date, nation, text)
         self.player_messages = []
         self.ready = False
@@ -390,14 +396,38 @@ class EconomyManager(Saveable):
             stock[good] = stock.get(good, 0) + taken * share
         return taken, port
 
-    # --- Monthly ---------------------------------------------------------------------------------
+    # --- The day and the month -----------------------------------------------------------------------
+    # Everything that earns or costs by the month is worked a day at a time (a thirtieth of it), so
+    # money comes in and goes out smoothly; the month only closes the accounts.
 
-    def monthly_tick(self):
+    def _collect(self, tag, key, amount):
+        """Revenue for a nation's treasury. At the end of the day the army gets its share of it and
+        the government spends its own (hand_out_revenue)."""
+        if not tag or not amount:
+            return
+        self.treasury[tag] = self.treasury.get(tag, 0) + amount
+        self.ledger(tag)[key] += amount
+        self.pending_revenue[tag] = self.pending_revenue.get(tag, 0) + amount
+
+    def daily_tick(self):
         if not self.ready:
             return
-        self.inherit()
+        self._port_cache = {}
+        share = 1.0 / DAYS_PER_MONTH
         for tag in self.nations():
             self.ledger(tag)
+        self.buildings_day(share)
+        self.customs(share)
+        self.foreign_shipping(share)
+        self.settle_procurement()
+        self.hand_out_revenue()
+        for tag in self.nations():
+            self.pay_soldiers(tag, share)
+        self.merchants_day()
+
+    def buildings_day(self, share):
+        """A day of every building: the owner's profit and its tax, a state building's income and
+        upkeep, an estancia's goods on their way to port."""
         for province in self._provinces():
             tag = province.controller
             if not tag:
@@ -407,58 +437,83 @@ class EconomyManager(Saveable):
                 result = self.building_month(province, item)
                 owner = self._person(getattr(item, "owner_id", STATE))
                 if owner is None:
-                    self.treasury[tag] = self.treasury.get(tag, 0) + result["value"] - result["upkeep"]
-                    book["state_income"] += result["value"]
-                    book["upkeep"] += result["upkeep"]
+                    self._collect(tag, "state_income", result["value"] * share)
+                    self.treasury[tag] = self.treasury.get(tag, 0) - result["upkeep"] * share
+                    book["upkeep"] += result["upkeep"] * share
                     continue
-                profit = result["profit"]
-                if result["export_tons"] > 0:
-                    taken, _ = self.deliver_exports(province, result["export_tons"])
+                profit = result["profit"] * share
+                tons = result["export_tons"] * share
+                if tons > 0:
+                    taken, _ = self.deliver_exports(province, tons)
                     book["export_tons"] += taken
-                    unsold = result["export_tons"] - taken
+                    unsold = tons - taken
                     if unsold > 0:
                         book["unsold_tons"] += unsold
-                        lost = result["export_paid"] * unsold / result["export_tons"]
+                        lost = result["export_paid"] * share * unsold / tons
                         profit -= lost * float(self.building_info(item.building_type).get("margin", 0))
                 tax = max(0.0, profit) * float(self.taxes(tag).get("profit_tax", 0))
-                owner.wealth = int(getattr(owner, "wealth", 0) + profit - tax)
-                self.treasury[tag] = self.treasury.get(tag, 0) + tax
-                book["taxes"] += tax
-        self.customs()
-        self.foreign_shipping()
-        for tag in self.nations():
+                owner.wealth = getattr(owner, "wealth", 0) + profit - tax
+                self._collect(tag, "taxes", tax)
+
+    def hand_out_revenue(self):
+        """The day's revenue: the army's share to its funds, the government's spent."""
+        for tag, revenue in sorted(self.pending_revenue.items()):
+            if revenue <= 0:
+                continue
+            taxes = self.taxes(tag)
+            grant = revenue * float(taxes.get("army_share", 0))
+            spent = revenue * float(taxes.get("government_share", 0))
+            self.treasury[tag] = self.treasury.get(tag, 0) - grant - spent
+            self.army_funds[tag] = self.army_funds.get(tag, 0) + grant
             book = self.ledger(tag)
-            revenue = book["taxes"] + book["duties"] + book["customs"] + book["state_income"]
-            grant = int(max(0, revenue) * float(self.taxes(tag).get("army_share", 0)))
-            spent = int(max(0, revenue) * float(self.taxes(tag).get("government_share", 0)))
-            self.treasury[tag] = int(self.treasury.get(tag, 0) - grant - spent)
-            self.army_funds[tag] = int(self.army_funds.get(tag, 0) + grant)
             book["army_grant"] += grant
             book["government"] += spent
-            self.pay_soldiers(tag)
+        self.pending_revenue = {}
+
+    def monthly_tick(self):
+        """The month closes: heirs inherit, requisitions are remembered, the markets recover and
+        the month's accounts are kept for the Economy window."""
+        if not self.ready:
+            return
+        self.inherit()
         self.market_sold = {m: tons / 2 for m, tons in sorted(self.market_sold.items()) if tons >= 1}
         self.requisition_consequences()
-        self.last_month = {tag: {k: int(v) for k, v in book.items()} for tag, book in self.month.items()}
+        self.last_month = {tag: {k: int(round(v)) for k, v in book.items()} for tag, book in self.month.items()}
         self.month = {}
 
-    def customs(self):
+    def run_month(self):
+        """A whole month at once (tests and the debug console): thirty days, then the month's end."""
+        for _ in range(DAYS_PER_MONTH):
+            self.daily_tick()
+        self.monthly_tick()
+
+    def export_port_of(self, province):
+        """export_port, remembered for the day."""
+        cache = getattr(self, "_port_cache", None)
+        if cache is None:
+            cache = self._port_cache = {}
+        key = (province.province_id, province.controller)
+        if key not in cache:
+            cache[key] = self.export_port(province)
+        return cache[key]
+
+    def customs(self, share=1.0):
         """Duties on everything else the people buy from abroad, by head; half in a province cut
         off from its ports, less where there is fighting."""
+        combat = getattr(self.sim, "combat", None)
         for province in self._provinces():
             tag = province.controller
             if not tag:
                 continue
             rate = float(self.taxes(tag).get("customs_per_head", 0))
-            amount = int(getattr(province, "population", 0) or 0) * rate
-            if self.export_port(province) is None:
+            amount = int(getattr(province, "population", 0) or 0) * rate * share
+            if self.export_port_of(province) is None:
                 amount *= 0.5
-            combat = getattr(self.sim, "combat", None)
             if combat is not None and province.province_id in getattr(combat, "battles", {}):
                 amount *= WAR_FACTOR
-            self.treasury[tag] = self.treasury.get(tag, 0) + amount
-            self.ledger(tag)["customs"] += amount
+            self._collect(tag, "customs", amount)
 
-    def foreign_shipping(self):
+    def foreign_shipping(self, share=1.0):
         """The foreign lines and tramps calling at the ports take what our own ships leave."""
         per_level = float(self.data.get("foreign_tons_per_level", 0))
         combat = getattr(self.sim, "combat", None)
@@ -468,18 +523,15 @@ class EconomyManager(Saveable):
             tag = self._port_controller(port)
             if have <= 0 or not tag or (combat is not None and port in getattr(combat, "battles", {})):
                 continue
-            take = min(have, per_level * max(0.5, self.port_level(port)))
+            take = min(have, per_level * max(0.5, self.port_level(port)) * share)
             value = 0.0
             for good in sorted(stock):
                 tons = stock[good] * take / have
                 stock[good] -= tons
                 value += tons * self.good_price(good)
             self.port_stock[port] = {g: t for g, t in stock.items() if t > 1e-6}
-            duty = value * float(self.taxes(tag).get("export_duty", 0))
-            self.treasury[tag] = self.treasury.get(tag, 0) + duty
-            book = self.ledger(tag)
-            book["duties"] += duty
-            book["foreign_tons"] += take
+            self._collect(tag, "duties", value * float(self.taxes(tag).get("export_duty", 0)))
+            self.ledger(tag)["foreign_tons"] += take
 
     def inherit(self):
         """A dead owner's buildings and ships go to an heir of the family, else another notable."""
@@ -488,14 +540,14 @@ class EconomyManager(Saveable):
         things = []
         for province in self._provinces():
             for item in sorted(province.buildings, key=lambda b: b.building_id):
-                things.append((item, province.owner, province.province_id, province.name))
+                things.append((item, province.owner, province.province_id))
         navy = self._navy()
         if navy is not None:
             for ship in sorted(navy.ships.values(), key=lambda s: s.id):
                 if ship.civilian:
-                    things.append((ship, ship.nation, ship.home, ship.name))
+                    things.append((ship, ship.nation, ship.home))
         heirs = {}
-        for thing, nation, home, label in things:
+        for thing, nation, home in things:
             owner_id = getattr(thing, "owner_id", STATE)
             if not owner_id:
                 continue
@@ -508,7 +560,7 @@ class EconomyManager(Saveable):
                         or self._pick(rng, by_nation.get(nation)))
                 heirs[owner_id] = heir
                 if heir is not None and owner is not None:
-                    heir.wealth = int(getattr(heir, "wealth", 0) + max(0, getattr(owner, "wealth", 0)))
+                    heir.wealth = getattr(heir, "wealth", 0) + max(0, getattr(owner, "wealth", 0))
                     owner.wealth = 0
             heir = heirs[owner_id]
             thing.owner_id = heir.id if heir is not None else STATE
@@ -523,28 +575,33 @@ class EconomyManager(Saveable):
         return pay
 
     def payroll(self, tag):
+        """(a month's pay, the units) of the nation's army."""
         units = [u for u in self.sim._all_units() if getattr(u, "nation", None) == tag]
         return sum(self.unit_pay(u) for u in units), units
 
-    def pay_soldiers(self, tag):
-        due, units = self.payroll(tag)
+    def pay_soldiers(self, tag, share=1.0):
+        """Pay the share of a month's pay (a day: a thirtieth). Units not paid lose morale."""
+        monthly, units = self.payroll(tag)
+        due = monthly * share
         if due <= 0:
             return
         book = self.ledger(tag)
         funds = self.army_funds.get(tag, 0)
         paid = min(due, max(0, funds))
-        self.army_funds[tag] = int(funds - paid)
+        self.army_funds[tag] = funds - paid
         book["payroll"] += paid
         unpaid = due - paid
         if unpaid <= 0:
             return
+        first = book["unpaid_pay"] <= 0
         book["unpaid_pay"] += unpaid
-        share = unpaid / due
+        missing = unpaid / due
         for unit in sorted(units, key=lambda u: str(u.id)):
             if hasattr(unit, "morale"):
-                unit.morale = max(0, unit.morale - UNPAID_MORALE * share)
-        self._tell(tag, f"The army could pay only {int(100 * (1 - share))}% of the soldiers' pay this month "
-                        f"({self.money(tag, unpaid)} owed): morale falls.")
+                unit.morale = max(0, unit.morale - UNPAID_MORALE * missing * share)
+        if first:
+            self._tell(tag, f"The army's money has run out: the soldiers' pay is only {int(100 * (1 - missing))}% "
+                            f"paid and their morale falls until it comes.")
 
     def requisition_consequences(self):
         player = self.sim.people_manager.get_player() if hasattr(self.sim.people_manager, "get_player") else None
@@ -567,13 +624,7 @@ class EconomyManager(Saveable):
                                 f"this month from {len(taken)} owners: they won't forget it.")
         self.requisitions = {}
 
-    # --- Daily: what the army takes is paid for ----------------------------------------------------
-
-    def daily_tick(self):
-        if not self.ready:
-            return
-        self.settle_procurement()
-        self.merchants_day()
+    # --- What the army takes is paid for (daily) ------------------------------------------------------
 
     def _pay_owner(self, payer, owner_id, cost, province, margin):
         """The army pays an owner for goods; with no money it requisitions them."""
@@ -588,9 +639,8 @@ class EconomyManager(Saveable):
             if owner is not None:
                 profit = cost * margin
                 tax = profit * float(self.taxes(province.controller).get("profit_tax", 0))
-                owner.wealth = int(getattr(owner, "wealth", 0) + profit - tax)
-                self.treasury[province.controller] = self.treasury.get(province.controller, 0) + tax
-                book["taxes"] += tax
+                owner.wealth = getattr(owner, "wealth", 0) + profit - tax
+                self._collect(province.controller, "taxes", tax)
         else:
             book["requisitioned"] += cost
             taken = self.requisitions.setdefault(payer, {})
@@ -681,13 +731,17 @@ class EconomyManager(Saveable):
                 and (market is None or o["market"] == market)]
 
     # --- Merchant voyages -------------------------------------------------------------------------
+    # Under way a merchant sails in a task force of its own (mission "trade", named after the ship):
+    # it shows on the map, others can see it, and enemy warships can hunt it, sink it or take it as a
+    # prize like any ship. It answers to its owner: neither the player nor the navy's AI orders it.
+    # Beyond the edge of the map it is out of its task force, ABROAD.
 
     def _exits(self):
         return {int(k): v for k, v in self.data.get("exits", {}).items()}
 
     def _route(self, ship, destination, start=None):
         navy = self._navy()
-        if navy is None:
+        if navy is None or destination is None:
             return None
         return navy.path(ship, destination, start=start)
 
@@ -696,7 +750,7 @@ class EconomyManager(Saveable):
         return navy.step_hours(ship) if navy is not None else 6
 
     def _fuel_for(self, ship, steps):
-        return ship.fuel_per_hour(ship.speed) * self._step_hours(ship) * steps
+        return ship.fuel_per_hour(ship.speed) * (self._step_hours(ship) * steps + navy_module.STEAM_HOURS)
 
     def market_factor(self, market):
         """How the market's prices stand: 1 while it takes less than its demand, falling past it."""
@@ -726,23 +780,24 @@ class EconomyManager(Saveable):
         return best
 
     def merchants_day(self):
+        """Ships abroad count the days of their voyage; idle merchants look for a cargo."""
         navy = self._navy()
         if navy is None:
             return
         for ship_id, voyage in sorted(self.voyages.items()):
-            ship = navy.ships.get(ship_id)
-            if ship is None or not ship.civilian:
-                self._end_voyage(ship_id, lost=True)
+            if voyage["stage"] != ABROAD:
                 continue
-            if voyage["stage"] == ABROAD:
-                ship.supply = 100                 # victualled abroad
-                voyage["abroad_days"] += 1
-                market = self.markets().get(voyage["market"], {})
-                days = int(market.get("days", 20))
-                if voyage["abroad_days"] == days:
-                    self._trade_abroad(ship, voyage)
-                if voyage["abroad_days"] >= 2 * days + int(self.data.get("days_in_port", 4)):
-                    self._come_home(ship, voyage)
+            ship = navy.ships.get(ship_id)
+            if ship is None or self._root(ship.nation) != voyage["nation"]:
+                self._lose(ship_id, ship)
+                continue
+            ship.supply = 100                 # victualled abroad
+            voyage["abroad_days"] += 1
+            days = int(self.markets().get(voyage["market"], {}).get("days", 20))
+            if voyage["abroad_days"] == days:
+                self._trade_abroad(ship, voyage)
+            if voyage["abroad_days"] >= 2 * days + int(self.data.get("days_in_port", 4)):
+                self._head_home(ship, voyage)    # back at the edge of the map (it retries daily if it can't)
         for ship in sorted(navy.ships.values(), key=lambda s: s.id):
             if ship.id not in self.voyages and self._can_trade(ship):
                 self.plan_voyage(ship)
@@ -762,7 +817,7 @@ class EconomyManager(Saveable):
         return getattr(province, "controller", None)
 
     def plan_voyage(self, ship):
-        """A merchant in its home port goes when there is a cargo worth carrying or weapons to fetch."""
+        """A merchant in an own port goes when there is a cargo worth carrying or weapons to fetch."""
         root = self._root(ship.nation)
         capacity = float(ship.cargocapacity)
         least = max(MIN_LOAD_TONS, capacity * MIN_LOAD_SHARE)
@@ -778,24 +833,24 @@ class EconomyManager(Saveable):
         if load_port is None and not orders:
             return False
         if load_port is not None and load_port != ship.location:
-            route = self._route(ship, load_port)
-            if not route or ship.fuel < self._fuel_for(ship, len(route)):
+            voyage = self._new_voyage(ship, FETCH, None)
+            voyage["load_port"] = load_port
+            if not self._launch(ship, voyage, load_port):
                 return False
-            self.voyages[ship.id] = self._new_voyage(ship, FETCH, route, None)
-            self.voyages[ship.id]["load_port"] = load_port
-            self._sail(ship)
+            self.voyages[ship.id] = voyage
             return True
         return self._set_out(ship, orders, load_here=load_port == ship.location)
 
     def _port_claimed(self, port, tons, least):
-        """Another ship already sails to load there, and would leave too little."""
+        """Other ships already sail to load there, and would leave too little."""
         claimed = sum(1 for v in self.voyages.values() if v["stage"] == FETCH and v.get("load_port") == port)
         return claimed and tons < least * (claimed + 1)
 
-    def _new_voyage(self, ship, stage, route, market):
-        return {"ship": ship.id, "stage": stage, "route": list(route), "hours": self._step_hours(ship),
+    def _new_voyage(self, ship, stage, market):
+        return {"ship": ship.id, "name": ship.name, "nation": self._root(ship.nation), "stage": stage,
                 "market": market, "cargo": {}, "load_port": None, "abroad_days": 0, "equipment": {},
-                "orders": [], "coal": 0.0, "duty_paid": 0.0, "started": self._date()}
+                "orders": [], "coal": 0.0, "duty_paid": 0.0, "tf": None, "dest": None, "stuck": False,
+                "started": self._date()}
 
     def _load_exports(self, ship, port):
         """Load what the port has, up to the hold; the export duty goes to the port's nation."""
@@ -814,9 +869,7 @@ class EconomyManager(Saveable):
         tag = self._port_controller(port)
         value = sum(tons * self.good_price(g) for g, tons in cargo.items())
         duty = value * float(self.taxes(tag).get("export_duty", 0))
-        if tag:
-            self.treasury[tag] = self.treasury.get(tag, 0) + duty
-            self.ledger(tag)["duties"] += duty
+        self._collect(tag, "duties", duty)
         return cargo, duty
 
     def _set_out(self, ship, orders, load_here=True):
@@ -829,22 +882,17 @@ class EconomyManager(Saveable):
                 market = None
         if market is None and cargo:
             market = self.best_market(ship, cargo, ship.location)
-        if market is None:
+        voyage = self.voyages.get(ship.id) or self._new_voyage(ship, OUTBOUND, market)
+        voyage.update({"stage": OUTBOUND, "market": market, "cargo": cargo, "duty_paid": duty})
+        if market is None or not self._launch(ship, voyage, int(self.markets()[market]["exit"])):
             self._unload_exports(ship.location, cargo)
+            self.voyages.pop(ship.id, None)
             return False
-        route = self._route(ship, int(self.markets()[market]["exit"]))
-        if not route or ship.fuel < self._fuel_for(ship, len(route)):
-            self._unload_exports(ship.location, cargo)
-            return False
-        voyage = self.voyages.get(ship.id) or self._new_voyage(ship, OUTBOUND, route, market)
-        voyage.update({"stage": OUTBOUND, "route": list(route), "hours": self._step_hours(ship),
-                       "market": market, "cargo": cargo, "duty_paid": duty})
         for order in self._waiting_orders(self._root(ship.nation), market):
             if not order["ship"]:
                 order["ship"] = ship.id
                 voyage["orders"].append(order["id"])
         self.voyages[ship.id] = voyage
-        self._sail(ship)
         tons = sum(cargo.values())
         what = f"{tons:,.0f} t of exports" if tons else "an empty hold"
         self._tell(ship.nation, f"The {ship.name} sails from {self._name(ship.location)} for "
@@ -852,6 +900,8 @@ class EconomyManager(Saveable):
         return True
 
     def _unload_exports(self, port, cargo):
+        if not cargo:
+            return
         stock = self.port_stock.setdefault(port, {})
         for good, tons in cargo.items():
             stock[good] = stock.get(good, 0) + tons
@@ -860,54 +910,101 @@ class EconomyManager(Saveable):
         navy = self._navy()
         return navy.province_name(province_id) if navy is not None else str(province_id)
 
-    def _sail(self, ship):
-        ship.status = navy_module.SAILING
-        ship.current_speed = ship.speed
+    def _launch(self, ship, voyage, destination):
+        """Put the ship in a task force of its own and sail it for destination. False (and the ship
+        stays where it is, out of any task force) if it can't go."""
+        navy = self._navy()
+        tf = navy.tf_of(ship)
+        if tf is None:
+            in_port = not navy.is_water(ship.location)
+            tf = navy._new_tf(ship.nation, [ship], ship.location, navy_module.TRADE)
+            tf.status = navy_module.DOCKED if in_port else navy_module.AT_SEA
+            tf.name, tf.automatic = ship.name, False
+            navy._sync(tf)
+        voyage["tf"], voyage["dest"] = tf.id, destination
+        tf.returning, tf.hunt_target = False, None
+        route = navy.order_move(tf.id, destination)
+        if route or tf.location == destination:
+            tf.manual = True
+            return True
+        self._dock(ship, navy_module.DOCKED if not navy.is_water(ship.location) else navy_module.AT_SEA)
+        return False
+
+    def _dock(self, ship, status):
+        """Out of its task force: in port, or beyond the map (ABROAD)."""
+        navy = self._navy()
+        tf = navy.tf_of(ship)
+        if tf is not None:
+            navy._dissolve(tf, status)
+        ship.status = status
+        ship.current_speed = 0.0
 
     def hourly_tick(self):
-        """Merchants under way move a province at a time, burning coal."""
+        """Watch the merchants under way: arrived, back from a fight, sunk or taken."""
         if not self.ready or not self.voyages:
             return
         navy = self._navy()
         if navy is None:
             return
         for ship_id, voyage in sorted(self.voyages.items()):
-            if voyage["stage"] not in (FETCH, OUTBOUND, INBOUND) or not voyage["route"]:
+            if voyage["stage"] == ABROAD:
                 continue
             ship = navy.ships.get(ship_id)
-            if ship is None:
+            if ship is None or not ship.civilian or self._root(ship.nation) != voyage["nation"]:
+                self._lose(ship_id, ship)          # sunk, or taken as a prize
                 continue
-            ship.fuel = max(0.0, ship.fuel - ship.fuel_per_hour(ship.speed))
-            voyage["hours"] -= 1
-            if voyage["hours"] > 0:
+            tf = navy.tf_of(ship)
+            if tf is None:
+                if ship.location == voyage["dest"]:
+                    self._arrive(ship, voyage)
+                elif not self._launch(ship, voyage, voyage["dest"]):
+                    self._stuck(ship, voyage)
                 continue
-            ship.location = voyage["route"].pop(0)
-            voyage["hours"] = self._step_hours(ship)
-            if not voyage["route"]:
+            if navy.in_battle(tf):
+                continue
+            if tf.id != voyage["tf"]:              # got away from a battle in a force of its own
+                tf.mission, tf.name = navy_module.TRADE, ship.name
+                voyage["tf"] = tf.id
+            if tf.route:
+                if tf.route[-1] != voyage["dest"]:   # sent home after a fight: on with the voyage
+                    self._launch(ship, voyage, voyage["dest"])
+                continue
+            if tf.status == navy_module.RAISING_STEAM:
+                continue
+            if tf.location == voyage["dest"]:
                 self._arrive(ship, voyage)
+            elif not self._launch(ship, voyage, voyage["dest"]):
+                self._stuck(ship, voyage)
+
+    def _stuck(self, ship, voyage):
+        if not voyage.get("stuck"):
+            voyage["stuck"] = True
+            navy = self._navy()
+            why = navy.refusal if navy is not None and navy.refusal else "it has no way on"
+            self._tell(ship.nation, f"The {ship.name} is held off {self._name(ship.location)}: {why}")
 
     def _arrive(self, ship, voyage):
         navy = self._navy()
+        voyage["stuck"] = False
         if voyage["stage"] == FETCH:
-            ship.status = navy_module.DOCKED
-            ship.current_speed = 0.0
+            self._dock(ship, navy_module.DOCKED)
             if navy.port_standing(ship.nation, ship.location) != navy_module.HOME:
                 self._head_home(ship, voyage)
                 return
-            orders = [o for o in self._waiting_orders(self._root(ship.nation)) if not o["ship"]]
+            orders = [o for o in self._waiting_orders(voyage["nation"]) if not o["ship"]]
             if not self._set_out(ship, orders):
-                del self.voyages[ship.id]          # nothing left to load: it stays here
+                self.voyages.pop(ship.id, None)    # nothing left to load: it stays here
             return
         if voyage["stage"] == OUTBOUND:
+            self._dock(ship, navy_module.ABROAD)   # over the edge of the map
             voyage["stage"] = ABROAD
             voyage["abroad_days"] = 0
-            ship.status = navy_module.ABROAD
-            ship.current_speed = 0.0
             return
         if voyage["stage"] == INBOUND:
-            if navy.port_standing(ship.nation, ship.location) != navy_module.HOME:
-                self._head_home(ship, voyage)       # the port fell to the enemy meanwhile
+            if navy.is_water(ship.location) or navy.port_standing(ship.nation, ship.location) != navy_module.HOME:
+                self._head_home(ship, voyage)      # the port fell to the enemy meanwhile
                 return
+            self._dock(ship, navy_module.DOCKED)
             self._unload_home(ship, voyage)
 
     def _trade_abroad(self, ship, voyage):
@@ -920,7 +1017,7 @@ class EconomyManager(Saveable):
         self.market_sold[market] = self.market_sold.get(market, 0) + sum(cargo.values())
         bought_home = sum(t * self.good_price(g) for g, t in cargo.items()) * float(self.data.get("home_price_share", 0.6))
         if owner is not None:
-            owner.wealth = int(getattr(owner, "wealth", 0) + sale - bought_home - voyage.get("duty_paid", 0))
+            owner.wealth = getattr(owner, "wealth", 0) + sale - bought_home - voyage.get("duty_paid", 0)
         if cargo:
             goods = ", ".join(f"{t:,.0f} t {self.good_name(g).lower()}" for g, t in sorted(cargo.items()))
             self._tell(ship.nation, f"The {ship.name} sold {goods} in {self.market_name(market)} for "
@@ -943,12 +1040,8 @@ class EconomyManager(Saveable):
         coal = max(0.0, room)
         voyage["coal"] = coal
         if owner is not None:
-            owner.wealth = int(owner.wealth - coal * float(info.get("coal", 10)))
+            owner.wealth = owner.wealth - coal * float(info.get("coal", 10))
         ship.fuel = float(ship.fuelCapacity)        # bunkered abroad
-
-    def _come_home(self, ship, voyage):
-        exit_province = ship.location
-        self._head_home(ship, voyage, start=exit_province)
 
     def _home_port(self, ship, start=None):
         """The ship's home port, or the nearest own port it can reach if that one is lost."""
@@ -965,42 +1058,37 @@ class EconomyManager(Saveable):
                 best = (len(route), port)
         return best[1] if best else None
 
-    def _head_home(self, ship, voyage, start=None):
-        port = self._home_port(ship, start)
-        route = self._route(ship, port, start) if port is not None else None
-        if not route:
-            if port == ship.location:
-                self._unload_home(ship, voyage)
-                return
-            # Nowhere to go: it waits where it is (abroad, or off a lost port) and tries again.
-            voyage["stage"] = ABROAD if voyage["stage"] == ABROAD else voyage["stage"]
-            voyage["route"] = []
+    def _head_home(self, ship, voyage):
+        port = self._home_port(ship)
+        if port is not None and port == ship.location:
+            self._dock(ship, navy_module.DOCKED)
+            self._unload_home(ship, voyage)
             return
+        was = voyage["stage"]
         voyage["stage"] = INBOUND
-        voyage["route"] = list(route)
-        voyage["hours"] = self._step_hours(ship)
-        self._sail(ship)
+        if port is None or not self._launch(ship, voyage, port):
+            if was == ABROAD:
+                voyage["stage"] = ABROAD          # still beyond the map: it tries again tomorrow
+                ship.status = navy_module.ABROAD
+            else:
+                self._stuck(ship, voyage)
 
     def _unload_home(self, ship, voyage):
         port = ship.location
         province = self._province(port)
         tag = getattr(province, "controller", ship.nation)
-        ship.status = navy_module.DOCKED
-        ship.current_speed = 0.0
         owner = self._person(getattr(ship, "owner_id", STATE))
         coal = float(voyage.get("coal", 0))
         if coal > 0 and province is not None:
             province.fuel = int(getattr(province, "fuel", 0) + coal)
             value = coal * self.good_price("coal")
             duty = value * float(self.taxes(tag).get("import_duty", 0))
-            self.treasury[tag] = self.treasury.get(tag, 0) + duty
-            self.ledger(tag)["duties"] += duty
+            self._collect(tag, "duties", duty)
             if owner is not None:
-                owner.wealth = int(owner.wealth + value - duty)
-        if cargo := voyage.get("cargo"):
-            self._unload_exports(port, cargo)       # never sold: back in store
+                owner.wealth = owner.wealth + value - duty
+        self._unload_exports(port, voyage.get("cargo"))     # never sold: back in store
         self._deliver_orders(ship, voyage, province)
-        del self.voyages[ship.id]
+        self.voyages.pop(ship.id, None)
 
     def _deliver_orders(self, ship, voyage, province):
         types = getattr(self.sim, "equipment_types", {}) or {}
@@ -1027,15 +1115,30 @@ class EconomyManager(Saveable):
         capital_id = nation.return_capital_id_int() if nation is not None else None
         return self._province(capital_id) if capital_id is not None else None
 
-    def _end_voyage(self, ship_id, lost=False):
+    def _lose(self, ship_id, ship=None):
+        """The ship was sunk or taken: its cargo and the weapons aboard are lost; orders it had not
+        loaded yet wait for another ship."""
         voyage = self.voyages.pop(ship_id, None)
         if voyage is None:
             return
+        taken = ship is not None and ship.id in getattr(self._navy(), "ships", {})
+        lost = []
+        types = getattr(self.sim, "equipment_types", {}) or {}
         for order in self.orders:
-            if order["id"] in voyage["orders"] and order["status"] != "delivered":
-                order["ship"] = None
-                if order["status"] == "shipping":
-                    order["status"] = "waiting"
+            if order["id"] not in voyage["orders"] or order["status"] in ("delivered", "partly delivered"):
+                continue
+            order["ship"] = None
+            if order["status"] == "shipping":
+                order["status"] = "lost"
+                item = types.get(order["equipment"])
+                lost.append(f"{order['count']:,} {item.name if item else '?'}")
+        if taken:
+            ship.owner_id = STATE                  # a prize: the captor's state's now
+        what = "taken by the enemy" if taken else "sunk"
+        text = f"The merchant ship {voyage['name']} was {what}"
+        if lost:
+            text += f", and with it {', '.join(lost)} bought abroad"
+        self._tell(voyage["nation"], text + ".")
 
     # --- Reports ---------------------------------------------------------------------------------
 
