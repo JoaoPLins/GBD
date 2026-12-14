@@ -109,7 +109,10 @@ def test_player_units_get_no_ai_columns(sim):
         if unit.nation == "URU" and unit.type not in (4, 5, 6):
             unit.suply, unit.out_of_supply = 0, True
     home_army = next(u for u in sim._all_units() if u.nation == "URU" and u.name == "Home Army HQ")
-    under_npc = sim._oob_descendant_ids(home_army)
+    under_npc = set(sim._oob_descendant_ids(home_army))
+    for naval in sim._all_units():
+        if sim.navy.is_naval_unit(naval):                                 # the navy's (an NPC's while not ours)
+            under_npc |= set(sim._oob_descendant_ids(naval)) | {naval.id}
     before = {u.id for u in sim._all_units()}
     quiet(sim._weekly_hq_logistics)
     for unit in sim._all_units():

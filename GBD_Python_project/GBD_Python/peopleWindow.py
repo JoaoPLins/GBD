@@ -142,6 +142,13 @@ class PeopleWindow(LogisticsWindow):
     def _unit_name(self, unit_id):
         sim = self.game.simulation
         unit = sim._find_unit_by_id(unit_id) if unit_id else None
+        if unit is None and isinstance(unit_id, str) and getattr(sim, "navy", None) is not None:
+            if unit_id.startswith("ship:"):
+                ship = sim.navy.ships.get(unit_id[5:])
+                return ship.name if ship is not None else None
+            if unit_id.startswith("nhq:"):
+                hq = sim.navy.hqs.get(unit_id[4:])
+                return hq.name if hq is not None else None
         return unit.name if unit is not None else None
 
     # --- Sections -----------------------------------------------------------

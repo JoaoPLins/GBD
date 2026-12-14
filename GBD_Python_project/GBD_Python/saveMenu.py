@@ -109,7 +109,7 @@ class SaveMenu:
 
     def draw_open_button(self):
         """"Save" and "Load" buttons after the "Diplomacy" one."""
-        previous = getattr(self.graphics, "diplomacy_window", None)
+        previous = getattr(self.graphics, "ship_design_window", None) or getattr(self.graphics, "diplomacy_window", None)
         anchor = getattr(previous, "open_button_rect", None)
         font = self.graphics.ui_font
         h = font.get_linesize() + 14

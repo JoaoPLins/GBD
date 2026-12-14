@@ -223,3 +223,41 @@ def test_a_long_war_wears_the_losing_side_down_faster(sim, monkeypatch):
 def test_the_first_month_of_war_costs_no_morale(sim):
     war = rising(sim)
     assert sim.morale.weariness_rate(war, "BLA") == 0
+
+
+def test_a_beaten_ai_that_finds_no_deal_twice_offers_to_surrender(sim, monkeypatch):
+    war = rising(sim)
+    d = sim.diplomacy
+    d.player_override = False
+    monkeypatch.setattr(d, "position", lambda w, tag: (30, 0.8) if tag == "BLA" else (60, 1.2))
+    offered = []
+    real = d.ai_term_sets
+    monkeypatch.setattr(d, "ai_term_sets", lambda w, tag, desperate: offered.append(desperate) or real(w, tag, desperate))
+    monkeypatch.setattr(d, "deal", lambda w, tag, terms: ("we_surrender" in terms, 0, 0))
+    monkeypatch.setattr(d, "war_score", lambda w, side: (0, []))
+    for _ in range(2):
+        assert quiet(d.ai_consider, war, "BLA") == "refused"
+        d.cooldown.clear()
+    assert quiet(d.ai_consider, war, "BLA") == "peace"
+    assert offered == [False, False, True] and not war.active
+
+
+def test_a_government_with_no_land_and_no_army_gives_up(sim, monkeypatch):
+    war = rising(sim)
+    d = sim.diplomacy
+    d.player_override = False
+    monkeypatch.setattr(d, "position", lambda w, tag: (100, 1.0))      # an ally's army props the ratio up
+    monkeypatch.setattr(d, "war_score", lambda w, side: (0, []))
+    monkeypatch.setattr(d, "beaten", lambda tag: d._root(tag) == "URU")
+    monkeypatch.setattr(d, "deal", lambda w, tag, terms: ("we_surrender" in terms, 0, 0))
+    assert quiet(d.ai_consider, war, "URU") == "peace"
+    assert not war.active
+
+
+def test_a_bad_war_score_alone_does_not_make_a_strong_side_sue(sim, monkeypatch):
+    war = rising(sim)
+    d = sim.diplomacy
+    d.player_override = False
+    monkeypatch.setattr(d, "position", lambda w, tag: (100, 0.7))
+    monkeypatch.setattr(d, "war_score", lambda w, side: (-60, []))
+    assert quiet(d.ai_consider, war, "URU") is None and war.active

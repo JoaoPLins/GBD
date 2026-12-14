@@ -51,6 +51,8 @@ def test_officers_are_capped_by_size_and_rest_join_the_staff(sim):
             assert cap == max(1, round(unit.soldiers / OFFICER_MEN))
         if cap is not None:
             assert len(unit.officers) <= cap
+        if sim.navy.is_naval_unit(unit):
+            continue                        # naval staff keep their naval posts (navyCommand)
         for person in sim.officers_of(unit):
             assert person.age >= 18 and person.rank is not None and person.Unit == unit.id
     # Every adult officer of Uruguay has a posting; cadets have none.

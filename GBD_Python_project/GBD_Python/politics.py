@@ -172,6 +172,7 @@ class Faction(Saveable):
     weights: dict = field(default_factory=dict)   # person type -> how likely that type joins
     text: str = ""
     leader_id: int = 0
+    navy: bool = False            # the navy's own faction: naval officers join it, nobody else
 
 
 @dataclass
@@ -328,6 +329,7 @@ class PoliticsManager(Saveable):
                 militancy=_to_int(row.get("militancy")),
                 weights={_to_int(k): float(v) for k, v in (row.get("weights") or {}).items()},
                 text=str(row.get("text", "")).strip(),
+                navy=bool(row.get("navy", False)),
             )
             if faction.id <= 0 or faction.id in self.factions or faction.party not in self.parties:
                 print(f"Politics: skipping faction row {row} (bad id or party).")
@@ -479,7 +481,7 @@ class PoliticsManager(Saveable):
         party_id = person.party if party_id is None else party_id
         if not aligned and random.random() < UNALIGNED_SHARE.get(person.type, 0.3):
             return 0
-        options = [f for f in self.factions.values() if f.party == party_id]
+        options = [f for f in self.factions.values() if f.party == party_id and not getattr(f, "navy", False)]
         if not options:
             return 0
         weights = [max(0.01, f.weights.get(person.type, 1.0)) for f in options]

@@ -58,7 +58,7 @@ class LogisticsWindow:
         self.open = not self.open
         if self.open:
             for name in ("logistics_window", "industry_window", "politics_window", "people_window", "hq_window",
-                         "war_window", "diplomacy_window"):
+                         "war_window", "diplomacy_window", "ship_design_window", "naval_battle_window"):
                 other = getattr(self.graphics, name, None)
                 if other is not None and other is not self:
                     other.close()
@@ -411,6 +411,10 @@ class LogisticsWindow:
         for assignment in manager.open_assignments():
             if assignment.get("train_id") is not None:
                 vehicle = f"Train {assignment.get('train_id')}"
+            elif assignment.get("tf_id") is not None:
+                navy = getattr(self.game.simulation, "navy", None)
+                tf = navy.task_forces.get(assignment["tf_id"]) if navy is not None else None
+                vehicle = tf.name if tf is not None else assignment["tf_id"]
             else:
                 vehicle = self._unit_name(assignment.get("logistics_unit_id"))
             by_player = assignment.get("created_by") == "player"

@@ -293,6 +293,15 @@ class PeopleManager(Saveable):
         # this will be called every month to simulate the people, for now it just calls the simulate_people method, but we can add more logic here later if needed.
         return random.randint(1, 100) # for now just return a random number, this will be used to determine the outcome of certain actions and events in the game, based on the person's skills, loyalty, influence, and other factors.
 
+def naval_skill(person):
+    """A person's naval skill (0-100), from their type, rolled on their own seed so that adding it
+    takes nothing from the game's random numbers. Officers (type 1) range widely: a good
+    general need not be a good admiral."""
+    roll = random.Random(f"navy-{person.id}-{person.name}-{person.familyName}-{person.birthdayyear}")
+    low, high = {0: (0, 30), 1: (15, 95), 2: (10, 60), 4: (10, 70)}.get(person.type, (0, 40))
+    return roll.randint(low, high)
+
+
 class People(Saveable):
     SAVE_KIND = "person"
 
@@ -341,6 +350,7 @@ class People(Saveable):
         self.skill_engineer = 0 # calculates base on the type of class.
         self.skill_politics = 0 # calculates base on the type of class.
         self.skill_admin = 0 # calculates base on the type of class.
+        self.skill_navy = 0  # seamanship and naval command (see naval_skill)
         self.Personality = Personality # 1 for aggressive, 2 for defensive, 3 for balanced, 4 for opportunistic 0 for player
         self.workethic = random.randint(1, 100) #1-100 it defines if whenever the person is in power they will recruit good people or firends, if the value low friends, if the value is lower and the charver is opportnisitic it will put people that will setrenghten their position, if the work ethic is high it will find the best person to the job. 
         self.playerInfo = 0 #starts at 0 goes up to 100
@@ -369,6 +379,11 @@ class People(Saveable):
         self.ongoing = []           # [{"action": "approach", "target": id}] repeated until done
 
         self.calculate_skills()
+        self.skill_navy = naval_skill(self)
+
+    def after_load(self, ctx=None):
+        if not hasattr(self, "skill_navy"):
+            self.skill_navy = naval_skill(self)
     
     def calculate_age_start(self, current_year):
         self.age = current_year - self.birthdayyear
@@ -418,6 +433,7 @@ class People(Saveable):
             3: "Politician",
             4: "Revolutionary",
             5: "Nepo",
+            6: "Navy",
         }
         return labels.get(self.job, str(self.job))
 

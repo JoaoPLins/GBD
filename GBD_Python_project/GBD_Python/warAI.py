@@ -5,10 +5,13 @@ Once a day (ArmyAI.daily_decisions) a nation at war makes a plan:
 1. Main body: the province where most of our field army stands within MERGE_HOPS of each
    other. Units that close march to it (consolidate, keeping out of enemy land); units
    further away are garrisons and hold where they are.
-2. Goal: the enemy capital (a rising's is its Main HQ) when the main body has CAPITAL_RATIO
-   men for every enemy soldier in and next to it. Otherwise the long game: a border with the
-   major power backing our side (where its rifles land), and when we have one, whatever
-   ground is nearest (for a rising, every province held raises volunteers).
+2. Goal: the capital of the side leading the war against us (a rising's is its Main HQ; a
+   power that joined later is fought where it stands, not marched on) when the main body
+   has CAPITAL_RATIO men for every enemy soldier in and next to it. Otherwise their main
+   army (the biggest force, ARMY_SHARE of theirs or more) when we can beat it; a border with
+   the major power backing our side (where its rifles land) while we have none; and once we
+   do, a push toward their capital, a province at a time (for a rising, every province held
+   raises volunteers). When there is nothing the main body can take, quiet garrisons join it.
 3. Target: of the enemy provinces touching land we hold, the one nearest the goal that the
    main body can take (LOCAL_ATTACK_RATIO men for every defender in and next to it). Staging
    is our province beside it. The main body advances once most of it has gathered there
@@ -23,7 +26,8 @@ Once a day (ArmyAI.daily_decisions) a nation at war makes a plan:
 Hungry units (out of supply) count for HUNGRY_SHARE, ours and theirs alike, so the
 AI goes for starving enemies and is careful with a starving army.
 
-Guards (militia), HQs and supply columns stay put. Units in battle, retreating, broken or
+Units on neutral land (fallen back over a border) march back to the nearest province our
+side holds. Guards (militia), HQs and supply columns stay put. Units in battle, retreating, broken or
 mobilizing are left alone, and a unit already marching where the plan wants is not ordered
 again (that would restart its mobilization). The player's own army is never moved unless
 the debug console's AIARMY is on.
@@ -47,6 +51,7 @@ GARRISON_RAID_HOPS = 1              # a garrison only takes a province next to i
 NO_AMMO_SHARE = 0.3                 # what a unit with empty pouches counts for (combat.NO_AMMO_ODDS)
 HUNGRY_SHARE = 0.75                 # what a hungry unit counts for, ours or theirs (combat.HUNGRY_STRENGTH)
 ARTILLERY = 3                       # unit type of guns: they shell the target from staging
+ARMY_SHARE = 0.3                    # an enemy force this share of their army is their main army
 
 
 class WarPlanner(Saveable):
@@ -116,20 +121,25 @@ class WarPlanner(Saveable):
         return next((w for w in self.sim.wars if w.active and w.sides_of(root) is not None), None)
 
     def objective(self, war):
-        """The enemy capital we march on: the leader of the other side's."""
+        """The enemy capital we march on: the capital of the side leading the war against us
+        (not of a power that joined it later: Brazil's army marches on the rebels, not Buenos Aires)."""
         diplomacy = getattr(self.sim, "diplomacy", None)
         _, theirs = war.sides_of(self._root(self.tag))
         enemies = {self._root(t) for t in theirs}
-        for tag in theirs:
-            capital = diplomacy.capital(tag) if diplomacy is not None else None
-            # A capital counts while they hold it (not once taken, nor an HQ fled abroad).
-            if capital is not None and self._controller(capital.province_id) in enemies:
-                return capital.province_id, tag
-        # No capital left: the nearest province they hold, or their biggest unit.
+        leader = theirs[0] if theirs else None
+        capital = diplomacy.capital(leader) if diplomacy is not None and leader is not None else None
+        # A capital counts while they hold it (not once taken, nor an HQ fled abroad).
+        if capital is not None and self._controller(capital.province_id) in enemies:
+            return capital.province_id, leader
+        # No capital left: the nearest province they hold in the land the war is about, or
+        # their biggest unit.
         main = self.sim.main_hq_for(self.tag)
         start = main.location if main is not None else None
+        core = {self._root(t) for t in (war.side_a[:1] + war.side_b[:1])}
         held = [p.province_id for p in self.sim.game_map.provinceObjects
                 if not p.iswater and self._controller(p.province_id) in enemies]
+        home_ground = [pid for pid in held if self._owner(pid) in core]
+        held = home_ground or held
         if held and start is not None:
             distance = {pid: len(self.hop_path(start, pid)) or 999 for pid in held}
             nearest = min(held, key=lambda pid: (distance[pid], pid))
@@ -140,6 +150,25 @@ class WarPlanner(Saveable):
             return biggest.location, self._root(biggest.nation)
         return None, None
 
+    def _owner(self, province_id):
+        province = self.sim.game_map.get_province_object_by_id(province_id)
+        return self._root(getattr(province, "owner", None)) if province is not None else None
+
+    def enemy_army(self, enemies):
+        """(province, men) of the enemy's main field army: the province with the most enemy
+        soldiers in and next to it, on land that isn't neutral."""
+        places = {}
+        incursions = getattr(self.sim, "incursions", None)
+        neutral = incursions.neutral_land(self.tag) if incursions is not None else frozenset()
+        for unit in self.sim._all_units():
+            if (self._root(unit.nation) in enemies and getattr(unit, "soldiers", 0) > 0
+                    and getattr(unit, "type", None) not in FIELD_TYPES_EXCLUDED and unit.location not in neutral):
+                places[unit.location] = places.get(unit.location, 0) + int(unit.soldiers)
+        if not places:
+            return None, 0
+        best = max(sorted(places), key=lambda p: (self.threat(p, enemies), -p))
+        return best, self.threat(best, enemies)
+
     def field_units(self):
         """Our fighting units, never the player's own (unless the debug console's AIARMY is on)."""
         root = self._root(self.tag)
@@ -149,6 +178,7 @@ class WarPlanner(Saveable):
         return [u for u in sim._all_units()
                 if u.nation == self.tag and getattr(u, "soldiers", 0) > 0
                 and getattr(u, "type", None) not in FIELD_TYPES_EXCLUDED
+                and not getattr(u, "naval_guard", None)          # a naval HQ's guard holds its post
                 and (ai_army or not sim.player_commands(u))]
 
     def hungry(self, unit):
@@ -263,16 +293,22 @@ class WarPlanner(Saveable):
         return border
 
     def goal(self, war, objective, main, strength, enemies):
-        """(strategy, goal province): the capital, a friendly border, or the nearest ground."""
+        """(strategy, goal province), in this order: the enemy capital when we are strong enough
+        for it; their main army when we can beat it; a border with the major backing us while
+        we have none; and otherwise a push toward their capital, a province at a time."""
         root = self._root(self.tag)
         if objective is not None and strength >= CAPITAL_RATIO * self.threat(objective, enemies):
             return "capital", objective
+        army, threat = self.enemy_army(enemies)
+        if (army is not None and threat >= ARMY_SHARE * max(1, self.enemy_strength(war))
+                and strength >= LOCAL_ATTACK_RATIO * threat):
+            return "army", army
         border = self.friendly_border(self.friendly_major(war))
         if border and not any(self._controller(p) == root for p in border):
             theirs = [p for p in border if self._controller(p) in enemies]
             if theirs:
                 return "border", min(theirs, key=lambda p: (self.hops(main, p), p))
-        return "expand", None
+        return "push", objective
 
     def pick_target(self, war, objective, strength, main=None):
         """(staging, target, defense): the enemy province to take next, and ours beside it.
@@ -347,8 +383,13 @@ class WarPlanner(Saveable):
         enemies = {self._root(t) for t in theirs}
         self._friends = {self._root(t) for t in ours} | {root}
         units = self.field_units()
+        # Units on neutral land (fallen back over a border) come home first.
+        incursions = getattr(self.sim, "incursions", None)
+        abroad = [u for u in units if incursions is not None and incursions.host_of(u) is not None]
+        units = [u for u in units if u not in abroad]
+        homecoming = self._come_home(abroad)
         if not units:
-            self.plan = {"war": war.id, "mode": "no army", "objective": objective}
+            self.plan = {"war": war.id, "mode": "no army", "objective": objective, "homecoming": homecoming}
             return self.plan
         main = self.main_body(units)
         self._main = main
@@ -412,6 +453,13 @@ class WarPlanner(Saveable):
             if self._order(unit, want, avoid):
                 orders.append((unit.id, want))
 
+        # Stuck with nothing the main body can take: quiet garrisons join it, to grow strong enough.
+        if holding:
+            for unit in garrisons:
+                if (not self.busy(unit) and self.threat(unit.location, enemies) == 0
+                        and self.hops(staging, unit.location, safe=True) < 999 and self._order(unit, staging, True)):
+                    orders.append((unit.id, staging))
+
         # Detachments and garrisons take what they can alone.
         border = self.friendly_border(self.friendly_major(war))
         claimed = {target} if target is not None else set()
@@ -438,11 +486,31 @@ class WarPlanner(Saveable):
                      "staging": staging, "next": target, "defense": defense, "strength": strength,
                      "gathered": gathered_strength, "enemy": self.enemy_strength(war),
                      "orders": orders, "raids": raids, "bombard": bombarding,
-                     "garrisons": [u.id for u in garrisons], "detachments": [u.id for u in detachments]}
+                     "garrisons": [u.id for u in garrisons], "detachments": [u.id for u in detachments],
+                     "homecoming": homecoming}
         if orders or raids:
             self.sim.debug_note("act", self.tag, f"[war AI] {self.tag} {strategy}/{mode}: staging {staging}, "
                                                  f"next {target}, goal {goal}; {len(orders)} orders, {len(raids)} raids.")
         return self.plan
+
+    def _come_home(self, abroad):
+        """Order units on neutral land back to the nearest province our side holds."""
+        orders = []
+        for unit in abroad:
+            if self.busy(unit):
+                continue
+            near = self.distances(unit.location)
+            homes = [p for p, _ in sorted(near.items(), key=lambda kv: (kv[1], self._controller(kv[0]) != self._root(self.tag), kv[0]))
+                     if self._controller(p) in self._friends]
+            if not homes:
+                continue
+            if self.destination(unit) in homes:
+                continue
+            for want in homes[:3]:
+                if self._order(unit, want, avoid_enemy=True) or self._order(unit, want):
+                    orders.append((unit.id, want))
+                    break
+        return orders
 
     def _nearest_held(self, start):
         root = self._root(self.tag)

@@ -300,10 +300,12 @@ class HQWindow(LogisticsWindow):
         y += line_h + 10
         if getattr(unit, "type", None) == 5:
             can, why = sim.can_demobilize(unit)
-            label = "Demobilize (all units under it go home)"
+            main = sim.main_hq_for(unit.nation)
+            label = ("Demobilize (the whole army goes home)" if main is not None and main.id == unit.id
+                     else "Demobilize (all units under it go home)")
             button = pygame.Rect(area.left, y, font.size(label)[0] + 20, line_h + 2)
             self._button(button, label, lambda: self.demobilize(unit.id), accent=CANCEL_ACCENT, enabled=can)
-            self._text(why or "Guns quartered first, then the rest; reserve if no room.",
+            self._text(why or "Militia secure their province; guns quartered first, then the rest; reserve if no room.",
                        (button.right + 8, y + 2), theme.PANEL_TEXT_DIM, width=area.right - button.right - 8)
             y += line_h + 10
         if self.picking_parent:
@@ -377,7 +379,8 @@ class HQWindow(LogisticsWindow):
             party = nation.extra["party_id"]
         groups = {}
         for person in sim.people_manager.people_list[1:]:
-            if person is None or not person.alive or person.type != 1 or person.nation not in tags:
+            if (person is None or not person.alive or person.type != 1 or person.nation not in tags
+                    or getattr(person, "job", 0) == 6):     # naval officers: the Navy window
                 continue
             if party and person.party != party:
                 continue

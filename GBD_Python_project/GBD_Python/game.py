@@ -90,6 +90,7 @@ class Game:
         self.unit_selected = 0
         self.unit_multi_selected = []
         self.train_selected = None
+        self.tf_selected = None
         self.province_selected = 0
         self._drag_select_active = False
         self._drag_select_moved = False
@@ -102,6 +103,37 @@ class Game:
     def _save_extra(self):
         """UI-side state the game needs back after a load (unit numbering lives on Game)."""
         return {"unit_numbers": dict(getattr(self, "unit_numbers", {}))}
+
+    def _order_ship(self, pos):
+        """Right click with a task force selected: sail there (water, or a port), or shell an enemy shore."""
+        navy = getattr(self.simulation, "navy", None)
+        tf = navy.task_forces.get(str(self.tf_selected)) if navy is not None else None
+        if tf is None or not navy.player_commands(tf):
+            return
+        wx, wy = self.graphics.screen_to_world(*pos)
+        province = self.map.get_province_at_point(wx, wy)
+        if province is None:
+            return
+        if pygame.key.get_mods() & pygame.KMOD_CTRL or navy.wants_bombard(tf, province["id"]):
+            # Ctrl + right click (any task force with guns: it goes on shore bombardment), or a
+            # plain right click on an enemy shore with a bombard task force: shell it (Shift: close in).
+            stance = "close_in" if pygame.key.get_mods() & pygame.KMOD_SHIFT else "stand_off"
+            with self.simulation.state_lock:
+                ok, text = navy.order_bombard(tf.id, province["id"], stance)
+            if not ok:
+                self._message(f"{tf.name} can't bombard: {text}", error=True)
+            return
+        with self.simulation.state_lock:
+            route = navy.player_order_move(tf.id, province["id"])
+        if not route and navy.refusal:
+            self._message(navy.refusal, error=True)
+
+    def _show_navy_messages(self):
+        """What happened to our ships (put in at a foreign port, asked to leave, interned...)."""
+        navy = getattr(self.simulation, "navy", None)
+        if navy is not None and navy.player_messages:
+            text = navy.player_messages.pop(0)
+            self._message(text)
 
     def _message(self, text, error=False):
         menu = getattr(self.graphics, "save_menu", None)
@@ -173,11 +205,13 @@ class Game:
         self.unit_selected = 0
         self.unit_multi_selected = []
         self.train_selected = None
+        self.tf_selected = None
         self.province_selected = 0
         self._drag_select_active = False
         graphics = self.graphics
         for name in ("logistics_window", "industry_window", "politics_window", "people_window",
-                     "hq_window", "war_window", "diplomacy_window"):
+                     "hq_window", "war_window", "diplomacy_window", "port_window", "ship_design_window",
+                     "naval_battle_window"):
             window = getattr(graphics, name, None)
             if window is not None and getattr(window, "open", False) and hasattr(window, "close"):
                 window.close()
@@ -371,6 +405,7 @@ class Game:
         self.unit_selected = unit.id
         self.unit_multi_selected = [unit.id]
         self.train_selected = None
+        self.tf_selected = None
         return unit, f"Created {name} ({unit.id})."
 
     def create_unit(
@@ -536,6 +571,12 @@ class Game:
                         continue
                     if self.graphics.diplomacy_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.port_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
+                    if self.graphics.ship_design_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
+                    if self.graphics.naval_battle_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     if self.graphics.battle_panel.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     self.graphics.scroll_people_overlay(event.y * -3)
@@ -552,6 +593,21 @@ class Game:
                 if creation_window.open:
                     if event.button == 1:
                         creation_window.handle_click(*event.pos)
+                    continue
+                sea_battle_window = self.graphics.naval_battle_window
+                if event.button == 1 and sea_battle_window.handle_click(*event.pos):
+                    continue
+                if sea_battle_window.rect is not None and sea_battle_window.rect.collidepoint(event.pos):
+                    continue
+                design_window = self.graphics.ship_design_window
+                if event.button == 1 and design_window.handle_click(*event.pos):
+                    continue
+                if design_window.rect is not None and design_window.rect.collidepoint(event.pos):
+                    continue
+                port_window = self.graphics.port_window
+                if event.button == 1 and port_window.handle_click(*event.pos):
+                    continue
+                if port_window.rect is not None and port_window.rect.collidepoint(event.pos):
                     continue
                 logistics_window = self.graphics.logistics_window
                 if event.button == 1 and logistics_window.handle_click(*event.pos):
@@ -707,10 +763,33 @@ class Game:
 
                     wx, wy = self.graphics.screen_to_world(mx, my)
 
+                    # Ships first: their markers sit on the water and just off the coast.
+                    sea_battle = self.graphics.get_sea_battle_at_point(wx, wy)
+                    if sea_battle is not None:
+                        self.graphics.naval_battle_window.open_battle(sea_battle)
+                        continue
+                    port = self.graphics.get_port_at_point(wx, wy)
+                    if port is not None:
+                        self.graphics.port_window.open_port(port)
+                        self.province_selected = port
+                        continue
+                    tf = self.graphics.get_ship_at_point(wx, wy, after=self.tf_selected)
+                    if tf is not None:
+                        self.train_selected = None
+                        self.tf_selected = tf.id
+                        self.unit_selected = 0
+                        self.unit_multi_selected = []
+                        self.province_selected = tf.location
+                        self.graphics.close_people_overlay()
+                        self.graphics._unit_status_dropdown_open = False
+                        self.graphics.end_unit_target_size_input()
+                        continue
+
                     # Check train clicks first.
                     train = self.graphics.get_train_at_point(wx, wy)
                     if train is not None:
                         self.train_selected = str(train.id)
+                        self.tf_selected = None
                         self.unit_selected = 0
                         self.unit_multi_selected = []
                         self.province_selected = getattr(train, "location", 0)
@@ -730,6 +809,7 @@ class Game:
 
                         print(f"Clicked on unit {unit.id} (Army {unit.army}, Nation: {unit.nation})")
                         self.train_selected = None
+                        self.tf_selected = None
                         self.unit_selected = unit.id
                         self.unit_multi_selected = [unit.id]
                         self.province_selected = unit.location
@@ -742,6 +822,7 @@ class Game:
                         if province:
                             self.province_selected = province["id"]
                             self.train_selected = None
+                            self.tf_selected = None
                             self.unit_selected = 0  # Deselect unit if clicked on a province
                             self.unit_multi_selected = []
                             self.graphics.close_people_overlay()
@@ -751,6 +832,7 @@ class Game:
                         else:
                             print("Clicked outside any province or unit")
                             self.train_selected = None
+                            self.tf_selected = None
                             self.unit_selected = 0  # Deselect unit if clicked on empty space
                             self.unit_multi_selected = []
                             self.province_selected = 0
@@ -795,6 +877,18 @@ class Game:
                 if diplomacy_rect is not None and diplomacy_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
+                design_rect = self.graphics.ship_design_window.rect
+                if design_rect is not None and design_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
+                port_rect = self.graphics.port_window.rect
+                if port_rect is not None and port_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
+                sea_battle_rect = self.graphics.naval_battle_window.rect
+                if sea_battle_rect is not None and sea_battle_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
                 if event.button == 1 and self._drag_select_active:
                     self._drag_select_current = event.pos
                     if self._drag_select_moved:
@@ -804,6 +898,7 @@ class Game:
                         if selected_units:
                             selected_ids = [unit.id for unit in selected_units]
                             self.train_selected = None
+                            self.tf_selected = None
                             self.unit_multi_selected = selected_ids
                             self.unit_selected = selected_ids[0]
                             self.province_selected = getattr(selected_units[0], "location", 0)
@@ -813,12 +908,16 @@ class Game:
                             print(f"Drag-selected {len(selected_ids)} units")
                         else:
                             self.train_selected = None
+                            self.tf_selected = None
                             self.unit_multi_selected = []
                             self.unit_selected = 0
 
                     self._drag_select_active = False
                     self._drag_select_moved = False
                 elif event.button == 3:  # Right click
+                    if self.tf_selected is not None:
+                        self._order_ship(event.pos)
+                        continue
                     if self.train_selected is not None:
                         train = self._find_train_by_id(self.train_selected)
                         if train is None:
@@ -879,6 +978,9 @@ class Game:
                                 print(f"Queued movement for {queued_count} unit(s) to province {province['id']}.")
                             if blocked_ids:
                                 print(f"Blocked (status): {blocked_ids}")
+                            refusal = getattr(self.simulation, "path_refusal", None)
+                            if refusal and failed_ids:
+                                self._message(refusal, error=True)
                             if failed_ids and queued_count == 0:
                                 print("No valid route found for selected units.")
                             elif failed_ids:
@@ -968,6 +1070,16 @@ class Game:
                     self.graphics.diplomacy_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.diplomacy_window.open:
                     self.graphics.diplomacy_window.close()
+                elif event.key == pygame.K_n:
+                    self.graphics.ship_design_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.ship_design_window.open:
+                    self.graphics.ship_design_window.close()
+                elif event.key == pygame.K_b:
+                    self.graphics.naval_battle_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.naval_battle_window.open:
+                    self.graphics.naval_battle_window.close()
+                elif event.key == pygame.K_ESCAPE and self.graphics.port_window.open:
+                    self.graphics.port_window.close()
                 elif event.key == pygame.K_TAB:
                     self.graphics.cycle_map_mode()
                 elif event.key == pygame.K_F3:
@@ -994,6 +1106,7 @@ class Game:
                     self.graphics.draw()
 
                     self._check_autosave()
+                    self._show_navy_messages()
 
                 # Wait for the next frame outside the lock so the simulation can tick.
                 clock.tick(60)

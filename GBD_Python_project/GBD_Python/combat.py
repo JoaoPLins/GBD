@@ -1355,7 +1355,7 @@ class CombatManager(Saveable):
         if target.morale < BREAK_MORALE or target.organization < BREAK_ORGANIZATION:
             refuge = self._refuge(target)
             if refuge is not None and refuge != target.location and target.id not in self.retreating:
-                self.sim.pathing(target.id, refuge)
+                self.sim.pathing(target.id, refuge, allow_neutral=True)
                 self.retreating[target.id] = refuge
                 self.report(target.nation, f"{self._name(target)} breaks under the shelling and falls back to "
                                            f"{self._province_name(refuge)}.", public=True)
@@ -1563,7 +1563,7 @@ class CombatManager(Saveable):
                             public=True)
             return
         battle.cornered.discard(unit.id)
-        sim.pathing(unit.id, refuge)
+        sim.pathing(unit.id, refuge, allow_neutral=True)
         self.retreating[unit.id] = refuge
         self._note(battle, "Retreat", f"{self._name(unit)} {verb}, falling back to {self._province_name(refuge)}", unit)
         self.report(unit.nation, f"{battle.name}: {self._name(unit)} {verb} and falls back to "

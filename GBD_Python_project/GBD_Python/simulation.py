@@ -17,6 +17,8 @@ from diplomacy import DiplomacyManager
 from morale import MoraleManager
 from prisoners import PrisonManager
 from incursions import IncursionManager
+from navy import NavyManager
+from shipLogistics import ShipLogisticsMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -153,6 +155,10 @@ class Simulation(threading.Thread, Saveable):
 		self.starting_oob()
 		self._build_home_army()
 		self.starter_jobs()
+		# The navies find their captains and admirals among those the army hasn't posted yet.
+		self.navy = NavyManager(self).load()
+		self.navy.assign_crews()
+		self.navy.build_hq_units()
 		self.fill_officer_pool()
 		self._fit_player_rank()
 		for unit in self._all_units():
@@ -165,6 +171,7 @@ class Simulation(threading.Thread, Saveable):
 		self.prisons = PrisonManager(self)
 		self.incursions = IncursionManager(self)
 		self.demobilizing = {}          # unit id -> status it takes when it reaches home (demobilize)
+		self.path_refusal = None        # why the last pathing() call found no route, for the player
 		self.diplomacy = DiplomacyManager(self).load()
 		self.nation_ais = create_nation_ais(self)
 
@@ -259,6 +266,10 @@ class Simulation(threading.Thread, Saveable):
 		self._process_mobilization()
 		self._process_movements()
 		self._process_train_movements()
+		navy = getattr(self, "navy", None)
+		if navy is not None:
+			with self._state_lock:
+				navy.hourly_tick()
 		self.Unit_spotting()
 		with self._state_lock:
 			self.combat.tick()
@@ -1201,6 +1212,8 @@ class Simulation(threading.Thread, Saveable):
 		main = self.main_hq_for(unit.nation)
 		if main is not None and main.id == unit.id:
 			return None
+		if self._naval_unit(unit):
+			return max(1, round(int(getattr(unit, "soldiers", 0) or 0) / OFFICER_MEN), len(getattr(unit, "officers", [])))
 		if getattr(unit, "type", None) == 5:
 			return max(1, round(self.command_men(unit) / HQ_OFFICER_MEN))
 		return max(1, round(int(getattr(unit, "soldiers", 0) or 0) / OFFICER_MEN))   # 599 men still get 6
@@ -1343,6 +1356,8 @@ class Simulation(threading.Thread, Saveable):
 			cap = self.officer_cap(unit)
 			if leader is None or leader.Personality == 0 or cap is None or len(unit.officers) >= cap:
 				continue
+			if self._naval_unit(unit):
+				continue             # the navy's units take naval officers (navyCommand)
 			if random.random() >= OFFICER_REQUEST_CHANCE:
 				continue
 			pool = [p for p in self.officer_pool(unit.nation) if self.can_be_officer(p, unit)[0]]
@@ -1875,8 +1890,8 @@ class Simulation(threading.Thread, Saveable):
 	def _monthly_ranks(self):
 		"""Cadets who came of age become lieutenants; nobody under age keeps a command."""
 		for person in self.people_manager.people_list[1:]:
-			if person is None or person.Personality == 0 or person.type != 1:
-				continue
+			if person is None or person.Personality == 0 or person.type != 1 or getattr(person, "job", 0) == 6:
+				continue             # naval cadets leave their own academy (navyCommand.academy_tick)
 			if person.rank is None and person.age >= ranks.ADULT_AGE:
 				ranks.set_rank(person, 0)
 			elif person.age < ranks.ADULT_AGE and getattr(person, "Unit", 0):
@@ -1904,12 +1919,18 @@ class Simulation(threading.Thread, Saveable):
 		by.influence_points -= ip
 		return True, ""
 
+	def _naval_unit(self, unit):
+		navy = getattr(self, "navy", None)
+		return navy is not None and navy.is_naval_unit(unit)
+
 	def appoint_commander(self, unit_id, person_id, by=None):
 		"""Give a unit a new commander. by: the person doing it (the player pays action points)."""
 		unit = self._find_unit_by_id(unit_id)
 		person = self.people_manager.get_person(person_id)
 		if unit is None or person is None:
 			return False, "No such unit or person."
+		if self._naval_unit(unit):
+			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
 		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 		if current is not None and current.Personality == 0:
 			return False, "You command this unit yourself."
@@ -1942,6 +1963,8 @@ class Simulation(threading.Thread, Saveable):
 		unit = self._find_unit_by_id(unit_id)
 		if unit is None:
 			return False, "No such unit."
+		if self._naval_unit(unit):
+			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
 		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 		if current is None:
 			return False, "The unit has no commander."
@@ -2000,16 +2023,31 @@ class Simulation(threading.Thread, Saveable):
 			return False, "Only at peace."
 		return True, ""
 
+	def demobilize_units(self, hq):
+		"""The units an HQ stands down: everything under it, and for the nation's Main HQ also
+		every unit no HQ commands (the province militia, mostly). Supply columns keep working."""
+		units = self.command_units(hq)
+		main = self.main_hq_for(hq.nation)
+		if main is not None and main.id == hq.id:
+			covered = {u.id for u in units}
+			for other in self._all_units():
+				if other.nation == hq.nation and other.type == 5 and other.id not in covered:
+					covered.update(u.id for u in self.command_units(other))
+			units += [u for u in self._all_units() if u.nation == hq.nation and u.id not in covered]
+		return [u for u in units if getattr(u, "home", None) is not None and getattr(u, "type", None) != 4
+				and getattr(u, "soldiers", 0) > 0]
+
 	def demobilize(self, hq_id):
-		"""Every unit under the HQ marches home. There militia secure the province; the others
-		are quartered in its army bases and forts, artillery first, as far as there is room,
-		and the rest go into reserve. Returns (ok, message)."""
+		"""Every unit under the HQ (the whole army for the Main HQ) marches home. There militia
+		secure the province and HQs stay ready to command; the others are quartered in its army
+		bases and forts, artillery first, as far as there is room, and the rest go into reserve.
+		Returns (ok, message)."""
 		with self._state_lock:
 			hq = self._find_unit_by_id(hq_id)
 			ok, why = self.can_demobilize(hq)
 			if not ok:
 				return False, why
-			units = [u for u in self.command_units(hq) if getattr(u, "home", None) is not None]
+			units = self.demobilize_units(hq)
 			by_home = {}
 			for unit in units:
 				by_home.setdefault(unit.home, []).append(unit)
@@ -2023,6 +2061,8 @@ class Simulation(threading.Thread, Saveable):
 				for unit in group:
 					if unit.type == 6:
 						status = 7                      # militia secure their home province
+					elif unit.type == 5:
+						status = 1                      # an HQ stays ready to command
 					elif int(unit.soldiers) <= room:
 						status, room = 2, room - int(unit.soldiers)
 						quartered += 1
@@ -2035,7 +2075,8 @@ class Simulation(threading.Thread, Saveable):
 					elif self.pathing(unit.id, home):
 						self.demobilizing[unit.id] = status
 						marching += 1
-			text = (f"{hq.name} stands down {len(units)} units: {marching} march home, "
+			militia = sum(1 for u in units if u.type == 6)
+			text = (f"{hq.name} stands down {len(units)} units ({militia} militia): {marching} march home, "
 					f"{quartered} quartered, {reserve} to reserve.")
 			self.politics.add_log(hq.nation, text)
 			return True, text
@@ -2056,7 +2097,12 @@ class Simulation(threading.Thread, Saveable):
 		"""Does the player command this unit? Only their own nation's units: playing Brazil
 		doesn't give them Rio Grande do Sul's."""
 		nation = getattr(unit, "nation", None)
-		return bool(nation) and nation == self.player_nation
+		if not nation or nation != self.player_nation:
+			return False
+		navy = getattr(self, "navy", None)
+		if navy is not None and navy.is_naval_unit(unit) and not navy.player_controls_navy(nation):
+			return False             # naval HQs, guards and brigades answer to the navy's chief
+		return True
 
 	def at_war(self, tag_a, tag_b):
 		"""True when the two nations (or their parent nations) are on opposite sides of an active war."""
@@ -2186,7 +2232,8 @@ class Simulation(threading.Thread, Saveable):
 
 			# 1. Commanders choose a side.
 			government_units = [u for u in self._all_units() if getattr(u, "nation", None) == nation_tag]
-			defecting = [u for u in government_units if self._unit_joins_rising(u, party_id, rebel_leader, head_of_state)]
+			defecting = [u for u in government_units if not self._naval_unit(u)
+						 and self._unit_joins_rising(u, party_id, rebel_leader, head_of_state)]
 			defecting_ids = {u.id for u in defecting}
 
 			# 2. Provinces the party holds go over unless a loyal unit stands in them.
@@ -2213,6 +2260,8 @@ class Simulation(threading.Thread, Saveable):
 
 			for unit in defecting:
 				self.transfer_unit(unit, rebel_tag)
+			navy = getattr(self, "navy", None)
+			ships = navy.rising_ships(nation_tag, rebel_tag, party_id, rebel_leader, head_of_state) if navy else []
 
 			# 3. The rising: a headquarters for the leader and volunteers in every rebel province.
 			raised = self._raise_rebels(rebel_tag, party_id, rebel_leader, rebel_provinces, politics.rising_rate)
@@ -2227,7 +2276,8 @@ class Simulation(threading.Thread, Saveable):
 			if getattr(self, "diplomacy", None) is not None:
 				self.diplomacy.note_start(war)
 			self.politics.add_log(nation_tag, f"Civil war! The {party.short} rise: {len(rebel_provinces)} provinces, "
-										  f"{len(defecting)} units go over and {raised} volunteers take up arms.")
+										  f"{len(defecting)} units go over and {raised} volunteers take up arms."
+										  + (f" {len(ships)} ships go over with them." if ships else ""))
 			return war
 
 	def _raise_rebels(self, rebel_tag, party_id, rebel_leader, rebel_provinces, rising_rate):
@@ -2379,10 +2429,15 @@ class Simulation(threading.Thread, Saveable):
 
 		return False
 	
-	def pathing(self, unit_id, destination_province_id, avoid_enemy=False):
+	def pathing(self, unit_id, destination_province_id, avoid_enemy=False, allow_neutral=False):
 		"""Queue shortest path movement using A* over already-loaded nearby provinces.
-		avoid_enemy: keep out of enemy-held provinces (the war AI gathering its army)."""
+		avoid_enemy: keep out of enemy-held provinces (the war AI gathering its army).
+		allow_neutral: a nation at war may go onto neutral land (a unit falling back over the
+		border). Otherwise its units march around neutral land and can't be sent into it (the
+		host would intern them); self.path_refusal says why. A unit already on neutral land
+		may cross it on its way out."""
 		with self._state_lock:
+			self.path_refusal = None
 			unit = self._find_unit_by_id(unit_id)
 			if unit is None:
 				return []
@@ -2399,6 +2454,15 @@ class Simulation(threading.Thread, Saveable):
 			blocked = self.blocked_for(unit.nation) if (avoid_enemy or getattr(unit, "type", None) == 4) else frozenset()
 			if destination_province_id in blocked:
 				return []
+			incursions = getattr(self, "incursions", None)
+			neutral = incursions.neutral_land(getattr(unit, "nation", None)) if incursions is not None else frozenset()
+			if neutral and not allow_neutral and start_province_id not in neutral:
+				if destination_province_id in neutral:
+					host = self.game_map.get_province_object_by_id(destination_province_id)
+					self.path_refusal = (f"{getattr(host, 'name', destination_province_id)} is neutral ground: "
+										 f"troops sent over the border would be interned.")
+					return []
+				blocked = blocked | neutral
 
 			open_heap = []
 			heapq.heappush(open_heap, (0, start_province_id))
@@ -2787,6 +2851,7 @@ class Simulation(threading.Thread, Saveable):
 		for manager in self.logistic_man:
 			manager.execute_manual_train_assignments_tick()
 			manager.execute_manual_logistics_assignments_tick()
+			manager.execute_ship_assignments_tick()
 
 		if not self.Suply_tick:
 			return
@@ -2809,7 +2874,7 @@ class Simulation(threading.Thread, Saveable):
 		for manager in self.logistic_man:
 			manager.routine()
 
-class logisticsManager(Saveable):
+class logisticsManager(ShipLogisticsMixin, Saveable):
 	SAVE_KIND = "logistics"
 
 	def save_key(self):
@@ -2847,6 +2912,9 @@ class logisticsManager(Saveable):
 		self._train_assignment_counter = 0
 		self.manual_logistics_assignments = []
 		self._logistics_assignment_counter = 0
+		# Cargo task forces' orders (shipLogistics.py).
+		self.manual_ship_assignments = []
+		self._ship_assignment_counter = 0
 		# Player priority lists: the earlier an id is, the sooner the planner serves it.
 		# Ids not in a list come after the listed ones, in the planner's own order.
 		self.unit_priority = []
@@ -3050,6 +3118,7 @@ class logisticsManager(Saveable):
 		for assignments, id_key, get_vehicle in (
 			(self.manual_train_assignments, "train_id", self._get_train),
 			(self.manual_logistics_assignments, "logistics_unit_id", self._get_unit),
+			(self._ship_orders(), "tf_id", lambda tf_id: None),
 		):
 			for assignment in assignments:
 				if assignment.get("assignment_id") != assignment_id or not self._assignment_is_open(assignment):
@@ -3073,10 +3142,10 @@ class logisticsManager(Saveable):
 		return False
 
 	def open_assignments(self):
-		"""All open train and logistics orders, trains first."""
+		"""All open train, logistics and ship orders, trains first."""
 		return [a for a in self.manual_train_assignments if self._assignment_is_open(a)] + [
 			a for a in self.manual_logistics_assignments if self._assignment_is_open(a)
-		]
+		] + [a for a in self._ship_orders() if self._assignment_is_open(a)]
 
 	def _assignment_is_open(self, assignment):
 		return assignment.get("status") not in ("completed", "failed", "cancelled")
@@ -3336,9 +3405,9 @@ class logisticsManager(Saveable):
 		return assignment["target_amount"]
 
 	def _in_transit_to_hub(self, hub_id):
-		"""Supply open train orders will still unload at the hub."""
+		"""Supply open train and ship orders will still unload at the hub."""
 		total = 0
-		for assignment in self.manual_train_assignments:
+		for assignment in self.manual_train_assignments + self._ship_orders():
 			if self._assignment_is_open(assignment) and assignment.get("destination_province_id") == hub_id:
 				total += max(0, int(assignment.get("target_amount", 0)) - int(assignment.get("delivered_amount", 0)))
 		return total
@@ -3496,18 +3565,19 @@ class logisticsManager(Saveable):
 		)
 		if total_requests <= 0:
 			self._debug("Daily planner exit: no pending requests")
-			return {"train_assignments": 0, "logistics_assignments": 0}
+			return {"train_assignments": 0, "logistics_assignments": 0, "ship_assignments": 0}
 
 		available_trains = self._available_trains_for_planning()
 		available_logistics_units = self._available_logistics_units_for_planning()
 		available_hubs = list(self.logistics_hubs)
 		if not available_hubs:
 			self._debug("Daily planner exit: no logistics hubs available")
-			return {"train_assignments": 0, "logistics_assignments": 0}
+			return {"train_assignments": 0, "logistics_assignments": 0, "ship_assignments": 0}
 
 		reserved_stock = self._available_hub_stockpiles_for_planning()
 		logistics_stock = self._logistics_stock_snapshot()
 		train_created = self._plan_hub_refills(available_hubs, available_trains, reserved_stock)
+		ship_created = self._plan_ship_refills(available_trains)
 		logistics_created = 0
 
 		# Units first: the player's priority list, then whoever runs out soonest.
@@ -3607,6 +3677,7 @@ class logisticsManager(Saveable):
 		return {
 			"train_assignments": train_created,
 			"logistics_assignments": logistics_created,
+			"ship_assignments": ship_created,
 		}
 
 	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player", ammo=0):
@@ -4285,6 +4356,10 @@ class logisticsManager(Saveable):
 					trains.pop(choice[0])
 					need -= assignment["ammo_target"]
 					created += 1
+			if need > 0:
+				before = len(self._ship_orders())
+				self._plan_ship_ammo(hub_id, need)
+				created += len(self._ship_orders()) - before
 		return created
 
 	def _province_ammo_value(self, province):
