@@ -17,6 +17,25 @@ from politics import (ActionResult, AP_MAX, CHARACTER_ACTIONS, FACTION_DOMINANCE
                       PERSONALITY_NAMES)
 
 PERSON_TYPES = {0: "Spy", 1: "Army", 2: "Engineer", 3: "Politician", 4: "Agitator", 5: "Notable"}
+NAVY_JOB = 6  # navyCommand.NAVY_JOB: naval officers are still of the officer class (type 1)
+
+
+def in_navy(person) -> bool:
+    return getattr(person, "job", 0) == NAVY_JOB
+
+
+def role_name(person) -> str:
+    """What the person does: their class, or Navy for naval officers and cadets."""
+    return "Navy" if in_navy(person) else PERSON_TYPES.get(person.type, "?")
+
+
+def person_rank_name(person) -> str:
+    """Naval rank for the navy ("Naval cadet" before commissioning), army rank otherwise."""
+    if in_navy(person):
+        import navy  # navy imports a lot of the game: look it up when used
+        rank = getattr(person, "navy_rank", None)
+        return navy.rank_name(rank) if rank is not None else "Naval cadet"
+    return rank_name(person.rank) or ("Cadet" if person.type == 1 else "-")
 FILTER_ACCENT = (70, 84, 104)
 FILTER_ON = (126, 104, 52)
 ACTION_ACCENT = (74, 98, 70)
@@ -196,7 +215,7 @@ class PeopleWindow(LogisticsWindow):
             else:                          # faction unknown: show the party if that much is known
                 group = party_label
             rows.append(([self._name(person), group,
-                          PERSON_TYPES.get(person.type, "?"), str(person.age),
+                          role_name(person), str(person.age),
                           politics.view(player, person, person.influence, "influence"), opinion_text],
                          [name_color, faction.color if faction else (party.color if party else theme.PANEL_TEXT_DIM),
                           theme.PANEL_TEXT_DIM, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
@@ -224,7 +243,7 @@ class PeopleWindow(LogisticsWindow):
         y = area.top + title.get_height() + 4
         gender = "woman" if getattr(person, "gender", "m") == "f" else "man"
         personality = PERSONALITY_NAMES.get(person.Personality, '?').lower() + " " if knows("personality") else ""
-        self._text(f"{PERSON_TYPES.get(person.type, '?')}, {personality}{gender}, "
+        self._text(f"{role_name(person)}, {personality}{gender}, "
                    f"age {person.age}, from {self._province_name(person.home)}",
                    (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
         y += line_h
@@ -259,11 +278,13 @@ class PeopleWindow(LogisticsWindow):
                  ("Politics", skill(person.skill_politics), theme.PANEL_TEXT),
                  ("Administration", skill(person.skill_admin), theme.PANEL_TEXT),
                  ("Engineering", skill(person.skill_engineer), theme.PANEL_TEXT),
-                 ("Rank", rank_name(person.rank) or ("Cadet" if person.type == 1 else "-"), theme.PANEL_TEXT)]
-        for i, ((l_label, l_value, l_color), (r_label, r_value, r_color)) in enumerate(zip(left, right)):
+                 ("Navy", skill(getattr(person, "skill_navy", 0) or 0), theme.PANEL_TEXT),
+                 ("Rank", person_rank_name(person), theme.PANEL_TEXT)]
+        for i, (l_label, l_value, l_color) in enumerate(left):
             self._stat(l_label, l_value, (area.left, y + i * line_h), col_w, l_color)
+        for i, (r_label, r_value, r_color) in enumerate(right):
             self._stat(r_label, r_value, (area.left + col_w + 12, y + i * line_h), col_w, r_color)
-        y += len(left) * line_h + 8
+        y += max(len(left), len(right)) * line_h + 8
 
         # Opinion of you, with its reasons (CK2 style).
         opinion_text = politics.view_opinion(player, person)
