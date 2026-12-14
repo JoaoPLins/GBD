@@ -247,6 +247,8 @@ class PortWindow(LogisticsWindow):
                 where, where_color = "merchant ship", theme.PANEL_TEXT_DIM
             elif getattr(ship, "landed_unit", None):
                 where, where_color = "crew ashore", WARN
+            elif getattr(ship, "recruiting", False):
+                where, where_color = "recruiting new crew", WARN
             else:
                 where, where_color = "in port", theme.PANEL_TEXT_DIM
             if not ours:

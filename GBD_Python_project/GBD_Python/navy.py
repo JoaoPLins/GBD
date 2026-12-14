@@ -133,6 +133,7 @@ REPAIR_PER_DAY = 5          # hull, systems and engine points back per day in an
 RESUPPLY_PER_DAY = 25
 REFUEL_PER_DAY = 0.5        # of the bunkers, per day in an own or allied port
 CREW_BACK_PER_DAY = 0.1     # of the full crew, per day in a home port
+RECRUIT_CREW_PER_DAY = 0.05  # a new crew after a mutiny: 20 days to sign on in full
 SUPPLY_PER_DAY_AT_SEA = 3   # food runs out after about a month at sea...
 HUNGRY_MORALE_PER_DAY = 5   # ...then the crew's morale goes
 
@@ -244,6 +245,7 @@ class Ship(Saveable):
         self.captain_id = 0
         self.officers = []                 # person ids
         self.civilian = False              # merchant shipping: not the navy's until requisitioned
+        self.recruiting = False            # signing on a new crew in port (after a mutiny)
         self.landed_unit = None            # the naval brigade its crew forms ashore (navyCommand.land_crew)
         self.tf_id = None                  # the task force it sails in
         self.interned_by = None            # the neutral nation holding it
@@ -322,7 +324,8 @@ class Ship(Saveable):
         for name, value in (("current_speed", 0.0), ("issailboat", False), ("FuelConsuption", 0.0),
                             ("spotEquipment", 1), ("fuelCapacity", 0), ("fuel", 0.0), ("displacement", 0),
                             ("keel", 0.0), ("design_id", None), ("belt", 0.0), ("deck", 0.0), ("turret", 0.0),
-                            ("torpedoes", 0), ("fire_control", 1), ("landed_unit", None), ("civilian", False)):
+                            ("torpedoes", 0), ("fire_control", 1), ("landed_unit", None), ("civilian", False),
+                            ("recruiting", False)):
             if not hasattr(self, name):
                 setattr(self, name, value)
         if not hasattr(self, "size"):
@@ -1342,7 +1345,12 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
             ship.engine = min(100, ship.engine + REPAIR_PER_DAY)
             if (self.port_standing(ship.nation, ship.location) == HOME and ship.current_crew < ship.crew
                     and not ship.landed_unit):
-                ship.current_crew = min(ship.crew, ship.current_crew + max(1, int(ship.crew * CREW_BACK_PER_DAY)))
+                # A whole new crew (after a mutiny) is signed on more slowly than a crew is made up.
+                pace = RECRUIT_CREW_PER_DAY if ship.recruiting else CREW_BACK_PER_DAY
+                ship.current_crew = min(ship.crew, ship.current_crew + max(1, int(ship.crew * pace)))
+            if ship.recruiting and ship.current_crew >= ship.crew:
+                ship.recruiting = False
+                self._tell(ship.nation, f"The {ship.name} has its new crew.")
 
     # --- Sight -----------------------------------------------------------------------------------
 

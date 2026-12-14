@@ -460,10 +460,37 @@ class NavyCommandMixin:
             unit.name = f"{ship.name} Mutineers"
             ship.captain_id = 0
             ship.landed_unit = None
+            ship.recruiting = True                     # a new crew is signed on in port
             found.append(ship)
             self._tell(nation_tag, f"Mutiny on the {ship.name}: {self.person_name(captain.id)} takes "
                                    f"{unit.soldiers} men ashore to join the rising.", public=True)
+            self._replace_mutineer(ship, party_id, rebel_leader, head_of_state)
         return found
+
+    def _replace_mutineer(self, ship, party_id, rebel_leader, head_of_state):
+        """The ship's admiral puts a new captain aboard: the most senior officer still loyal, or
+        else a man from ashore. With no admiral (or one who sides with the rising) nobody does, and
+        the first officer takes command in time (fill_posts)."""
+        hq = self.hqs.get(str(ship.hq_id)) if ship.hq_id else self.chief_hq(ship.nation)
+        admiral = self._person(getattr(hq, "admiral_id", 0) or 0) if hq is not None else None
+        if (admiral is None or not admiral.alive
+                or self._sides_with_rising(admiral, party_id, rebel_leader, head_of_state)):
+            return None
+        loyal = [self._person(i) for i in ship.officers]
+        loyal = [p for p in loyal if p is not None and p.alive
+                 and not self._sides_with_rising(p, party_id, rebel_leader, head_of_state)]
+        if loyal:
+            person = max(loyal, key=lambda p: (int(getattr(p, "navy_rank", 0) or 0), p.skill_navy, -p.id))
+            ship.officers.remove(person.id)
+        else:
+            person = self._recruit(ship.nation, [ship.home], best=True)
+            if person is None:
+                return None
+        self._post(person, captain_rank(ship.crew), f"ship:{ship.id}")
+        ship.captain_id = person.id
+        self._tell(ship.nation, f"{self.person_name(admiral.id)} gives {self.person_name(person.id)} "
+                                f"command of the {ship.name}, which is recruiting a new crew.")
+        return person
 
     def _ships_go_over(self, nation_tag, rebel_tag, party_id, rebel_leader, head_of_state):
         chief = self.navy_chief(nation_tag)

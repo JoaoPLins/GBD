@@ -148,6 +148,28 @@ def test_ships_stay_loyal_behind_a_loyal_chief_but_rebel_captains_mutiny(sim, mo
     s2 = nv.ships["S2"]
     assert s2.current_crew == 0 and s2.landed_unit is None and s2.captain_id not in rebels_at_heart
     assert nv.ships["S1"].current_crew > 0
+    # The admiral puts a loyal officer in command, and the ship signs on a new crew in port.
+    new = sim.people_manager.get_person(s2.captain_id)
+    assert new is not None and new.Unit == "ship:S2" and new.id not in s2.officers
+    assert s2.recruiting and not s2.can_sail()
+    days = 0
+    while s2.recruiting and days < 60:
+        nv._daily_ships()
+        days += 1
+    assert s2.current_crew == s2.crew and not s2.recruiting
+    assert 1 / navy.CREW_BACK_PER_DAY < days <= s2.crew              # slower than making a crew up
+
+
+def test_without_an_admiral_nobody_replaces_a_mutineer(sim, monkeypatch):
+    nv = sim.navy
+    hq = nv.chief_hq("URU")
+    nv.ships["S2"].hq_id = hq.id
+    rebels_at_heart = {nv.ships["S2"].captain_id, hq.admiral_id}
+    monkeypatch.setattr(sim.politics, "joins_rising", lambda person, leader, head: person.id in rebels_at_heart)
+    nv.navy_chief("URU").loyalty = 80
+    war(sim)
+    s2 = nv.ships["S2"]
+    assert s2.recruiting and not s2.captain_id               # the first officer takes over in time
 
 
 def test_a_disloyal_chief_takes_the_ships_whose_captains_rise(sim, monkeypatch):
