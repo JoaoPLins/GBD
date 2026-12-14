@@ -1,9 +1,9 @@
-"""Navy window (N, or "Ship designs" in a port window). Two tabs: Ship designs, the classes of
-each navy and a drawing board to make new ones, after Rule the Waves; and Officers, our navy's
-officers and who leads it (navyOfficers.py).
+"""Navy window (N, or "Ship designs" in a port window). Three tabs: Task forces, our navy's
+task forces (navyTaskForces.py); Ship designs, our navy's classes and a drawing board to make
+new ones, after Rule the Waves; and Officers, our navy's officers and who leads it
+(navyOfficers.py). Other navies' designs, like their officers, are not ours to see.
 
-Left: the designs of the nation shown (ours to edit; another navy's to look at), with the
-ships built to each. Right: the design on the board. Every number has - and + (Shift for
+Left: our designs, with the ships built to each. Right: the design on the board. Every number has - and + (Shift for
 bigger steps): hull, speed, armour, coal, the three batteries (calibre, guns, mounting, rounds a
 gun), torpedo tubes, holds and troop decks. Under them the weights, what is left over, what the
 design gives (horsepower, crew, coal an hour, steaming range, gun ranges) and what is wrong with
@@ -41,7 +41,7 @@ FIELDS = [
 class ShipDesignWindow(NavyTaskForcesMixin, NavyOfficersMixin, LogisticsWindow):
     def __init__(self, graphics):
         super().__init__(graphics)
-        self.nation = None           # the navy shown
+        self.nation = None           # the navy shown: always ours
         self.draft = None            # the design on the board (a copy until saved)
         self.message = ""
         self.message_ok = True
@@ -63,9 +63,9 @@ class ShipDesignWindow(NavyTaskForcesMixin, NavyOfficersMixin, LogisticsWindow):
         sim = self.simulation()
         return sim._get_root_nation_tag(sim.player_nation) if sim is not None else None
 
-    def open_for(self, nation=None):
+    def open_for(self):
         self.tab = "designs"
-        self.nation = nation or self.nation or self._ours()
+        self.nation = self._ours()
         if not self.open:
             self.toggle()
 
@@ -210,8 +210,7 @@ class ShipDesignWindow(NavyTaskForcesMixin, NavyOfficersMixin, LogisticsWindow):
         if not self.open or navy is None:
             self.rect = None
             return
-        if self.nation is None:
-            self.nation = self._ours()
+        self.nation = self._ours()
         screen = self.graphics.screen
         screen_w, screen_h = screen.get_size()
         map_w = screen_w - self.graphics.panel_width
@@ -240,12 +239,6 @@ class ShipDesignWindow(NavyTaskForcesMixin, NavyOfficersMixin, LogisticsWindow):
         if self.tab == "taskforces":
             self._draw_task_forces_tab(inner)
             return
-        nations = sorted({d.nation for d in navy.designs.values()} | {self._ours()})
-        for tag in nations:
-            w = self.graphics.ui_font.size(tag)[0] + 22
-            self._button(pygame.Rect(x, rect.top + 10, w, line_h + 6), tag,
-                         lambda t=tag: setattr(self, "nation", t), accent=TAB_ON if tag == self.nation else TAB_ACCENT)
-            x += w + 6
 
         left_w = int(inner.width * 0.30)
         self._draw_list(pygame.Rect(inner.left, inner.top, left_w, inner.height), navy)

@@ -12,7 +12,7 @@ anger the navy faction (navyCommand.py).
 import pygame
 
 import uiTheme as theme
-from logisticsWindow import GOOD, BAD, WARN
+from logisticsWindow import PersonLink, GOOD, BAD, WARN
 from politics import CHARACTER_ACTIONS, PERSONALITY_NAMES
 
 SELECTED_ROW = (126, 104, 52)
@@ -198,7 +198,7 @@ class NavyOfficersMixin:
                 self._buttons.append((row_rect, lambda: self.pick_hq(hq.id)))
 
             rows.append(([hq.name + ("  (chief)" if hq is chief else ""), navy.province_name(hq.location),
-                          f"{navy.person_name(hq.admiral_id)}"],
+                          PersonLink(navy.person_name(hq.admiral_id), hq.admiral_id)],
                          [theme.PANEL_HEADER if chosen else theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT], hook))
         lh = self.graphics.ui_font.get_linesize()
         self._list(pygame.Rect(area.left, area.top, area.width, area.height - lh * 2 - 14),
@@ -283,9 +283,8 @@ class NavyOfficersMixin:
         if person is None:
             self._text("Click an officer in the list.", (area.left + 4, area.top + 4), theme.PANEL_TEXT_DIM)
             return
-        title = self.title_font.render(navy.person_name(person.id), True, theme.PANEL_HEADER)
-        self.graphics.screen.blit(title, (area.left, area.top))
-        y = area.top + title.get_height() + 4
+        self._text(PersonLink(navy.person_name(person.id), person.id), (area.left, area.top), font=self.title_font)
+        y = area.top + self.title_font.get_linesize() + 4
         fac_label, fac_color = self._fac(person)
         self._text(f"{politics.view_party(player, person)[1]} - {fac_label}, {self._temper(person)}, age {person.age}",
                    (area.left, y), fac_color, width=area.width)

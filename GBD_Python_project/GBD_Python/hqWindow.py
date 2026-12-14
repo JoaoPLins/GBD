@@ -10,7 +10,7 @@
 import pygame
 
 import uiTheme as theme
-from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
+from logisticsWindow import LogisticsWindow, PersonLink, CANCEL_ACCENT, GOOD, WARN, BAD
 from politics import CHARACTER_ACTIONS, PERSONALITY_NAMES
 import ranks
 from simulation import COMMAND_CHANGE_AP, COMMISSION_IP, COMMISSION_OPINION, OFFICER_MEN, RANKS_RISE_IP
@@ -169,7 +169,7 @@ class HQWindow(LogisticsWindow):
                     pygame.draw.rect(self.graphics.screen, TARGET_ROW, row_rect, 1)
                 self._buttons.append((row_rect, lambda: self.click_unit(unit.id)))
 
-            leader_text = self._name(leader) if leader is not None else "no commander"
+            leader_text = PersonLink(self._name(leader), leader.id, keep_color=True) if leader is not None else "no commander"
             needed = sim.required_rank(unit)
             under = (leader is not None and leader.Personality != 0 and (leader.rank or 0) < needed)
             fac_color = self._fac(leader)[1] if leader is not None else WARN
@@ -243,9 +243,7 @@ class HQWindow(LogisticsWindow):
             y += line_h
         else:
             fac_label, fac_color = self._fac(leader)
-            self._text(self._name(leader), (area.left, y), theme.PANEL_HEADER, width=area.width)
-            name_rect = pygame.Rect(area.left, y, font.size(self._name(leader))[0], line_h)
-            self._buttons.append((name_rect, lambda: self.select_officer(leader.id)))
+            self._text(PersonLink(self._name(leader), leader.id), (area.left, y), theme.PANEL_HEADER, width=area.width)
             y += line_h
             party_label = politics.view_party(player, leader)[1]
             self._text(f"{party_label} - {fac_label}, "
@@ -491,9 +489,8 @@ class HQWindow(LogisticsWindow):
             self._text("Click an officer in the list.", (area.left + 4, area.top + 4), theme.PANEL_TEXT_DIM)
             return
         screen = self.graphics.screen
-        title = self.title_font.render(self._name(person), True, theme.PANEL_HEADER)
-        screen.blit(title, (area.left, area.top))
-        y = area.top + title.get_height() + 4
+        self._text(PersonLink(self._name(person), person.id), (area.left, area.top), font=self.title_font)
+        y = area.top + self.title_font.get_linesize() + 4
         fac_label, fac_color = self._fac(person)
         party_label = politics.view_party(player, person)[1]
         self._text(f"{party_label} - {fac_label}, "
@@ -612,7 +609,7 @@ class HQWindow(LogisticsWindow):
 
             under = leader is not None and (leader.rank or 0) < needed
             rows.append(([province.name, item.name, str(item.building_level), f"{item.soldier_capacity:,}",
-                          rank_short(needed), self._name(leader) if leader is not None else "no commander"],
+                          rank_short(needed), PersonLink(self._name(leader), leader.id) if leader is not None else "no commander"],
                          [theme.PANEL_HEADER if selected else theme.PANEL_TEXT, theme.PANEL_TEXT, theme.PANEL_TEXT,
                           theme.PANEL_TEXT, WARN if under else theme.PANEL_TEXT_DIM,
                           theme.PANEL_TEXT if leader is not None else WARN], hook))
@@ -648,9 +645,7 @@ class HQWindow(LogisticsWindow):
             y += line_h
         else:
             fac_label, fac_color = self._fac(leader)
-            self._text(self._name(leader), (area.left, y), theme.PANEL_HEADER, width=area.width)
-            self._buttons.append((pygame.Rect(area.left, y, font.size(self._name(leader))[0], line_h),
-                                  lambda: self.select_officer(leader.id)))
+            self._text(PersonLink(self._name(leader), leader.id), (area.left, y), theme.PANEL_HEADER, width=area.width)
             y += line_h
             self._text(f"{fac_label}, army skill {self._army(leader)}, opinion of you "
                        f"{self._op(leader)[0]}", (area.left, y),

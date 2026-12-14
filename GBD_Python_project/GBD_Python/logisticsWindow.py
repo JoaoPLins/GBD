@@ -22,6 +22,22 @@ GOOD = (132, 196, 112)
 WARN = (226, 180, 86)
 BAD = (226, 96, 72)
 
+PERSON_LINK_COLOR = (236, 200, 96)   # as the side panel's linked names (gameGraphics)
+
+
+class PersonLink(str):
+    """A person's name that opens them in the People window when clicked. Use it wherever a
+    window takes text (_text, a _list cell); it reads as the plain name everywhere else.
+    keep_color: drawn in the colour the caller gives (a column coloured by faction), underlined
+    under the mouse; otherwise in the link gold."""
+
+    def __new__(cls, name, person_id, keep_color=False):
+        link = super().__new__(cls, name)
+        link.person_id = person_id
+        link.keep_color = keep_color
+        return link
+
+
 TRAIN_STATUS = {0: "Idle", 1: "Moving", 2: "Stopped", 3: "Loading", 4: "Unloading",
                 5: "Maintenance", 6: "Damaged", 7: "Disabled", 8: "Troops"}
 PHASE_NAMES = {"to_source": "to pick-up", "loading": "loading", "to_destination": "en route",
@@ -115,6 +131,9 @@ class LogisticsWindow:
 
     def _text(self, text, pos, color=theme.PANEL_TEXT, font=None, align="left", width=None):
         font = font or self.graphics.ui_font
+        person_id = getattr(text, "person_id", None)
+        if person_id and not getattr(text, "keep_color", False):
+            color = PERSON_LINK_COLOR
         text = str(text)
         if width is not None:
             text = self.graphics._fit_text_with_font(font, text, width)
@@ -125,6 +144,13 @@ class LogisticsWindow:
         elif align == "center" and width is not None:
             x = x + (width - surface.get_width()) // 2
         self.graphics.screen.blit(surface, (x, y))
+        if person_id:
+            rect = surface.get_rect(topleft=(x, y))
+            if rect.collidepoint(pygame.mouse.get_pos()):
+                pygame.draw.line(self.graphics.screen, color, (rect.left, rect.bottom - 1), (rect.right, rect.bottom - 1))
+            links = getattr(self.graphics, "_person_links", None)
+            if links is not None:
+                links.append((rect, person_id))
 
     def _button(self, rect, label, action, accent=None, enabled=True):
         theme.draw_button(self.graphics.screen, rect, label, self.graphics.ui_font, enabled=enabled, accent=accent)

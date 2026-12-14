@@ -8,7 +8,7 @@ closes the window; "Disband" breaks it up when it lies at a berth.
 import pygame
 
 import uiTheme as theme
-from logisticsWindow import CANCEL_ACCENT, GOOD, WARN, BAD
+from logisticsWindow import PersonLink, CANCEL_ACCENT, GOOD, WARN, BAD
 
 ROW_PICKED = (126, 104, 52)
 GO_ACCENT = (74, 98, 70)
@@ -98,7 +98,7 @@ class NavyTaskForcesMixin:
 
             rows.append((
                 [tf.name, tf.mission_label(), self._tf_where(navy, tf), status, str(len(ships)),
-                 navy.person_name(navy.commander_id(tf))],
+                 PersonLink(navy.person_name(navy.commander_id(tf)), navy.commander_id(tf))],
                 [theme.PANEL_HEADER if chosen else theme.PANEL_TEXT, theme.PANEL_TEXT, theme.PANEL_TEXT_DIM,
                  BAD if in_battle else (WARN if tf.out_of_fuel else theme.PANEL_TEXT), theme.PANEL_TEXT,
                  theme.PANEL_TEXT_DIM],
