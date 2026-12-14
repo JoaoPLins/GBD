@@ -55,6 +55,9 @@ land combat, supply, the war AI and incursions never see them.
   range, the armour it pierces and its damage.
 * Shore bombardment (navalBombard.py): a bombard task force shells a shore province from the
   water beside it, standing off at its guns' range or closing in.
+* Surface combat (navalCombat.py): surface task forces hunt the enemy forces their side has
+  spotted and patrol at speed; forces at war that meet fight a battle (NavalBattle) in rounds:
+  range, positioning, targets, hits, morale, striking colours, boarding, withdrawing, survivors.
 
 Ship and task force status: DOCKED (in a port, at a berth), AT_SEA (stopped on water),
 RAISING_STEAM, SAILING, INTERNED (ships only), ANCHORED (in a port, no berth free).
@@ -67,6 +70,7 @@ from collections import deque
 import shipDesign as design
 from gamePaths import DATA_DIR
 from navalBombard import BombardMixin, BOMBARD_STANCES, STAND_OFF
+from navalCombat import SurfaceMixin, NavalBattle  # noqa: F401  (NavalBattle: saved with the navy)
 from savegame import Saveable
 
 DEFAULT_SHIPS_JSON = DATA_DIR / "starting_ships.json"
@@ -246,6 +250,7 @@ class Ship(Saveable):
         self.deck = 0.0
         self.turret = 0.0
         self.torpedoes = 0                 # tubes
+        self.fire_control = 1              # shipDesign.FIRE_CONTROL level: how well its guns are laid
 
     @classmethod
     def from_design(cls, row, plan):
@@ -258,6 +263,7 @@ class Ship(Saveable):
         ship.design_id = plan.id
         ship.batteries = [dict(b, shells=b["count"] * b["rounds"]) for b in plan.batteries if b["count"]]
         ship.belt, ship.deck, ship.turret, ship.torpedoes = plan.belt, plan.deck, plan.turret, plan.torpedoes
+        ship.fire_control = plan.fire_control
         ship.current_crew = ship.crew
         ship.troopCapacity = ship.crew + plan.troops
         ship.cargocapacity = plan.cargo
@@ -313,7 +319,7 @@ class Ship(Saveable):
         for name, value in (("current_speed", 0.0), ("issailboat", False), ("FuelConsuption", 0.0),
                             ("spotEquipment", 1), ("fuelCapacity", 0), ("fuel", 0.0), ("displacement", 0),
                             ("keel", 0.0), ("design_id", None), ("belt", 0.0), ("deck", 0.0), ("turret", 0.0),
-                            ("torpedoes", 0)):
+                            ("torpedoes", 0), ("fire_control", 1)):
             if not hasattr(self, name):
                 setattr(self, name, value)
         if not hasattr(self, "size"):
@@ -350,12 +356,20 @@ class TaskForce(Saveable):
         self.bombard_stance = STAND_OFF    # ...standing off or closing in (navalBombard)
         self.bombard_today = [0, 0, 0, 0, 0]  # hits on troops, casualties, hits taken, shells fired,
                                               # building damage done
+        self.battle_id = None              # the NavalBattle it fights in (navalCombat)
+        self.battle_cooldown = 0           # hours before it can be brought to battle again
+        self.hunt_target = None            # surface: the enemy task force it sails to intercept
+        self.returning = False             # sailing home (after a battle, short of coal): not hunting
+        self.manual = False                # sailing where the player sent it: not hunting until there
+        self.prize = False                 # a captured ship on its way to the captor's port
 
     def after_load(self, ctx=None):
         self.__dict__.pop("ships_seen", None)
         for name, value in (("tfs_spoted", []), ("spoted_by", []), ("spoted_by_units", []), ("out_of_fuel", False),
                             ("automatic", True), ("cargo_mode", None), ("bombard_target", None),
-                            ("bombard_from", None), ("bombard_stance", STAND_OFF), ("bombard_today", [0, 0, 0, 0, 0])):
+                            ("bombard_from", None), ("bombard_stance", STAND_OFF), ("bombard_today", [0, 0, 0, 0, 0]),
+                            ("battle_id", None), ("battle_cooldown", 0), ("hunt_target", None), ("returning", False),
+                            ("manual", False), ("prize", False)):
             if not hasattr(self, name):
                 setattr(self, name, list(value) if isinstance(value, list) else value)
         self.bombard_today = (list(self.bombard_today) + [0] * 5)[:5]
@@ -379,7 +393,7 @@ class NavalHQ(Saveable):
         self.staff = []                    # person ids
 
 
-class NavyManager(BombardMixin, Saveable):
+class NavyManager(SurfaceMixin, BombardMixin, Saveable):
     SAVE_KIND = "navy"
     NOT_SAVED = {"_areas": "map area of each province, worked out from the static polygons on demand"}
 
@@ -400,10 +414,15 @@ class NavyManager(BombardMixin, Saveable):
         self.log = []                      # (date, nation, text)
         self.player_messages = []          # texts for the player, the game shows and clears them
         self._areas = {}                   # province id -> map area (region_size)
+        self.battles = {}                  # battle id -> navalCombat.NavalBattle (the last few ended ones too)
+        self.next_battle = 1
+        self.wrecks = []                   # survivors in the water: dicts (navalCombat.on_sunk)
+        self.next_wreck = 1
 
     def after_load(self, ctx=None):
         self._areas = {}
-        for name, value in (("task_forces", {}), ("next_tf", 1), ("designs", {}), ("next_design", 1), ("last_day", None), ("log", []), ("player_messages", [])):
+        for name, value in (("task_forces", {}), ("next_tf", 1), ("designs", {}), ("next_design", 1), ("last_day", None), ("log", []), ("player_messages", []),
+                            ("battles", {}), ("next_battle", 1), ("wrecks", []), ("next_wreck", 1)):
             if not hasattr(self, name):
                 setattr(self, name, value)
 
@@ -993,6 +1012,9 @@ class NavyManager(BombardMixin, Saveable):
                                 else "No such task force.")
                 return []
         name = self.province_name(destination)
+        if self.in_battle(tf):
+            self.refusal = f"{tf.name} is in battle: give its orders in the battle window."
+            return []
         if destination == tf.location and self.is_water(destination):
             self.stop(tf.id)               # ordered where it is: heave to and idle there
             return []
@@ -1044,6 +1066,7 @@ class NavyManager(BombardMixin, Saveable):
         if tf is not None and (route or (destination == tf.location and self.refusal is None)):
             self.take_over(tf)
             self.stop_bombard(tf)
+            tf.manual, tf.returning, tf.hunt_target = bool(route), False, None
         return route
 
     def stop(self, tf_id):
@@ -1063,6 +1086,8 @@ class NavyManager(BombardMixin, Saveable):
 
     def hourly_tick(self):
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
+            if self.in_battle(tf):
+                continue                          # fighting: its coal goes in navalCombat
             was = tf.status                       # the hour's coal goes by what it was doing
             if tf.route:
                 self._advance(tf)
@@ -1080,6 +1105,7 @@ class NavyManager(BombardMixin, Saveable):
         self.spot_ships()
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
             self.spot_from_shore(tf)
+        self.surface_hour()
         day = getattr(self.sim, "tick_count", 0) // 24
         if day != self.last_day:
             self.last_day = day
@@ -1102,6 +1128,9 @@ class NavyManager(BombardMixin, Saveable):
         else:
             tf.status = self._rest_status(tf)
             tf.hours_left = 0
+            tf.manual = False                     # there: a surface force hunts again
+            if not self.is_water(tf.location):
+                tf.returning = False
             if tf.status == ANCHORED:
                 self._tell(tf.nation, f"{tf.name} anchors off {self.province_name(tf.location)}: no berth free "
                                       f"for its {len(tf.ship_ids)} ships ({self.port_berths(tf.location)} berths).")
@@ -1135,8 +1164,9 @@ class NavyManager(BombardMixin, Saveable):
         """An hour's coal for a force that isn't sailing: idling at sea or raising steam. One
         that runs dry at sea is stuck there (out of coal); raising steam it stays in port."""
         empty = None
+        patrol = self.patrol_knots(tf) if status == AT_SEA else 0.0
         for ship in self.tf_ships(tf):
-            use = ship.idle_fuel_per_hour(status)
+            use = ship.fuel_per_hour(patrol) if patrol else ship.idle_fuel_per_hour(status)
             if use <= 0:
                 continue
             ship.fuel = max(0.0, ship.fuel - use)
@@ -1233,6 +1263,25 @@ class NavyManager(BombardMixin, Saveable):
         return (ship.status == DOCKED and not self.is_water(ship.location)
                 and self.port_standing(ship.nation, ship.location) in (HOME, ALLIED))
 
+    def ai_form_surface(self):
+        """At war with a nation that has ships, the AI puts the free warships in each of its own
+        ports into a surface combat task force (which then hunts)."""
+        player = self._root(getattr(self.sim, "player_nation", None))
+        armed = {self._root(s.nation) for s in self.ships.values() if s.status != INTERNED}
+        groups = {}
+        for ship in sorted(self.ships.values(), key=lambda s: s.id):
+            root = self._root(ship.nation)
+            if (root == player or ship.tf_id or ship.status != DOCKED or not is_warship(ship) or ship.guns <= 0
+                    or not ship.can_sail() or self.port_standing(ship.nation, ship.location) != HOME):
+                continue
+            if not any(self.sim.at_war(root, other) for other in sorted(armed) if other != root):
+                continue
+            groups.setdefault((ship.nation, ship.location), []).append(ship.id)
+        for (nation, port), ids in sorted(groups.items()):
+            tf, _ = self.form_task_force(ids, "surface")
+            if tf is not None:
+                self._tell(nation, f"{tf.name} puts to sea from {self.province_name(port)} to seek out the enemy.")
+
     def ai_form_cargo(self):
         """The AI puts its free cargo ships lying in its own ports into cargo task forces, so
         its logistics planner can use them."""
@@ -1244,7 +1293,9 @@ class NavyManager(BombardMixin, Saveable):
 
     def daily_tick(self):
         self.ai_form_cargo()
+        self.ai_form_surface()
         self._daily_ships()
+        self.fill_posts()
 
     def _daily_ships(self):
         """Food runs down at sea; own and allied ports repair, refuel and resupply (a foreign port in
@@ -1298,6 +1349,8 @@ class NavyManager(BombardMixin, Saveable):
         power += min(SPOT_EXTRA_SHIPS_MAX, SPOT_PER_EXTRA_SHIP * (len(ships) - 1))
         if tf.status == SAILING:
             power += int(SPOT_PER_KNOT * self.tf_speed(tf))
+        elif self.patrol_knots(tf):
+            power += int(SPOT_PER_KNOT * self.patrol_knots(tf))   # patrolling at speed
         power -= self.size_penalty(tf.location)
         if ashore and not self.is_water(tf.location):
             power += SPOT_IN_PORT

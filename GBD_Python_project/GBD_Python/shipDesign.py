@@ -14,6 +14,10 @@ Guns (GUNS, by calibre in inches, 1904 technology):
 * pen: inches of armour it pierces at point blank, falling off with range (penetration);
 * rof: rounds a minute; crew: men a gun.
 
+Fire control (FIRE_CONTROL, 0 to 3): how well the guns are laid at range. It multiplies every
+shot's chance to hit, in a fight and in a bombardment, and the better sets weigh a share of the
+displacement (range clocks, plotting rooms, voice pipes and a control top).
+
 Weights (weights()):
 * hull: the structure, a share of the displacement (more for a fine, long hull);
 * machinery: horsepower for the speed by the Admiralty coefficient (displacement^2/3 x
@@ -130,13 +134,26 @@ def battery(role, calibre, count, mount="deck", rounds=None):
             "rounds": int(rounds if rounds is not None else DEFAULT_ROUNDS[role])}
 
 
+# level: label, multiplier on the chance to hit, share of the displacement it weighs
+FIRE_CONTROL = {
+    0: {"label": "None (the gun layer's eye)", "accuracy": 0.6, "share": 0.0},
+    1: {"label": "Optical rangefinder", "accuracy": 1.0, "share": 0.0},
+    2: {"label": "Rangefinders and range clock", "accuracy": 1.25, "share": 0.003},
+    3: {"label": "Central fire control", "accuracy": 1.5, "share": 0.007},
+}
+
+
+def fire_control_accuracy(level):
+    return FIRE_CONTROL.get(int(level), FIRE_CONTROL[1])["accuracy"]
+
+
 class ShipDesign(Saveable):
     """A class of ship. Ships built to it take their numbers from it (navy.Ship.from_design)."""
     SAVE_KIND = "ship_design"
 
     def __init__(self, design_id, name, nation, kind="gunboat", hull="warship", displacement=500, length=50.0,
                  draft=3.0, speed=10.0, belt=0.0, deck=0.0, turret=0.0, fuel=50, batteries=None, torpedoes=0,
-                 cargo=0, troops=0, sail=False, spot=1, year=1900):
+                 cargo=0, troops=0, sail=False, spot=1, year=1900, fire_control=1):
         self.id = str(design_id)
         self.name = name
         self.nation = nation
@@ -155,8 +172,13 @@ class ShipDesign(Saveable):
         self.cargo = int(cargo)          # tons of hold
         self.troops = int(troops)        # soldiers carried, the crew aside
         self.sail = bool(sail)
-        self.spot = int(spot)            # rangefinders and lookouts, 1 to 3: sight and fire control
+        self.spot = int(spot)            # lookouts and optics, 1 to 3: sight
+        self.fire_control = int(fire_control)   # FIRE_CONTROL level, 0 to 3: aim
         self.year = int(year)
+
+    def after_load(self, ctx=None):
+        if not hasattr(self, "fire_control"):
+            self.fire_control = 1
 
     @classmethod
     def from_data(cls, row):
@@ -168,7 +190,7 @@ class ShipDesign(Saveable):
                    deck=row.get("deck", 0), turret=row.get("turret", 0), fuel=row.get("fuel", 0),
                    batteries=batteries, torpedoes=row.get("torpedoes", 0), cargo=row.get("cargo", 0),
                    troops=row.get("troops", 0), sail=row.get("sail", False), spot=row.get("spot", 1),
-                   year=row.get("year", 1900))
+                   year=row.get("year", 1900), fire_control=row.get("fire_control", 1))
 
     def copy(self, design_id, name=None, nation=None):
         twin = ShipDesign(design_id, name or self.name, nation or self.nation)
@@ -239,6 +261,7 @@ class ShipDesign(Saveable):
             "Guns and mounts": guns,
             "Shells": shells,
             "Torpedoes": self.torpedoes * TORPEDO_TUBE_TONS,
+            "Fire control": self.displacement * FIRE_CONTROL.get(self.fire_control, FIRE_CONTROL[1])["share"],
             "Coal": float(self.fuel),
             "Holds": float(self.cargo),
             "Troop decks": self.troops * TROOP_TONS,
@@ -266,6 +289,8 @@ class ShipDesign(Saveable):
         if not low <= self.fineness() <= high:
             out.append(f"The hull is too {'short' if self.fineness() < low else 'long'} for its displacement "
                        f"(length {self.length:g} m).")
+        if self.fire_control not in FIRE_CONTROL:
+            out.append("Fire control must be 0 to 3.")
         if self.spare() < 0:
             out.append(f"Overweight by {-self.spare():,.0f} t.")
         if self.top_weight() > self.displacement * TOP_WEIGHT_SHARE:

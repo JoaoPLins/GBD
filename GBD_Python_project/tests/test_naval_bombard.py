@@ -163,7 +163,7 @@ def test_a_force_badly_hit_stops_shelling(sim):
     tf.location, tf.status = nv.bombard_spot(tf, 2), navy.AT_SEA
     nv._sync(tf)
     tf.bombard_target, tf.bombard_from = 2, tf.location
-    nv.ships["S1"].hull = nb.WITHDRAW_HULL - 1
+    nv.ships["S1"].hull = 10                                    # past any commander's limit
     hours(sim, 1, start_hour=10)
     assert tf.bombard_target is None
 
@@ -192,3 +192,38 @@ def test_coastal_buildings_are_always_in_reach(sim, monkeypatch):
     monkeypatch.setattr(random, "choice", lambda seq: port if port in seq else seq[0])
     nv._shell_shore_building(1, 100, reach=0.0)
     assert port.health < 100
+
+
+def test_the_commander_decides_how_soon_to_break_off(sim):
+    nv = sim.navy
+    war(sim)
+    tf = form(sim, ["S1"], "bombard")
+    commander = sim.people_manager.get_person(nv.commander_id(tf))
+    for b in nv.ships["S1"].batteries:
+        b["shells"] = int(b["count"] * b["rounds"] * 0.2)           # a fifth of the shells left
+    nv.ships["S1"].hull = 45
+    commander.Personality = 1
+    assert nv._break_off_reason(tf) is None                          # an aggressive one fights on
+    commander.Personality = 2
+    assert "hull" in nv._break_off_reason(tf)                        # a defensive one turns away hit...
+    nv.ships["S1"].hull = 100
+    assert "shells" in nv._break_off_reason(tf)                      # ...or to keep shells for a fight
+    commander.Personality = 4
+    tf.bombard_today = [0, 0, nb.OPPORTUNIST_HITS, 0, 0]
+    nv.ships["S1"].hull = 100
+    for b in nv.ships["S1"].batteries:
+        b["shells"] = b["count"] * b["rounds"]
+    assert "range" in nv._break_off_reason(tf)                       # an opportunist leaves when hit back
+
+
+def test_fire_control_and_the_captain_aim_the_shore_guns(sim):
+    nv = sim.navy
+    ship = nv.ships["S1"]
+    captain = sim.people_manager.get_person(ship.captain_id)
+    aim = nv.ship_aim(ship)
+    ship.fire_control = 2
+    assert nv.ship_aim(ship) > aim
+    captain.skill_army = 0
+    low = nv.ship_aim(ship)
+    captain.skill_army = 100
+    assert nv.ship_aim(ship) > low

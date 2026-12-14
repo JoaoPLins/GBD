@@ -110,6 +110,14 @@ def build_war_game():
         if any(b.active for b in sim.combat.battles.values()):
             break
         tick(sim, 1)
+    # And a sea battle: the rebels have seized the San Martin, and it meets our gunboats.
+    navy = sim.navy
+    navy.ships["S11"].nation = "BLA"
+    rebels, _ = navy.form_task_force(["S11"], "surface")
+    for force in (tf, rebels):
+        force.location, force.status, force.route = 117, 1, []
+        navy._sync(force)
+    quiet(navy._open_battle, tf, rebels)
     return sim
 
 

@@ -9,6 +9,7 @@ from shapely.ops import unary_union
 import uiTheme as theme
 import combat
 import navy as naval
+import navalCombat as naval_combat
 from types import SimpleNamespace
 from politics import AP_MAX
 from ranks import rank_name
@@ -21,6 +22,7 @@ from battlePanel import BattlePanel
 from warWindow import WarWindow
 from diplomacyWindow import DiplomacyWindow
 from portWindow import PortWindow
+from navalBattleWindow import NavalBattleWindow
 from shipDesigner import ShipDesignWindow
 from saveMenu import SaveMenu
 from eventWindow import EventWindow
@@ -95,6 +97,7 @@ class Graphics:
         self.diplomacy_window = DiplomacyWindow(self)
         self.port_window = PortWindow(self)
         self.ship_design_window = ShipDesignWindow(self)
+        self.naval_battle_window = NavalBattleWindow(self)
         self.save_menu = SaveMenu(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
@@ -791,6 +794,38 @@ class Graphics:
             for index, tf in enumerate(sorted(fleets, key=lambda t: (t.nation, t.number))):
                 cx, cy = anchor[0], anchor[1] + index * (size + 4)
                 self._draw_tf_marker(navy, tf, cx, cy, size, selected, font)
+        self._draw_sea_battles(navy, size)
+
+    def _draw_sea_battles(self, navy, size) -> None:
+        """A red badge with crossed guns over the water where a sea battle we can see is fought."""
+        self._sea_battle_rects = {}
+        window = getattr(self, "naval_battle_window", None)
+        for battle in navy.active_battles():
+            seen = navy.player_side(battle) is not None or any(
+                tf_id in navy.task_forces and self._tf_visible(navy.task_forces[tf_id])
+                for side in ("a", "b") for tf_id in battle.tfs[side])
+            anchor = self._ship_anchor(battle.location) if seen else None
+            if anchor is None:
+                continue
+            r = max(8, size // 2 + 2)
+            cx, cy = anchor[0] + int(size * 1.4), anchor[1] - int(size * 0.9)
+            rect = pygame.Rect(cx - r, cy - r, 2 * r, 2 * r)
+            self._sea_battle_rects[battle.id] = rect
+            pygame.draw.circle(self.screen, (24, 26, 22), (cx + 2, cy + 2), r)
+            pygame.draw.circle(self.screen, (176, 52, 40), (cx, cy), r)
+            ink, k = (246, 236, 214), int(r * 0.55)
+            pygame.draw.line(self.screen, ink, (cx - k, cy - k), (cx + k, cy + k), max(2, r // 4))
+            pygame.draw.line(self.screen, ink, (cx - k, cy + k), (cx + k, cy - k), max(2, r // 4))
+            chosen = window is not None and window.open and window.battle_id == battle.id
+            pygame.draw.circle(self.screen, theme.SELECT_GOLD if chosen else theme.COUNTER_INK, (cx, cy), r, 2)
+
+    def get_sea_battle_at_point(self, wx: float, wy: float):
+        """The id of the sea battle whose badge is under the point, or None."""
+        sx, sy = self.world_to_screen(wx, wy)
+        for battle_id, rect in getattr(self, "_sea_battle_rects", {}).items():
+            if rect.collidepoint(sx, sy):
+                return battle_id
+        return None
 
     def _draw_port_marker(self, port, ships, anchor, size, font) -> None:
         """An anchor on a dark tile, striped in the colour of who holds the port."""
@@ -947,6 +982,26 @@ class Graphics:
             lines.append("Coal: sails" if reach is None else
                          f"Coal for {reach:.0f} h at {navy.tf_speed(tf):.0f} kn, {idle:.0f} h idle"
                          + ("  (OUT OF COAL)" if tf.out_of_fuel else ""))
+        battle = navy.battle_of(tf)
+        if battle is not None:
+            side = battle.side_of_root(navy._root(tf.nation))
+            lines.append(f"IN BATTLE ({battle.hours} h): {naval_combat.INTENT_LABELS[battle.intent[side]].lower()}"
+                         if side else "IN BATTLE")
+            lines.append("Click the red badge or press B for the battle")
+        elif tf.mission == "surface" and self._is_player_side_nation(tf.nation):
+            hunted = navy.task_forces.get(tf.hunt_target or "")
+            if tf.prize:
+                lines.append("A prize, bound for our port")
+            elif tf.returning:
+                lines.append("Returning to port")
+            elif tf.manual:
+                lines.append("Sailing where you sent it; hunts again once there")
+            elif hunted is not None:
+                lines.append(f"Hunting {hunted.name} ({hunted.nation})")
+            elif navy.patrol_knots(tf):
+                lines.append(f"Patrolling at {navy.patrol_knots(tf):.0f} kn: seeks the enemy it sights")
+            else:
+                lines.append("Will sail to intercept any enemy we sight (at war)")
         if tf.mission == "cargo" and self._is_player_side_nation(tf.nation):
             supply_t, ammo_t, cap_t = navy.cargo_tons(tf)
             lines.append(f"Cargo: {supply_t:.0f} t supply, {ammo_t:.0f} t ammo of {cap_t} t")
@@ -2696,7 +2751,7 @@ class Graphics:
         self.draw_battle_markers()
 
         # Map mode buttons and legend (hidden under the logistics window).
-        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open:
+        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open or self.naval_battle_window.open:
             self._map_mode_button_rects = []
         else:
             self._draw_map_mode_bar()
@@ -2723,6 +2778,7 @@ class Graphics:
         self.diplomacy_window.draw()
         self.ship_design_window.draw()
         self.port_window.draw()
+        self.naval_battle_window.draw()
 
         # Draw UI on top of all world elements
         self._draw_ui_overlay()

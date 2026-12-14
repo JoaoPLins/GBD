@@ -6,7 +6,11 @@ beside it. Mixed into navy.NavyManager.
   order from a plain right click on an enemy shore too (wants_bombard). It sails to the water
   beside it that is deep enough (the nearest), then shells it every daylight hour while it has
   shells and there is an enemy there: enemy units, or enemy land with buildings standing.
-* Out of shells, or with a ship badly hit, it stops and sails for its nearest home port.
+* Out of shells, or with a ship badly hit, it stops and sails for its nearest home port. How
+  soon is its commander's: by personality (BREAK_OFF) a cautious one keeps shells back for a
+  fight and turns away with less damage; an opportunist also leaves when the shore hits back.
+* Aim: each ship's fire control (shipDesign.FIRE_CONTROL), its lookouts, its systems and its
+  captain's skill.
 * On enemy land the shells hit its buildings too (each hour one of them in reach).
 * Range (shipDesign.GUNS) decides the fight. Standing off (STAND_OFF), the task force lies at
   STAND_OFF_SHARE of its longest gun's range: only the guns that reach fire, and not well, but
@@ -43,6 +47,9 @@ FORT_GUN_RANGE = 10000
 FORT_GUNS_PER_LEVEL = 4
 SHORE_HIT_CHANCE = 0.04         # a shore gun's hits an hour at point blank (less with range)
 WITHDRAW_HULL = 40
+# The commander's personality: (share of the shells it keeps back, lowest hull it fights on with).
+BREAK_OFF = {1: (0.0, 25), 2: (0.3, 60), 3: (0.1, WITHDRAW_HULL), 4: (0.2, 50)}
+OPPORTUNIST_HITS = 3            # an opportunist leaves once the shore has hit it this often in a day
 SHELL_REFILL_PER_DAY = 0.25     # of a full load, a day in an own port
 COASTAL_BUILDINGS = (1, 2, 9)   # port, shipyard, fort: on the water's edge
 FORT = 9
@@ -182,6 +189,8 @@ class BombardMixin:
                 continue
             if tf.route:
                 continue                                   # still sailing there
+            if getattr(self, "in_battle", None) and self.in_battle(tf):
+                continue                                   # fighting ships, not the shore
             if tf.location != tf.bombard_from or tf.status != AT_SEA:   # moved, or in port: not shelling
                 self.stop_bombard(tf)
                 continue
@@ -194,25 +203,45 @@ class BombardMixin:
                 if getattr(self.sim, "current_hour", 0) == 19:
                     self._bombard_report(tf)
                 continue
-            if not self.has_shells(tf):
-                self.bombard_retreat(tf, "it has fired its last shells")
+            why = self._break_off_reason(tf)
+            if why:
+                self.bombard_retreat(tf, why)
                 continue
             self._fire_on_shore(tf, target, enemies, enemy_land)
             if tf.id in self.task_forces:
                 self._shore_fire(tf, target)
             if tf.id not in self.task_forces:
                 continue
-            worst = min((s.hull for s in self.tf_ships(tf)), default=100)
-            if worst < WITHDRAW_HULL:
-                self.bombard_retreat(tf, f"a ship is badly hit (hull {worst:.0f})")
-            elif not self.has_shells(tf):
-                self.bombard_retreat(tf, "it has fired its last shells")
+            why = self._break_off_reason(tf)
+            if why:
+                self.bombard_retreat(tf, why)
+
+    def tf_shells_share(self, tf):
+        full = sum(b["count"] * b["rounds"] for s in self.tf_ships(tf) for b in s.batteries)
+        left = sum(b.get("shells", 0) for s in self.tf_ships(tf) for b in s.batteries)
+        return left / full if full else 0.0
+
+    def _break_off_reason(self, tf):
+        """Why the commander takes the force home now, or None: by their personality."""
+        if not self.has_shells(tf):
+            return "it has fired its last shells"
+        person = self.sim.people_manager.get_person(self.commander_id(tf) or 0)
+        personality = getattr(person, "Personality", 3) if person is not None else 3
+        keep, lowest = BREAK_OFF.get(personality, BREAK_OFF[3])
+        worst = min((s.hull for s in self.tf_ships(tf)), default=100)
+        if worst < lowest:
+            return f"a ship is badly hit (hull {worst:.0f})"
+        if keep and self.tf_shells_share(tf) < keep:
+            return f"its commander keeps the last {keep * 100:.0f}% of the shells for a fight"
+        if personality == 4 and tf.bombard_today[2] >= OPPORTUNIST_HITS:
+            return "the shore guns have its range"
+        return None
 
     def _fire_on_shore(self, tf, target, enemies, enemy_land):
         yards = self.bombard_yards(tf)
         power = reach_power = 0.0
         for ship in self.tf_ships(tf):
-            aim = (0.6 + 0.2 * ship.spotEquipment) * max(0.2, ship.systems / 100)
+            aim = self.ship_aim(ship)
             for b in ship.batteries:
                 spec = design.gun(b["calibre"])
                 if spec is None or not b["count"] or b.get("shells", 0) <= 0 or spec["range"] < yards:
@@ -252,6 +281,15 @@ class BombardMixin:
         combat.bombard_today.pop(tf.id, None)
         tf.bombard_today[0] += 1
         tf.bombard_today[1] += max(0, before - int(unit.soldiers))
+
+    def captain_skill(self, ship):
+        person = self.sim.people_manager.get_person(getattr(ship, "captain_id", 0) or 0)
+        return int(getattr(person, "skill_navy", getattr(person, "skill_army", 0)) or 0) if person else 0
+
+    def ship_aim(self, ship):
+        """How well a ship lays its guns: fire control, lookouts, systems and the captain's skill."""
+        return (design.fire_control_accuracy(getattr(ship, "fire_control", 1)) * (0.8 + 0.1 * ship.spotEquipment)
+                * max(0.2, ship.systems / 100) * (0.8 + self.captain_skill(ship) / 250))
 
     def _shell_shore_building(self, province_id, power, reach):
         from combat import BUILDING_DAMAGE
@@ -319,9 +357,14 @@ class BombardMixin:
 
     def sink(self, ship, by):
         tf = self.tf_of(ship)
+        if hasattr(self, "on_sunk"):
+            self.on_sunk(ship, by)                     # navalCombat: the battle's record, the survivors
         if tf is not None:
             tf.ship_ids = [i for i in tf.ship_ids if i != ship.id]
             if not tf.ship_ids:
+                battle = self.battle_of(tf) if hasattr(self, "battle_of") else None
+                if battle is not None:
+                    self._end_for(battle, tf)
                 self.task_forces.pop(tf.id, None)
         people = getattr(self.sim, "people_manager", None)
         for person_id in [ship.captain_id] + list(ship.officers):

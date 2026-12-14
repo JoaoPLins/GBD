@@ -210,7 +210,8 @@ class Game:
         self._drag_select_active = False
         graphics = self.graphics
         for name in ("logistics_window", "industry_window", "politics_window", "people_window",
-                     "hq_window", "war_window", "diplomacy_window", "port_window", "ship_design_window"):
+                     "hq_window", "war_window", "diplomacy_window", "port_window", "ship_design_window",
+                     "naval_battle_window"):
             window = getattr(graphics, name, None)
             if window is not None and getattr(window, "open", False) and hasattr(window, "close"):
                 window.close()
@@ -574,6 +575,8 @@ class Game:
                         continue
                     if self.graphics.ship_design_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.naval_battle_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     if self.graphics.battle_panel.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     self.graphics.scroll_people_overlay(event.y * -3)
@@ -590,6 +593,11 @@ class Game:
                 if creation_window.open:
                     if event.button == 1:
                         creation_window.handle_click(*event.pos)
+                    continue
+                sea_battle_window = self.graphics.naval_battle_window
+                if event.button == 1 and sea_battle_window.handle_click(*event.pos):
+                    continue
+                if sea_battle_window.rect is not None and sea_battle_window.rect.collidepoint(event.pos):
                     continue
                 design_window = self.graphics.ship_design_window
                 if event.button == 1 and design_window.handle_click(*event.pos):
@@ -756,6 +764,10 @@ class Game:
                     wx, wy = self.graphics.screen_to_world(mx, my)
 
                     # Ships first: their markers sit on the water and just off the coast.
+                    sea_battle = self.graphics.get_sea_battle_at_point(wx, wy)
+                    if sea_battle is not None:
+                        self.graphics.naval_battle_window.open_battle(sea_battle)
+                        continue
                     port = self.graphics.get_port_at_point(wx, wy)
                     if port is not None:
                         self.graphics.port_window.open_port(port)
@@ -871,6 +883,10 @@ class Game:
                     continue
                 port_rect = self.graphics.port_window.rect
                 if port_rect is not None and port_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
+                sea_battle_rect = self.graphics.naval_battle_window.rect
+                if sea_battle_rect is not None and sea_battle_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
                 if event.button == 1 and self._drag_select_active:
@@ -1058,6 +1074,10 @@ class Game:
                     self.graphics.ship_design_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.ship_design_window.open:
                     self.graphics.ship_design_window.close()
+                elif event.key == pygame.K_b:
+                    self.graphics.naval_battle_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.naval_battle_window.open:
+                    self.graphics.naval_battle_window.close()
                 elif event.key == pygame.K_ESCAPE and self.graphics.port_window.open:
                     self.graphics.port_window.close()
                 elif event.key == pygame.K_TAB:

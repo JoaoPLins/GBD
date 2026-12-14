@@ -30,7 +30,8 @@ FIELDS = [
     ("torpedoes", "Torpedo tubes", 1, 2, 0, 8, "{:.0f}"),
     ("cargo", "Holds (t)", 50, 500, 0, 10000, "{:,.0f}"),
     ("troops", "Troops", 25, 250, 0, 3000, "{:,.0f}"),
-    ("spot", "Rangefinders (1-3)", 1, 1, 1, 3, "{:.0f}"),
+    ("spot", "Lookouts and optics (1-3)", 1, 1, 1, 3, "{:.0f}"),
+    ("fire_control", "Fire control (0-3)", 1, 1, 0, 3, "{:.0f}"),
 ]
 
 
@@ -318,6 +319,8 @@ class ShipDesignWindow(LogisticsWindow):
             f"Crew {d.crew()} (sails with {d.min_crew()})" + (f", {d.troops} troops" if d.troops else ""),
             f"Seen at {min(50, ship_size_of(d))} (size); length/beam {d.length / max(1, d.beam()):.1f}",
             f"Armour: {d.armour_text()}",
+            f"Fire control: {design.FIRE_CONTROL.get(d.fire_control, design.FIRE_CONTROL[1])['label']} "
+            f"(aim x{design.fire_control_accuracy(d.fire_control):g})",
         ]
         for b in sorted(d.batteries, key=lambda b: -b["calibre"]):
             spec = design.gun(b["calibre"])
