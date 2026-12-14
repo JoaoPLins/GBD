@@ -189,12 +189,35 @@ class ShipLogisticsMixin:
 					best = (hops, idx, source)
 		return best
 
-	def _plan_ship_refills(self):
-		"""After the trains: automatic cargo task forces bring supply to hubs on the water that
-		still need it, from the own port with spare that is quickest to reach."""
+	def _train_trip(self, trains, spare, destination):
+		"""(hops, train index, source) of the shortest rail trip a free train can make: to a
+		source with spare, then by rail on to the destination. None if no free train can."""
+		best = None
+		for source in sorted(spare):
+			if source == destination or not self._rail_path_exists(source, destination):
+				continue
+			for idx, train in enumerate(trains):
+				room = int(getattr(train, "suplyCapacity", 0) or 0) - int(getattr(train, "suply", 0) or 0)
+				location = getattr(train, "location", None)
+				if room <= 0 or (location != source and not self._rail_path_exists(location, source)):
+					continue
+				hops = (0 if location == source else self._distance_hops(location, source)) \
+					+ self._distance_hops(source, destination)
+				if hops == float("inf"):
+					continue
+				if best is None or hops < best[0]:
+					best = (hops, idx, source)
+		return best
+
+	def _plan_ship_refills(self, available_trains=None):
+		"""After the trains: hubs on the water that still need supply get it from the own port
+		with spare that is quickest to reach. A free train that can make the trip by rail takes it;
+		a cargo task force only when the trains are busy or the rails don't reach.
+		available_trains: the trains the hub refills left free (taken from the list)."""
 		navy = self._navy()
 		if navy is None:
 			return 0
+		trains = available_trains if available_trains is not None else []
 		tfs = self._available_cargo_tfs()
 		needs = self.hub_needs()
 		order = sorted((h for h, need in needs.items() if need > 0 and navy.is_port(h)),
@@ -202,12 +225,28 @@ class ShipLogisticsMixin:
 		# What the hubs on the water still want once every free cargo ship has sailed: an AI navy
 		# short of shipping requisitions merchant ships (navyCommand.ai_requisition).
 		self.ship_shortfall = sum(needs[h] for h in order)
-		if not tfs:
+		if not tfs and not trains:
 			return 0
 		spare = self._ports_with_spare("supply")
 		created = 0
 		for hub_id in order:
 			need = needs[hub_id]
+			while need > 0 and trains and spare:
+				trip = self._train_trip(trains, spare, hub_id)
+				if trip is None:
+					break
+				_, idx, source = trip
+				train = trains[idx]
+				room = int(getattr(train, "suplyCapacity", 0) or 0) - int(getattr(train, "suply", 0) or 0)
+				assignment = self._create_train_assignment_for_plan(train, source, hub_id, min(room, spare[source]))
+				if assignment is None:
+					break
+				trains.pop(idx)
+				spare[source] -= assignment["target_amount"]
+				if spare[source] <= 0:
+					spare.pop(source)
+				need -= assignment["target_amount"]
+				self.ship_shortfall = max(0, self.ship_shortfall - assignment["target_amount"])
 			while need > 0 and tfs:
 				trip = self._best_ship_trip(tfs, spare, hub_id)
 				if trip is None:
@@ -251,6 +290,9 @@ class ShipLogisticsMixin:
 					spare[source] -= take
 					need -= take
 		tfs = self._available_cargo_tfs()
+		trains = self._available_trains_for_planning()
+		# Not from a source a free train could bring it from by rail: the trains go first.
+		spare = {p: v for p, v in spare.items() if v > 0 and self._train_trip(trains, {p: v}, hub_id) is None}
 		while need > 0 and tfs:
 			trip = self._best_ship_trip(tfs, {p: v for p, v in spare.items() if v > 0}, hub_id)
 			if trip is None:

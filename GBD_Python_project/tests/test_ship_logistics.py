@@ -150,6 +150,70 @@ def test_the_planner_ships_supply_to_a_hub_on_the_water(sim):
     assert province(sim, 94).suply == stock - order["delivered_amount"]
 
 
+HUB = 2   # Colonia: the cargo ship reaches it from Montevideo; the rails don't (patched in below)
+
+
+def _uruguayan_cargo(sim, need, rails=True, monkeypatch=None):
+    """A cargo task force for Uruguay's planner, Montevideo with supply to spare and a hub at
+    Colonia wanting need. rails: lay a line from Montevideo to Colonia (monkeypatch)."""
+    command_navy(sim)
+    tf = cargo_tf(sim)
+    tf.automatic = True
+    manager = sim._get_logistics_manager("URU")
+    if rails:
+        monkeypatch.setattr(manager, "_rail_path_exists", lambda a, b: {a, b} <= {1, HUB})
+    sim.set_logistics_hub("URU", HUB)
+    colonia = province(sim, HUB)
+    colonia.suply = 0
+    colonia.set_target_suply(need)
+    province(sim, 1).suply = 200000
+    trains = manager._available_trains_for_planning()
+    assert trains and all(t.location == 1 for t in trains)
+    return tf, manager, trains
+
+
+def _train_orders(manager):
+    return [a for a in manager.manual_train_assignments if a["destination_province_id"] == HUB]
+
+
+def test_a_free_train_goes_before_a_ship(sim, monkeypatch):
+    tf, manager, trains = _uruguayan_cargo(sim, 1000, monkeypatch=monkeypatch)
+    manager._plan_ship_refills(trains)
+    assert manager.ship_order_of(tf.id) is None
+    order, = _train_orders(manager)
+    assert order["source_province_id"] == 1 and order["target_amount"] > 0
+    assert manager.ship_shortfall == 0
+
+
+def test_a_ship_sails_when_the_trains_are_busy(sim, monkeypatch):
+    tf, manager, _ = _uruguayan_cargo(sim, 1000, monkeypatch=monkeypatch)
+    manager._plan_ship_refills([])                          # every train has an order
+    order = manager.ship_order_of(tf.id)
+    assert order is not None and order["source_province_id"] == 1 and order["destination_province_id"] == HUB
+
+
+def test_a_ship_sails_where_the_rails_dont_reach(sim):
+    tf, manager, trains = _uruguayan_cargo(sim, 1000, rails=False)
+    manager._plan_ship_refills(trains)
+    assert manager.ship_order_of(tf.id) is not None and not _train_orders(manager)
+
+
+def test_a_ship_carries_what_the_free_trains_cannot(sim, monkeypatch):
+    tf, manager, trains = _uruguayan_cargo(sim, 10 ** 6, monkeypatch=monkeypatch)
+    room = sum(t.suplyCapacity - t.suply for t in trains)
+    manager._plan_ship_refills(trains)
+    assert not trains                                       # every free train took a load first
+    assert sum(a["target_amount"] for a in _train_orders(manager)) == room
+    assert manager.ship_order_of(tf.id) is not None         # and the ship the rest
+
+
+def test_the_daily_planner_uses_the_trains_and_leaves_the_ship_in_port(sim, monkeypatch):
+    tf, manager, _ = _uruguayan_cargo(sim, 1000, monkeypatch=monkeypatch)
+    manager._generate_province_target_requests()
+    manager._run_daily_logistics_planner()
+    assert manager.ship_order_of(tf.id) is None and _train_orders(manager)
+
+
 def test_the_planner_ships_ammo_where_the_trains_dont(sim):
     tf, manager = _argentine_cargo(sim)
     province(sim, 94).ammo_depot = 5000

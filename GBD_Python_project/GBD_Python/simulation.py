@@ -3577,7 +3577,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		reserved_stock = self._available_hub_stockpiles_for_planning()
 		logistics_stock = self._logistics_stock_snapshot()
 		train_created = self._plan_hub_refills(available_hubs, available_trains, reserved_stock)
-		ship_created = self._plan_ship_refills()
+		ship_created = self._plan_ship_refills(available_trains)
 		logistics_created = 0
 
 		# Units first: the player's priority list, then whoever runs out soonest.
