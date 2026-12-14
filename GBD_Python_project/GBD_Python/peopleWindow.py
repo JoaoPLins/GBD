@@ -80,6 +80,16 @@ class PeopleWindow(LogisticsWindow):
         if not self.open:
             self.toggle()
 
+    def show_person(self, person_id) -> None:
+        """Open on someone's card, with the list on Everyone and scrolled to them if they're in it."""
+        self.set_filter("all")
+        self.select(person_id)
+        ids = [p.id for p in self.listed_people()]
+        if person_id in ids:
+            self._scroll["people_list"] = max(0, ids.index(person_id) - 3)
+        if not self.open:
+            self.toggle()
+
     def set_filter(self, name) -> None:
         self.filter = name
         self._scroll["people_list"] = 0

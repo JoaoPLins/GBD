@@ -92,6 +92,7 @@ class Graphics:
         self.industry_window = IndustryWindow(self)
         self.politics_window = PoliticsWindow(self)
         self.people_window = PeopleWindow(self)
+        self._person_links: list = []
         self.event_window = EventWindow(self)
         self.hq_window = HQWindow(self)
         self.battle_panel = BattlePanel(self)
@@ -970,7 +971,7 @@ class Graphics:
             f"Nation: {tf.nation}",
             f"{'In port at' if not navy.is_water(tf.location) else 'At sea off'} {place}",
             f"Status: {tf.label()}",
-            f"Commander: {navy.person_name(navy.commander_id(tf))}",
+            ("Commander: ", navy.commander_id(tf), navy.person_name(navy.commander_id(tf))),
             f"Speed {navy.tf_speed(tf):.0f} kn   Draft {navy.tf_draft(tf):g} m",
         ]
         if not navy.is_water(tf.location):
@@ -1042,8 +1043,41 @@ class Graphics:
             lines.append(f"     crew {ship.current_crew}/{ship.crew}  coal {ship.fuel:.0f}/{ship.fuelCapacity}  "
                          f"food {ship.supply}")
         for line in lines:
-            blit_fitted_text(line, y)
+            if isinstance(line, tuple):  # (label, person id, name): the name links to the People window
+                self._draw_person_link(line[0], line[1], line[2], panel_x, y, content_w)
+            else:
+                blit_fitted_text(line, y)
             y += line_h
+
+    # --- Names that open the People window ----------------------------------
+
+    PERSON_LINK_COLOR = (236, 200, 96)
+
+    def _draw_person_link(self, label: str, person_id, name: str, x: int, y: int, max_w: int) -> None:
+        """Draw "label name"; the name is gold, underlined under the mouse, and opens the People window."""
+        font = self.ui_font
+        label_surface = font.render(label, True, theme.PANEL_TEXT)
+        self.screen.blit(label_surface, (x, y))
+        name_x = x + label_surface.get_width()
+        if not person_id:
+            self.screen.blit(font.render(self._fit_text_with_font(font, name, max_w - (name_x - x)), True,
+                                         theme.PANEL_TEXT), (name_x, y))
+            return
+        name_surface = font.render(self._fit_text_with_font(font, name, max_w - (name_x - x)), True,
+                                   self.PERSON_LINK_COLOR)
+        rect = name_surface.get_rect(topleft=(name_x, y))
+        self.screen.blit(name_surface, rect)
+        if rect.collidepoint(pygame.mouse.get_pos()):
+            pygame.draw.line(self.screen, self.PERSON_LINK_COLOR, (rect.left, rect.bottom - 1), (rect.right, rect.bottom - 1))
+        self._person_links.append((rect, person_id))
+
+    def handle_person_link_click(self, sx: int, sy: int) -> bool:
+        """A click on a linked name opens the People window on that person."""
+        for rect, person_id in self._person_links:
+            if rect.collidepoint(sx, sy):
+                self.people_window.show_person(person_id)
+                return True
+        return False
 
     def _get_unit_screen_position(self, unit):
         """Get the screen position of a unit based on its location (province ID)."""
@@ -2136,6 +2170,7 @@ class Graphics:
 
     def _draw_ui_overlay(self) -> None:
         """Draw top UI bar and simulation time text above map layers."""
+        self._person_links = []  # (rect, person id) of names drawn this frame
         screen_w, screen_h = self.screen.get_size()
         bar_w = self.panel_width
         bar_x = max(0, screen_w - bar_w)
@@ -2262,7 +2297,8 @@ class Graphics:
             data_y = panel_y + preview_size + 6
             sim = self.game.simulation
             blit_fitted_text(f"Unit: {unit.id}   Needs a {rank_name(sim.required_rank(unit))}", data_y)
-            blit_fitted_text(f"Leader: {self._unit_leader_name(unit)}", data_y + line_h)
+            self._draw_person_link("Leader: ", getattr(unit, "leader_id", 0) or 0, self._unit_leader_name(unit),
+                                   content_x, data_y + line_h, content_w)
             blit_fitted_text(f"Nation: {unit.nation}", data_y + (line_h * 2))
             blit_fitted_text(f"Prov: {unit.location}", data_y + (line_h * 3))
             blit_fitted_text(f"Home: {getattr(unit, 'home', '-')}", data_y + (line_h * 4))

@@ -594,6 +594,9 @@ class Game:
                     if event.button == 1:
                         creation_window.handle_click(*event.pos)
                     continue
+                if event.button == 1 and self.graphics.handle_person_link_click(*event.pos):
+                    self._drag_select_active = False
+                    continue
                 sea_battle_window = self.graphics.naval_battle_window
                 if event.button == 1 and sea_battle_window.handle_click(*event.pos):
                     continue
