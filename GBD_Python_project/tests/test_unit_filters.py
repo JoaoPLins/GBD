@@ -40,3 +40,19 @@ def test_each_filter_hides_its_units():
 
     graphics.toggle_unit_filter("all")
     assert not graphics.unit_filters
+
+
+def test_clicking_through_a_stack_skips_hidden_units():
+    """Cycling the units of a province (a second click) passes over the ones the filters hide."""
+    graphics = build_graphics()
+    stack = [SimpleNamespace(id=i, type=t, location=1) for i, t in ((1, 1), (2, 6), (3, 1))]
+    by_id = {u.id: u for u in stack}
+    graphics.game = SimpleNamespace(armies={"a": SimpleNamespace(get_all_units=lambda: stack, get_unit=by_id.get)})
+    graphics._is_unit_visible_to_player = lambda u: True
+    graphics.toggle_unit_filter("militia")
+    seen = []
+    current = stack[0]
+    for _ in range(4):
+        current = graphics.get_next_visible_unit_in_province(current.id)
+        seen.append(current.id)
+    assert seen == [3, 1, 3, 1]

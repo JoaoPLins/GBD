@@ -1146,6 +1146,15 @@ class PoliticsManager(Saveable):
             return 0
         return max(0, CHARACTER_ACTIONS[action]["cooldown"] - (self._today() - last))
 
+    def same_country(self, a, b):
+        """Are they of the same country (a state counts with its nation: Rio Grande do Sul with Brazil)?
+        Character actions work only on our own people; others can be looked at from a name link."""
+        sim = self.simulation
+        root = getattr(sim, "_get_root_nation_tag", None) if sim is not None else None
+        if root is None:
+            return a.nation == b.nation
+        return root(a.nation) == root(b.nation)
+
     def action_available(self, action, actor, target):
         """(can do it, why not)."""
         if action not in CHARACTER_ACTIONS:
@@ -1156,6 +1165,8 @@ class PoliticsManager(Saveable):
             return False, "They are dead."
         if target.age < ADULT_AGE:
             return False, "Too young for politics."
+        if not self.same_country(actor, target):
+            return False, "Not one of our people: we can only look."
         if action == "convert":
             if not actor.party or target.party == actor.party:
                 return False, "Already in your party."

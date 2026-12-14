@@ -2004,7 +2004,7 @@ class Graphics:
             for unit in army.get_all_units():
                 if getattr(unit, "location", None) != province_id:
                     continue
-                if not self._is_unit_visible_to_player(unit):
+                if not self._is_unit_visible_to_player(unit) or self._unit_hidden_by_filter(unit):
                     continue
                 same_province_units.append(unit)
 

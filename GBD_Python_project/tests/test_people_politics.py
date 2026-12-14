@@ -244,3 +244,23 @@ def test_lobbying_moves_the_balance(sim):
     player.influence_points = 60
     assert quiet(politics.campaign, player).success
     assert uru.balance == -4.0 and player.influence_points == 10       # Colorados are the left end
+
+
+def test_character_actions_work_only_on_our_own_people(sim):
+    """A name link can open anyone's card, but the actions are for our own nation's people."""
+    politics = sim.politics
+    player = funded(sim)
+    argentine = next(p for p in sim.people_manager.people_list[1:]
+                     if p is not None and p.alive and p.nation == "ARG" and p.age >= 18)
+    for action in ("talk", "approach", "convert", "recruit"):
+        ok, why = politics.action_available(action, player, argentine)
+        assert not ok and "our people" in why
+    before = (player.action_points, player.influence_points)
+    assert not quiet(politics.do_action, "talk", player, argentine).success
+    assert (player.action_points, player.influence_points) == before        # nothing spent
+    gaucho = next(p for p in sim.people_manager.people_list[1:]
+                  if p is not None and p.alive and p.nation == "RGS" and p.age >= 18)
+    brazilian = next(p for p in sim.people_manager.people_list[1:]
+                     if p is not None and p.alive and p.nation == "BRA" and p.age >= 18)
+    assert politics.same_country(gaucho, brazilian)                           # a state counts with its nation
+    assert politics.action_available("talk", player, blanco(sim))[0]          # our own opposition still can
