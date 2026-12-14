@@ -274,7 +274,10 @@ class NavyCommandMixin:
         return True, f"{self.person_name(person.id)} is promoted.{self._backlash_note(angry)}"
 
     def captain_candidates(self, ship):
-        """Naval officers of its nation who could take the ship: ranked high enough, not at sea elsewhere."""
+        """Naval officers of its nation who could take the ship: ranked high enough, not at sea elsewhere.
+        Merchant ships have their own masters: the navy puts a captain aboard only by requisitioning them."""
+        if getattr(ship, "civilian", False):
+            return []
         needed = captain_rank(ship.crew)
         return [p for rank, people in self.naval_officers(ship.nation) if rank is not None for p in people
                 if p.id != ship.captain_id and int(getattr(p, "navy_rank", 0) or 0) >= needed
