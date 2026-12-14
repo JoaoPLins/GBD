@@ -234,6 +234,33 @@ def test_the_naval_academy_takes_young_men_of_the_ports_and_commissions_them_at_
     assert nv._recruit(cadet.nation, [1]) is cadet          # first in line for a post
 
 
+def test_a_newborn_has_a_naval_skill(sim):
+    child = quiet(sim.people_manager.born_new_person_, 1, "URU", 1)
+    assert child.skill_navy == people_module.naval_skill(child) and 0 <= child.skill_navy <= 100
+
+
+def test_naval_cadets_learn_seamanship_and_politics_every_month(sim):
+    nv = sim.navy
+    cadet = next(p for p in sim.people_manager.people_list[1:] if p is not None and nv.is_naval_cadet(p))
+    cadet.age = command.CADET_AGE
+    cadet.skill_navy, cadet.skill_politics = 20, 20
+    civilian = next(p for p in sim.people_manager.people_list[1:]
+                    if p is not None and p.type == 1 and not p.job and p.age >= 18)
+    before = civilian.skill_navy
+    months = 24
+    for month in range(months):
+        sim.current_month = month % 12 + 1
+        sim.current_year = 1904 + month // 12
+        nv.academy_tick()
+    low, high = command.CADET_NAVY_GAIN
+    assert 20 + low * months < cadet.skill_navy < 20 + high * months        # every month, more on some
+    assert 20 < cadet.skill_politics < 20 + months
+    assert civilian.skill_navy == before                                     # only the academy teaches it
+    cadet.skill_navy = 100
+    nv.academy_tick()
+    assert cadet.skill_navy == 100
+
+
 def test_a_civilian_can_buy_a_naval_commission(sim):
     nv = sim.navy
     me = player(sim)

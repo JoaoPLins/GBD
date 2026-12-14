@@ -66,6 +66,8 @@ NAVAL_CADET_SHARE = 0.3     # of the young officer class of a port province who 
 CADET_AGE = 14
 ADULT_AGE = 18
 CADET_TITLE = "Naval cadet"
+CADET_NAVY_GAIN = (1, 2)    # naval skill a cadet gains a month: 1, or 2 on a good month (half the months)
+CADET_POLITICS_CHANCE = 0.4 # and a political point in this share of the months (the wardroom and its patrons)
 NAVY_COMMISSION_IP = 20      # a civilian's commission into the navy (x OUTSIDE_PROMOTE_FACTOR without control)
 COMMISSION_OPINION = -15     # what the naval officers think of someone who bought their way in
 BRIGADE_WEAPON_TYPES = (1, 5)   # rifles and shotguns arm a landing party
@@ -645,6 +647,7 @@ class NavyPeopleMixin:
             if person is None or not getattr(person, "alive", False) or person.Personality == 0:
                 continue
             if self.is_naval_cadet(person):
+                self._train_cadet(person)
                 if person.age >= ADULT_AGE:
                     person.navy_rank = 0
                     person.title = rank_name(0)
@@ -660,6 +663,16 @@ class NavyPeopleMixin:
                 person.navy_rank = None
                 person.title = CADET_TITLE
                 person.Unit = ""
+
+    def _train_cadet(self, person):
+        """A month at the academy: naval skill, and some politics. Rolled on the cadet's own seed
+        for the month, so it takes nothing from the game's random numbers."""
+        sim = self.sim
+        roll = random.Random(f"cadet-{person.id}-{getattr(sim, 'current_year', 0)}-{getattr(sim, 'current_month', 0)}")
+        low, high = CADET_NAVY_GAIN
+        person.skill_navy = min(100, int(person.skill_navy) + (high if roll.random() < 0.5 else low))
+        if roll.random() < CADET_POLITICS_CHANCE:
+            person.skill_politics = min(100, int(person.skill_politics) + 1)
 
     @staticmethod
     def is_naval_cadet(person):
