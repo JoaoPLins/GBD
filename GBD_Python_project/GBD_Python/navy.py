@@ -71,6 +71,7 @@ import shipDesign as design
 from gamePaths import DATA_DIR
 from navalBombard import BombardMixin, BOMBARD_STANCES, STAND_OFF
 from navalCombat import SurfaceMixin, NavalBattle  # noqa: F401  (NavalBattle: saved with the navy)
+from navyCommand import NavyCommandMixin
 from savegame import Saveable
 
 DEFAULT_SHIPS_JSON = DATA_DIR / "starting_ships.json"
@@ -393,7 +394,7 @@ class NavalHQ(Saveable):
         self.staff = []                    # person ids
 
 
-class NavyManager(SurfaceMixin, BombardMixin, Saveable):
+class NavyManager(NavyCommandMixin, SurfaceMixin, BombardMixin, Saveable):
     SAVE_KIND = "navy"
     NOT_SAVED = {"_areas": "map area of each province, worked out from the static polygons on demand"}
 
@@ -786,9 +787,6 @@ class NavyManager(SurfaceMixin, BombardMixin, Saveable):
             if ship.captain_id == person_id or person_id in ship.officers:
                 return ship
         return None
-
-    def player_commands(self, thing):
-        return thing is not None and thing.nation == self.sim.player_nation
 
     def tf_ships(self, tf):
         return [self.ships[s] for s in tf.ship_ids if s in self.ships]
@@ -1266,12 +1264,11 @@ class NavyManager(SurfaceMixin, BombardMixin, Saveable):
     def ai_form_surface(self):
         """At war with a nation that has ships, the AI puts the free warships in each of its own
         ports into a surface combat task force (which then hunts)."""
-        player = self._root(getattr(self.sim, "player_nation", None))
         armed = {self._root(s.nation) for s in self.ships.values() if s.status != INTERNED}
         groups = {}
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
             root = self._root(ship.nation)
-            if (root == player or ship.tf_id or ship.status != DOCKED or not is_warship(ship) or ship.guns <= 0
+            if (not self.ai_runs(ship.nation) or ship.tf_id or ship.status != DOCKED or not is_warship(ship) or ship.guns <= 0
                     or not ship.can_sail() or self.port_standing(ship.nation, ship.location) != HOME):
                 continue
             if not any(self.sim.at_war(root, other) for other in sorted(armed) if other != root):
@@ -1285,15 +1282,15 @@ class NavyManager(SurfaceMixin, BombardMixin, Saveable):
     def ai_form_cargo(self):
         """The AI puts its free cargo ships lying in its own ports into cargo task forces, so
         its logistics planner can use them."""
-        player = getattr(self.sim, "player_nation", None)
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
-            if (ship.kind == CARGO_SHIP and ship.nation != player and not ship.tf_id and ship.status == DOCKED
+            if (ship.kind == CARGO_SHIP and self.ai_runs(ship.nation) and not ship.tf_id and ship.status == DOCKED
                     and self.port_standing(ship.nation, ship.location) == HOME and ship.can_sail()):
                 self.form_task_force([ship.id], "cargo")
 
     def daily_tick(self):
         self.ai_form_cargo()
         self.ai_form_surface()
+        self.ai_bombard()
         self._daily_ships()
         self.fill_posts()
 
@@ -1335,7 +1332,7 @@ class NavyManager(SurfaceMixin, BombardMixin, Saveable):
     def commander_skill(self, tf):
         """The commander's skill (the army skill stands in until people have a naval one)."""
         person = self.sim.people_manager.get_person(self.commander_id(tf) or 0)
-        return int(getattr(person, "skill_navy", getattr(person, "skill_army", 0)) or 0) if person else 0
+        return int(getattr(person, "skill_navy", 0) or 0) if person else 0
 
     def tf_spotting(self, tf, ashore=False):
         """A task force's eyes: its best spotting gear, its commander's skill, its number of ships
@@ -1508,6 +1505,9 @@ class NavyManager(SurfaceMixin, BombardMixin, Saveable):
                     break
                 self._post(person, 0, f"ship:{ship.id}")
                 ship.officers.append(person.id)
+        posted = [p for p in self.sim.people_manager.people_list[1:]
+                  if p is not None and getattr(p, "job", 0) == NAVY_JOB and getattr(p, "alive", False)]
+        self._join_navy_faction(posted)
 
     def _recruit(self, nation, homes, best=False):
         """An unassigned adult of the nation: from these provinces first, then its ports,
@@ -1525,7 +1525,7 @@ class NavyManager(SurfaceMixin, BombardMixin, Saveable):
             return None
         def order(p):
             here = (0 if p.home in homes else 1 if self.is_port(p.home) else 2) + (0 if p.nation == nation else 3)
-            seniority = -(p.age + p.skill_army / 4) if best else p.age
+            seniority = -(p.age + p.skill_navy / 2) if best else p.age
             return (here, seniority, p.id)
         return min(pool, key=order)
 

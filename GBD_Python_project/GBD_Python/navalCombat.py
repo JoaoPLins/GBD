@@ -334,7 +334,7 @@ class SurfaceMixin:
             return BREAK
         person = self.side_commander(battle, side)
         personality = self.personality_of(person)
-        skill = int(getattr(person, "skill_army", 0) or 0) if person else 0
+        skill = int(getattr(person, "skill_navy", 0) or 0) if person else 0
         odds = sum(self.ship_power(s) for s in ours) / max(1.0, sum(self.ship_power(s) for s in theirs))
         if skill < 30:
             odds *= random.uniform(0.7, 1.3)          # a poor commander misjudges
@@ -393,7 +393,7 @@ class SurfaceMixin:
     def order_intent(self, battle_id, intent):
         """The player's intent for their side (None: leave it to the commander). (ok, message)."""
         battle = self.battles.get(str(battle_id))
-        side = self.player_side(battle) if battle is not None else None
+        side = self.player_command_side(battle) if battle is not None else None
         if battle is None or not battle.active or side is None:
             return False, "No battle of ours there."
         if intent is not None and intent not in INTENT_LABELS:
@@ -411,6 +411,8 @@ class SurfaceMixin:
         battle = self.battle_of(tf) if tf is not None else None
         if battle is None:
             return False, "It is in no battle."
+        if not self.player_commands(ship):
+            return False, f"The {ship.name} is not ours to command."
         rec = battle.ships.get(ship.id)
         if rec is None or rec["state"] != LINE:
             return False, f"The {ship.name} is not in the line."
@@ -515,7 +517,7 @@ class SurfaceMixin:
         if not ships:
             return 0.0
         person = self.side_commander(battle, side)
-        skill = int(getattr(person, "skill_army", 0) or 0) if person else 0
+        skill = int(getattr(person, "skill_navy", 0) or 0) if person else 0
         crews = sum(min(1.0, s.current_crew / max(1, s.crew)) * s.moral / 100 for s in ships) / len(ships)
         speed = min(self.ship_knots(s, battle.ships[s.id]) for s in ships)
         foes = self.side_ships(battle, other(side))
@@ -904,7 +906,7 @@ class SurfaceMixin:
 
     def _disobedience_events(self, battle):
         """The player's captains who disobeyed: an event each, offering a court-martial."""
-        side = self.player_side(battle)
+        side = self.player_command_side(battle)
         events = getattr(self.sim, "events", None)
         if side is None or events is None or battle.reported:
             return
@@ -1031,7 +1033,7 @@ class SurfaceMixin:
         if wreck["rescuer"] in self.task_forces:
             return
         root = self._root(wreck["nation"])
-        if root == self._root(getattr(self.sim, "player_nation", None)):
+        if root == self._root(getattr(self.sim, "player_nation", None)) and self.player_controls_navy():
             if not wreck["told"]:
                 wreck["told"] = True
                 self._tell(wreck["nation"], f"Survivors of the {wreck['ship']} are in the water off "

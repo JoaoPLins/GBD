@@ -2241,6 +2241,8 @@ class Simulation(threading.Thread, Saveable):
 
 			for unit in defecting:
 				self.transfer_unit(unit, rebel_tag)
+			navy = getattr(self, "navy", None)
+			ships = navy.rising_ships(nation_tag, rebel_tag, party_id, rebel_leader, head_of_state) if navy else []
 
 			# 3. The rising: a headquarters for the leader and volunteers in every rebel province.
 			raised = self._raise_rebels(rebel_tag, party_id, rebel_leader, rebel_provinces, politics.rising_rate)
@@ -2255,7 +2257,8 @@ class Simulation(threading.Thread, Saveable):
 			if getattr(self, "diplomacy", None) is not None:
 				self.diplomacy.note_start(war)
 			self.politics.add_log(nation_tag, f"Civil war! The {party.short} rise: {len(rebel_provinces)} provinces, "
-										  f"{len(defecting)} units go over and {raised} volunteers take up arms.")
+										  f"{len(defecting)} units go over and {raised} volunteers take up arms."
+										  + (f" {len(ships)} ships go over with them." if ships else ""))
 			return war
 
 	def _raise_rebels(self, rebel_tag, party_id, rebel_leader, rebel_provinces, rising_rate):

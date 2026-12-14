@@ -223,7 +223,7 @@ def test_fire_control_and_the_captain_aim_the_shore_guns(sim):
     aim = nv.ship_aim(ship)
     ship.fire_control = 2
     assert nv.ship_aim(ship) > aim
-    captain.skill_army = 0
+    captain.skill_navy = 0
     low = nv.ship_aim(ship)
-    captain.skill_army = 100
+    captain.skill_navy = 100
     assert nv.ship_aim(ship) > low

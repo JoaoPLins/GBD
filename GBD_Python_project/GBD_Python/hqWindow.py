@@ -379,7 +379,8 @@ class HQWindow(LogisticsWindow):
             party = nation.extra["party_id"]
         groups = {}
         for person in sim.people_manager.people_list[1:]:
-            if person is None or not person.alive or person.type != 1 or person.nation not in tags:
+            if (person is None or not person.alive or person.type != 1 or person.nation not in tags
+                    or getattr(person, "job", 0) == 6):     # naval officers: the Navy window
                 continue
             if party and person.party != party:
                 continue

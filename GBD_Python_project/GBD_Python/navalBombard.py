@@ -284,7 +284,7 @@ class BombardMixin:
 
     def captain_skill(self, ship):
         person = self.sim.people_manager.get_person(getattr(ship, "captain_id", 0) or 0)
-        return int(getattr(person, "skill_navy", getattr(person, "skill_army", 0)) or 0) if person else 0
+        return int(getattr(person, "skill_navy", 0) or 0) if person else 0
 
     def ship_aim(self, ship):
         """How well a ship lays its guns: fire control, lookouts, systems and the captain's skill."""

@@ -128,7 +128,7 @@ class NavalBattleWindow(LogisticsWindow):
                        f"wants {battle.pref[side]:,.0f} yd  -  commander {name}", (x, y), theme.PANEL_TEXT,
                        width=rect.width - 2 * pad)
             y += line_h + 2
-        if battle.active and navy.player_side(battle) is not None:
+        if battle.active and navy.player_command_side(battle) is not None:
             bx = x
             font = self.graphics.ui_font
             for intent, text in ((None, "Commander decides"), (nc.ENGAGE, "Engage"), (nc.HOLD, "Hold the range"),
@@ -140,6 +140,9 @@ class NavalBattleWindow(LogisticsWindow):
                 bx += w + 6
             if self.message:
                 self._text(self.message, (bx + 8, y + 5), GOOD if self.message_ok else BAD, width=rect.right - bx - 20)
+            y += line_h + 12
+        elif battle.active and navy.player_side(battle) is not None:
+            self._text(navy.navy_control_text()[1], (x, y + 4), theme.PANEL_TEXT_DIM, width=rect.width - 2 * pad)
             y += line_h + 12
         inner = pygame.Rect(rect.left + pad, y, rect.width - 2 * pad, rect.bottom - y - pad)
         log_h = max(line_h * 5, int(inner.height * 0.28))
@@ -158,7 +161,7 @@ class NavalBattleWindow(LogisticsWindow):
         widths = [int(area.width * f) for f in fractions]
         widths.append(area.width - sum(widths))
         rows = []
-        commands = ours and battle.active and navy.player_side(battle) == side
+        commands = ours and battle.active and navy.player_command_side(battle) == side
         foes = navy.side_ships(battle, nc.other(side))
         for ship_id, rec in records:
             ship = navy.ships.get(ship_id)

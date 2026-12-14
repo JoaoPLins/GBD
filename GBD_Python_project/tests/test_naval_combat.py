@@ -6,7 +6,7 @@ import random
 import navalCombat as nc
 import navy
 import shipDesign as design
-from test_navy import form
+from test_navy import command_navy, form
 from test_simulation_logistics import sim  # noqa: F401  (fixture)
 
 
@@ -210,6 +210,7 @@ def test_a_badly_hit_ship_pulls_out_and_escapes_out_of_sight(sim):
 
 def test_a_captain_may_refuse_to_withdraw_and_face_a_court_martial(sim, monkeypatch):
     nv = sim.navy
+    command_navy(sim)
     a, b = meeting(sim)
     sim.current_hour = 10
     battle = nv._open_battle(a, b)
@@ -225,7 +226,7 @@ def test_a_captain_may_refuse_to_withdraw_and_face_a_court_martial(sim, monkeypa
             rec["state"] = nc.SUNK
     nv._check_end(battle)
     assert not battle.active
-    event = next(e for e in sim.events.pending if e.event.id.startswith("naval_disobey"))
+    event = next(e for e in sim.events.pending if e.event.id == f"naval_disobey_{battle.id}_{captain.id}")
     sim.events.pending.remove(event)
     sim.events.pending.insert(0, event)
     with contextlib.redirect_stdout(io.StringIO()):
@@ -313,6 +314,7 @@ def test_the_ai_puts_its_warships_to_sea_at_war(sim, monkeypatch):
     nv = sim.navy
     roots = {"ARG", "URU"}
     monkeypatch.setattr(sim, "at_war", lambda a, b: {nv._root(a), nv._root(b)} == roots)
+    command_navy(sim)
     nv.ai_form_surface()
     argentine = [t for t in nv.task_forces.values() if t.nation == "ARG"]
     assert argentine and all(t.mission == "surface" for t in argentine)
@@ -321,6 +323,7 @@ def test_the_ai_puts_its_warships_to_sea_at_war(sim, monkeypatch):
 
 def test_the_player_signals_and_the_battle_window_orders(sim):
     nv = sim.navy
+    command_navy(sim)
     a, b = meeting(sim)
     sim.current_hour = 10
     battle = nv._open_battle(a, b)

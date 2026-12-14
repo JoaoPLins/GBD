@@ -1,7 +1,7 @@
 """Ports (level, berths, anchoring) and the cargo mission: cargo task forces in the logistics
 system (shipLogistics.py) and worked by hand in port."""
 import navy
-from test_navy import form, sail
+from test_navy import command_navy, form, sail
 from test_simulation_logistics import sim  # noqa: F401  (fixture)
 
 
@@ -120,6 +120,7 @@ def _argentine_cargo(sim):
 
 
 def test_the_ai_puts_its_cargo_ships_in_task_forces_but_not_the_players(sim):
+    command_navy(sim)
     sim.navy.ai_form_cargo()
     assert sim.navy.ships["S19"].tf_id                 # Argentina's Chaco
     assert sim.navy.ships["S5"].tf_id is None          # the player's Rio Negro

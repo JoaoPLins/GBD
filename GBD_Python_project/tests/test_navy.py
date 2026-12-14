@@ -11,6 +11,14 @@ def sail(sim, hours):
         sim.navy.hourly_tick()
 
 
+def command_navy(sim):
+    """Put the player's faction at the head of Uruguay's navy, so the player commands its ships."""
+    chief = sim.navy.navy_chief("URU")
+    chief.faction = sim.people_manager.get_player().faction
+    assert sim.navy.player_controls_navy()
+    return chief
+
+
 def form(sim, ship_ids, mission="surface"):
     tf, text = sim.navy.form_task_force(ship_ids, mission)
     assert tf is not None, text
