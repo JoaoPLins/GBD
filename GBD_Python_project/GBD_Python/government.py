@@ -174,6 +174,7 @@ class GovernmentMixin:
                 }
                 self.hold_election(tag, house_key, first=True)
             self.form_cabinet(tag, start=True)
+            politics.last_target = self.balance_target(tag)
 
     def _year(self):
         sim = self.simulation
@@ -454,6 +455,12 @@ class GovernmentMixin:
             if person is not None:
                 politics.ministries[key] = person.id
 
+    def _president_tolerates(self, tag, politics, faction_id):
+        head = self._person(politics.head_of_state)
+        faction = self.factions.get(faction_id)
+        leader = self._person(faction.leader_id) if faction is not None else None
+        return head is None or leader is None or self.opinion(head, leader) >= CLAIM_BROKEN_OPINION
+
     def _claim_holds(self, tag, politics, key):
         """Does the faction with a claim to the ministry hold it, with the president's goodwill?"""
         spec = next((s for s in self.ministry_specs(tag) if s["key"] == key), {})
@@ -477,7 +484,11 @@ class GovernmentMixin:
             key = spec["key"]
             minister = self._person(politics.ministries.get(key, 0))
             if minister is None or not self._eligible(minister, tag, politics, parties):
-                person = self.best_minister(tag, key)
+                # The faction with a claim to it fills it first, while the president likes its leader.
+                claim = spec.get("affinity")
+                person = (self.best_minister(tag, key, faction=claim)
+                          if claim and self._president_tolerates(tag, politics, claim) else None)
+                person = person or self.best_minister(tag, key)
                 if person is not None:
                     self.appoint_minister(tag, key, person, "the post was empty")
         rng = random.Random(f"reshuffle-{tag}-{self._year()}-{self._month()}")

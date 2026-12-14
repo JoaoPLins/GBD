@@ -42,7 +42,7 @@
         206
       ],
       "side": "left",
-      "base_support": 60,
+      "base_support": 64,
       "rebel_tag": "",
       "rebel_name": ""
     },
@@ -57,7 +57,7 @@
         222
       ],
       "side": "right",
-      "base_support": 33,
+      "base_support": 28,
       "rebel_tag": "RAD",
       "rebel_name": "Radical Revolution",
       "abstains": true
@@ -73,7 +73,7 @@
         64
       ],
       "side": "right",
-      "base_support": 7,
+      "base_support": 8,
       "rebel_tag": "",
       "rebel_name": ""
     }
@@ -188,7 +188,7 @@
       ],
       "militancy": -10,
       "weights": {
-        "1": 4,
+        "1": 7,
         "3": 3,
         "5": 2
       },
@@ -222,7 +222,7 @@
       ],
       "militancy": 30,
       "weights": {
-        "1": 3,
+        "1": 1,
         "4": 3,
         "3": 2,
         "5": 1
@@ -384,8 +384,8 @@
       "tag": "ARG",
       "ruling_party": 3,
       "balance": -40,
-      "tension": 45,
-      "revolt_tension": 85,
+      "tension": 20,
+      "revolt_tension": 95,
       "rising_rate": 0.02,
       "player_faction": 0,
       "own_rolls": true,

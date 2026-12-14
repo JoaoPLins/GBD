@@ -16,7 +16,10 @@ Type DEBUG on first; the other commands only work in debug mode.
     PEACE [terms]  end your first war now, on these terms (release_prisoners enemy_surrenders
                    we_surrender amnesty power_sharing); none for a white peace
     DIP [on|off|auto]   who holds diplomacy: you, the government, or the rule (your faction
-                   must lead your party)
+                   must hold the foreign ministry)
+    GOV [nation]   the legislature (seats by house, next elections) and the cabinet
+    MINISTRY <key>   your faction takes a ministry now (war, navy, interior, economy, foreign)
+    ELECTION [nation]   elect every house of a nation now
     MORALE [nation] [value]   a nation's morale; with a value, set all its units to it
     AIPEACE        every AI at war weighs peace now (it does so weekly)
     DIPLOLOG [n] [nation]   the last n diplomacy attempts (default 20): talks, offers,
@@ -86,6 +89,9 @@ class DebugConsole:
             "PLAN": self.cmd_plan,
             "INCURSIONS": self.cmd_incursions,
             "SHIPS": self.cmd_ships,
+            "GOV": self.cmd_gov,
+            "MINISTRY": self.cmd_ministry,
+            "ELECTION": self.cmd_election,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -305,6 +311,49 @@ class DebugConsole:
         politics = self.sim.politics
         politics.debug_eye = self._switch(args, politics.debug_eye)
         self.write(f"Eye {'on: you see everything about everyone' if politics.debug_eye else 'off'}.", GOOD)
+
+    def _politics_tag(self, args):
+        politics = self.sim.politics
+        tag = politics.country_of(args[0].upper() if args else self.sim.player_nation)
+        return tag if tag in politics.nations else None
+
+    def cmd_gov(self, args):
+        politics = self.sim.politics
+        tag = self._politics_tag(args)
+        if tag is None:
+            self.write("That nation has no politics.", BAD)
+            return
+        state = politics.nations[tag]
+        self.write(f"{tag}: balance {state.balance:+.0f} (target {politics.balance_target(tag):+.0f}), "
+                   f"tension {state.tension:.0f}/{state.revolt_tension:.0f}", GOOD)
+        for key, house in sorted(state.houses.items()):
+            seats = ", ".join(f"{politics.party_name(p)} {n}" for p, n in house["seats"].items())
+            self.write(f"  {house['name']}: {seats} (of {house['total']}); next {house['next'][1]}/{house['next'][0]}")
+        for spec in politics.ministry_specs(tag):
+            minister = politics.minister(tag, spec["key"])
+            who = f"{minister.name} {minister.familyName} ({minister.id}, {politics.faction_name(minister.faction)})" \
+                if minister is not None else "vacant"
+            mine = " - yours" if politics.player_holds(spec["key"], tag) and politics.country_of(self.sim.player_nation) == tag else ""
+            self.write(f"  {spec['name']}: {who}{mine}")
+
+    def cmd_ministry(self, args):
+        if not args:
+            self.write("MINISTRY <war|navy|interior|economy|foreign>", BAD)
+            return
+        with self.sim.state_lock:
+            ok, text = self.sim.politics.give_player_ministry(args[0].lower())
+        self.write(text, GOOD if ok else BAD)
+
+    def cmd_election(self, args):
+        politics = self.sim.politics
+        tag = self._politics_tag(args)
+        if tag is None or not politics.nations[tag].houses:
+            self.write("That nation has no legislature.", BAD)
+            return
+        with self.sim.state_lock:
+            for key in sorted(politics.nations[tag].houses):
+                politics.hold_election(tag, key)
+        self.cmd_gov([tag])
 
     def cmd_act(self, args):
         self.show_act = self._switch(args, self.show_act)
