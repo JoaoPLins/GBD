@@ -27,7 +27,8 @@ The game is meant to be sandbox-like: scenarios are options, but wars and crises
 | Rivers         | Water types, ship draft (built), river supply with 1–2 ship types | Blockades, more ships                                               |
 | Commanders     | Stalling and refusal                                      | Own initiative, revolt, defection                                   |
 | Politics       | Parties, factions, balance of power, character actions; budget, goals, events, confidence | Family ties, Brazil's states and oligarchies |
-| Foreign powers | A few scripted events                                     | Europe, USA and neighbours as actors                                |
+| Economy        | Owners, taxes, army funds, buying vs requisitioning, trade beyond the map (built) | Construction points (COP), real foreign ships, blockades, AI buying abroad |
+| Foreign powers | A few scripted events; markets beyond the map (built)     | Europe, USA and neighbours as actors                                |
 | AI             | Simple war behaviour                                      | Peacetime decisions                                                 |
 | Map and UI     | Clean borders, zoomed-out start, one visual style         | New detailed map                                                    |
 | Other          | Save/load (built), nation selection if needed, working .exe | Manual, broad refactor                                              |
@@ -36,7 +37,7 @@ The game is meant to be sandbox-like: scenarios are options, but wars and crises
 
 ### Time
 
-One tick is one hour. Pause and several 3 speeds, maybe 4. 
+One tick is one hour. Pause and five speeds (keys 1-5: 1, 2, 3, 5 and 24 hours a second; 5 is a day a second, for waiting out a voyage or a month).
 
 ### Movement (mostly built)
 
@@ -97,6 +98,21 @@ Built in `diplomacy.py`, shown in the Diplomacy window (D). Data in `QgizFiles/n
 - Units at war march around neutral land and can't be ordered into it (the order is refused with a message); only units falling back cross a border. The war AI marches units on neutral land back home.
 - Neutral nations next to a battle guard the border: their AI sends units close by (militia included) to the provinces beside it, half the men fighting there, and brings them home a week after the last fight.
 - Debug console `INCURSIONS [n] [nation]`: troops on neutral land, clashes, border guards, pressure, interned men, and the incursion log (also in DIPLOLOG).
+
+### Economy
+
+Built in `economy.py` (`EconomyManager`), shown in the Economy window (E, `economyWindow.py`). Data in `QgizFiles/economy.json`. Nothing in it draws from `random` while the game runs.
+
+- Money is real money kept as whole points: one point is a Uruguayan gold peso of 1904, shown in each nation's currency (`money()`: pesos, pesos m/n, mil-réis, pounds...).
+- Everything is owned. Each building has `owner_id`: a person (estancias, civil, fuel and military industry, mines, warehouses, city commerce) or the state (0: ports, shipyards, army bases, forts, airbases). `charcter_id` stays the commander of a military building. Merchant ships have an `owner_id` too. At the start a province's private buildings go to its notables, politicians and engineers (by influence; the player owns nothing); a dead owner's property goes to an heir of the family, else another notable. People have `wealth`.
+- Daily, a thirtieth of a month at a time (the month's end only settles inheritance, the markets and requisition grudges, and closes the book `last_month`): a building makes its value (level x efficiency x health; half in a province with a battle, 75% occupied). The owner keeps the margin as profit and pays the profit tax to whoever controls the province; a state building brings in its value and costs its upkeep. Estancias send export goods (wool, hides, jerked beef, grain by nation) to the nearest own port they reach by land; the exporters pay the owner 60% of the price while the port's stores have room (2,000 t + 4,000 a Port level). Customs by head (half where cut off from the ports). The government spends 60% of each day's revenue, gives the army 30% and keeps the rest in the treasury. `run_month()` plays a month's days at once (tests).
+- The army's funds pay the soldiers daily (12 a man a month; reservists a quarter, militia half) and buy what it takes from private buildings, settled daily: supply (civil industry) and food (estancias) made in the province and not yet taken (`fresh_suply`, `fresh_food`, billed in `transfer_suply`/`take_food`), ammo from a works' stores (`take_ammo`) and equipment out of a military industry (`remove_equipment`). Supply brought in from elsewhere isn't billed again. With no money it is requisitioned: unpaid, and each owner gets "Requisitioned my goods" against the player (for AI nations they lose loyalty). Unpaid soldiers lose morale.
+- Foreign powers (`nations.json` type `offmap`, class `foreign`: Britain, France, Germany, Belgium, Italy, the United States, Chile, Paraguay) have no land, no AI and no logistics. They are markets (`markets`): what they pay for each good, their monthly demand (prices fall past it), coal, and the weapons they sell (`equipment.csv` rows made by them).
+- Trade beyond the map: a merchant ship (`civilian`) in an own port sails when its port (or another own port) holds a cargo worth it, or the army has weapons waiting abroad. It loads (export duty to the port's nation), sails, in a task force of its own (mission `trade`, named after the ship), a province at a time to the market's exit at the edge of the map (`exits`: 142 the Atlantic for Europe, 135 north for the USA, 140 south for Chile, 112 up the Paraná for Paraguay), and is then `ABROAD` (ship status 6, off the map) for the voyage there, a few days in port and the voyage back. Abroad it sells (the owner's profit), loads the ordered weapons and coal, and comes home (import duty on the coal, which goes to the port's `fuel`). Foreign lines carry what our ships leave: 1,500 t a Port level a month (a quay half that).
+- Merchants at sea are task forces like the navy's: they show on the map with their route, others spot them, and enemy surface forces hunt them. They never seek a fight; brought to battle they run. Sunk, the weapons aboard are lost (the order reads "lost"; orders not yet loaded wait for the next ship); taken as a prize, the ship is the captor's state's. Neither the player nor the navy orders or disbands them (they answer to their owners), and the Navy window doesn't list them.
+- Buy abroad (Economy window): weapons at their price (cost x 0.15 x the market's markup), paid at once from the army's funds; the next ship of the nation to that market brings them to its home port (else the capital).
+- Debug: `economy.log` keeps what happened (sales, voyages, orders).
+- Later: construction points (COP) and building, owners investing, foreign merchant ships on the map, blockades and raiders against trade, the AI buying abroad, wealth feeding influence and funding risings.
 
 ### Prisoners
 
@@ -230,6 +246,7 @@ If time runs short, cut river boats first, then the number of events _(proposed)
 - Manual assignments reject non-automatic trains.
 - Two tests fail on an outdated fake army.
 - Check that supply use during every hour of rest is intended.
+- The Falklands are not on the map: the repo's `provinces.geojson` (and its history) ends near 40°S. The QGIS project reads the layer from `C:/Users/jpmli/Documents/GBD_MapData.shp`, so they may be in that local copy.
 - Save/load: a save names its classes by module, so renaming a saved class or attribute breaks older saves; bump `SAVE_VERSION` when that happens (there is no migration yet). Camera, open windows and selection are not saved. There is no main menu yet, so a save can only be loaded into a running game (F9 or Load).
 
 

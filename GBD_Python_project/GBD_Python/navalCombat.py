@@ -198,7 +198,7 @@ class SurfaceMixin:
             return False
         if tf.mission == "surface":
             return True
-        if tf.mission in ("cargo", "transport"):
+        if tf.mission in ("cargo", "transport", "trade"):
             return False
         ours = sum(self.ship_power(s) for s in self.tf_ships(tf))
         theirs = sum(self.ship_power(s) for s in self.tf_ships(enemy)) or 1
@@ -328,7 +328,7 @@ class SurfaceMixin:
         if not ours or not theirs:
             return HOLD
         forces = [self.task_forces[i] for i in battle.tfs[side] if i in self.task_forces]
-        if forces and all(t.mission in ("cargo", "transport") for t in forces):
+        if forces and all(t.mission in ("cargo", "transport", "trade") for t in forces):
             return BREAK                              # a convoy runs
         if not any(self.has_shells_ship(s) for s in ours):
             return BREAK
@@ -766,6 +766,8 @@ class SurfaceMixin:
         return tf
 
     def _mission_for(self, ships):
+        if all(getattr(s, "civilian", False) for s in ships):
+            return "trade"                         # merchants that got away: still on their voyage
         kinds = {s.kind for s in ships}
         if "cargo_ship" in kinds:
             return "cargo"

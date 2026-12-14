@@ -88,8 +88,9 @@ HQ_STAFF = 2                # officers on a naval HQ's staff
 ADULT_AGE = 18
 
 DOCKED, AT_SEA, RAISING_STEAM, SAILING, INTERNED, ANCHORED = 0, 1, 2, 3, 4, 5
+ABROAD = 6                  # a merchant gone beyond the edge of the map to trade (economy.py)
 STATUS_LABELS = {DOCKED: "Docked", AT_SEA: "Idle at sea", RAISING_STEAM: "Raising steam", SAILING: "Sailing",
-                 INTERNED: "Interned", ANCHORED: "At anchor (no berth)"}
+                 INTERNED: "Interned", ANCHORED: "At anchor (no berth)", ABROAD: "Abroad (off the map)"}
 IN_PORT = (DOCKED, ANCHORED)
 STEAM_HOURS = 6             # a docked task force needs this long before it sails
 STEP_MILES = 60             # nautical miles across a water province, about
@@ -123,7 +124,12 @@ MISSIONS = {
                   "text": "Troop ships carrying men to a friendly port, warships as escort."},
     "invasion":  {"label": "Naval invasion", "needs": (TROOP_SHIP,), "warship": True,
                   "text": "Troop ships and warships to land men on a hostile shore."},
+    # A merchant ship on a voyage for its owner (economy.py): never formed by hand, takes no orders,
+    # runs from a fight.
+    "trade":     {"label": "Merchant voyage",
+                  "text": "A merchant ship trading for its owner: to a port, or to the edge of the map and beyond."},
 }
+TRADE = "trade"
 MISSION_ORDER = ("surface", "bombard", "raiding", "cargo", "transport", "invasion")
 
 IDLE_FUEL_SHARE = 0.15      # idle at sea, fires banked: this share of the top-speed coal an hour
@@ -245,6 +251,7 @@ class Ship(Saveable):
         self.captain_id = 0
         self.officers = []                 # person ids
         self.civilian = False              # merchant shipping: not the navy's until requisitioned
+        self.owner_id = 0                  # the person who owns a merchant ship (economy.py; 0: the state)
         self.recruiting = False            # signing on a new crew in port (after a mutiny)
         self.landed_unit = None            # the naval brigade its crew forms ashore (navyCommand.land_crew)
         self.tf_id = None                  # the task force it sails in
@@ -325,7 +332,7 @@ class Ship(Saveable):
                             ("spotEquipment", 1), ("fuelCapacity", 0), ("fuel", 0.0), ("displacement", 0),
                             ("keel", 0.0), ("design_id", None), ("belt", 0.0), ("deck", 0.0), ("turret", 0.0),
                             ("torpedoes", 0), ("fire_control", 1), ("landed_unit", None), ("civilian", False),
-                            ("recruiting", False)):
+                            ("recruiting", False), ("owner_id", 0)):
             if not hasattr(self, name):
                 setattr(self, name, value)
         if not hasattr(self, "size"):
@@ -940,6 +947,8 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
         tf = self.task_forces.get(str(tf_id))
         if tf is None:
             return False, "No such task force."
+        if tf.mission == TRADE:
+            return False, f"The {tf.name} is on a merchant voyage: it answers to its owner, not the navy."
         if self.is_water(tf.location):
             return False, f"{tf.name} is at sea: bring it into port to disband it."
         if tf.status != DOCKED:

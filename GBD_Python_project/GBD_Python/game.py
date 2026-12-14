@@ -137,6 +137,10 @@ class Game:
         if navy is not None and navy.player_messages:
             text = navy.player_messages.pop(0)
             self._message(text)
+            return
+        economy = getattr(self.simulation, "economy", None)
+        if economy is not None and economy.player_messages:
+            self._message(economy.player_messages.pop(0))
 
     def _message(self, text, error=False):
         menu = getattr(self.graphics, "save_menu", None)
@@ -214,7 +218,7 @@ class Game:
         graphics = self.graphics
         for name in ("logistics_window", "industry_window", "politics_window", "people_window",
                      "hq_window", "war_window", "diplomacy_window", "port_window", "ship_design_window",
-                     "naval_battle_window"):
+                     "naval_battle_window", "economy_window"):
             window = getattr(graphics, name, None)
             if window is not None and getattr(window, "open", False) and hasattr(window, "close"):
                 window.close()
@@ -588,6 +592,8 @@ class Game:
                         continue
                     if self.graphics.diplomacy_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.economy_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     if self.graphics.port_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     if self.graphics.ship_design_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
@@ -663,6 +669,11 @@ class Game:
                 if event.button == 1 and diplomacy_window.handle_click(*event.pos):
                     continue
                 if diplomacy_window.rect is not None and diplomacy_window.rect.collidepoint(event.pos):
+                    continue
+                economy_window = self.graphics.economy_window
+                if event.button == 1 and economy_window.handle_click(*event.pos):
+                    continue
+                if economy_window.rect is not None and economy_window.rect.collidepoint(event.pos):
                     continue
                 if self.graphics.battle_panel.blocks(event.pos):
                     continue
@@ -909,6 +920,10 @@ class Game:
                 if diplomacy_rect is not None and diplomacy_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
+                economy_rect = self.graphics.economy_window.rect
+                if economy_rect is not None and economy_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
                 design_rect = self.graphics.ship_design_window.rect
                 if design_rect is not None and design_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
@@ -1074,6 +1089,9 @@ class Game:
                 elif event.key == pygame.K_4:
                     self.simulation.set_speed(5.0)
                     print("Simulation speed set to 5.0x")
+                elif event.key == pygame.K_5:
+                    self.simulation.set_speed(24.0)
+                    print("Simulation speed set to 24.0x (a day a second)")
                 elif event.key == pygame.K_l:
                     self.graphics.logistics_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.logistics_window.open:
@@ -1102,6 +1120,10 @@ class Game:
                     self.graphics.diplomacy_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.diplomacy_window.open:
                     self.graphics.diplomacy_window.close()
+                elif event.key == pygame.K_e:
+                    self.graphics.economy_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.economy_window.open:
+                    self.graphics.economy_window.close()
                 elif event.key == pygame.K_n:
                     self.graphics.ship_design_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.ship_design_window.open:

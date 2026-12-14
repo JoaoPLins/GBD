@@ -18,6 +18,7 @@ from morale import MoraleManager
 from prisoners import PrisonManager
 from incursions import IncursionManager
 from navy import NavyManager
+from economy import EconomyManager
 from shipLogistics import ShipLogisticsMixin
 from guards import place_guard_units
 import lifecycle
@@ -100,6 +101,12 @@ class Simulation(threading.Thread, Saveable):
 		else:
 			self.resume()
 
+	def after_load(self, ctx):
+		# A save from before the economy: owners, wealth and treasuries are set up as in a new game.
+		if getattr(self, "economy", None) is None:
+			self.economy = EconomyManager(self)
+			self.economy.setup()
+
 	def __init__(self, nation_manager, game_map, armies, trains=None, tick_seconds: float = 1.0, speed_multiplier: float = 1.0, equipment_types=None, player_nation="URU"):
 		super().__init__(daemon=True)
 		# {equipment_id: EquipmentType} from equipment.csv; loaded here if the caller didn't.
@@ -173,6 +180,9 @@ class Simulation(threading.Thread, Saveable):
 		self.demobilizing = {}          # unit id -> status it takes when it reaches home (demobilize)
 		self.path_refusal = None        # why the last pathing() call found no route, for the player
 		self.diplomacy = DiplomacyManager(self).load()
+		# Owners, wealth and treasuries: after the people, the navy's merchant ships and the units.
+		self.economy = EconomyManager(self)
+		self.economy.setup()
 		self.nation_ais = create_nation_ais(self)
 
 		self.debug_logistics()
@@ -242,6 +252,9 @@ class Simulation(threading.Thread, Saveable):
 					self.prisons.monthly_tick()
 					self.incursions.monthly_tick()
 					self._monthly_volunteers()
+					economy = getattr(self, "economy", None)
+					if economy is not None:
+						economy.monthly_tick()
 					self.current_day = 1
 					self.current_month += 1
 					if self.current_month > 12:
@@ -262,6 +275,9 @@ class Simulation(threading.Thread, Saveable):
 				self.morale.daily_tick()
 				self.diplomacy.daily_tick()
 				self.incursions.daily_tick()
+				economy = getattr(self, "economy", None)
+				if economy is not None:
+					economy.daily_tick()
 
 		self._process_mobilization()
 		self._process_movements()
@@ -270,6 +286,10 @@ class Simulation(threading.Thread, Saveable):
 		if navy is not None:
 			with self._state_lock:
 				navy.hourly_tick()
+		economy = getattr(self, "economy", None)
+		if economy is not None:
+			with self._state_lock:
+				economy.hourly_tick()
 		self.Unit_spotting()
 		with self._state_lock:
 			self.combat.tick()
@@ -890,8 +910,11 @@ class Simulation(threading.Thread, Saveable):
 		"""Daily meal at home: the province's food stock, then what the town spares today, then
 		the province's supply stock; whatever is still missing comes from the unit's own supply."""
 		needed = max(0, int(unit.suply_consumption))
-		from_food = min(needed, max(0, int(getattr(province, "food", 0) or 0)))
-		province.food -= from_food
+		if hasattr(province, "take_food"):
+			from_food = province.take_food(needed)
+		else:
+			from_food = min(needed, max(0, int(getattr(province, "food", 0) or 0)))
+			province.food -= from_food
 		needed -= from_food
 		if needed and hasattr(province, "daily_town_food"):
 			day = (self.current_year, self.current_month, self.current_day)
@@ -903,7 +926,10 @@ class Simulation(threading.Thread, Saveable):
 			needed -= from_town
 		if needed:
 			from_stock = min(needed, max(0, int(getattr(province, "suply", 0) or 0)))
-			province.suply -= from_stock
+			if hasattr(province, "transfer_suply"):
+				province.transfer_suply(from_stock)
+			else:
+				province.suply -= from_stock
 			needed -= from_stock
 		unit.use_suply(needed)
 
@@ -2708,6 +2734,8 @@ class Simulation(threading.Thread, Saveable):
 	def start_logistics(self):
 		identifier = 0
 		for nation in self.nation_manager.get_all_nations():
+			if getattr(nation, "offmap", False):
+				continue          # a foreign power beyond the map: no logistics of its own
 			print(f"Initializing logistics for nation {nation.tag}...")
 			logistics_manager = logisticsManager(nation.tag, simulation=self)
 			print(f"Logistics manager created for nation {nation.tag}.")

@@ -21,6 +21,7 @@ from hqWindow import HQWindow
 from battlePanel import BattlePanel
 from warWindow import WarWindow
 from diplomacyWindow import DiplomacyWindow
+from economyWindow import EconomyWindow
 from portWindow import PortWindow
 from navalBattleWindow import NavalBattleWindow
 from shipDesigner import ShipDesignWindow
@@ -103,6 +104,7 @@ class Graphics:
         self.battle_panel = BattlePanel(self)
         self.war_window = WarWindow(self)
         self.diplomacy_window = DiplomacyWindow(self)
+        self.economy_window = EconomyWindow(self)
         self.port_window = PortWindow(self)
         self.ship_design_window = ShipDesignWindow(self)
         self.naval_battle_window = NavalBattleWindow(self)
@@ -2123,8 +2125,8 @@ class Graphics:
         return scaled
 
     MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-    # Speed keys 1-4 map to these multipliers in game.py.
-    SPEED_STEPS = (1.0, 2.0, 3.0, 5.0)
+    # Speed keys 1-5 map to these multipliers in game.py (5: a day a second, for long voyages and trade).
+    SPEED_STEPS = (1.0, 2.0, 3.0, 5.0, 24.0)
 
     def _draw_top_bar(self, year: int, month: int, day: int, hour: int, speed: float, paused: bool, map_right: int) -> None:
         """Date, speed pips and pause state, in the top-right corner of the map (the window buttons fill the left)."""
@@ -2900,7 +2902,7 @@ class Graphics:
         self.draw_battle_markers()
 
         # Map mode buttons and legend (hidden under the logistics window).
-        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open or self.naval_battle_window.open:
+        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open or self.naval_battle_window.open or self.economy_window.open:
             self._map_mode_button_rects = []
             self._unit_filter_button_rects = []
         else:
@@ -2919,6 +2921,7 @@ class Graphics:
         self.war_window.draw_open_button()
         self.diplomacy_window.draw_open_button()
         self.ship_design_window.draw_open_button()
+        self.economy_window.draw_open_button()
         self.save_menu.draw_open_button()
         self.logistics_window.draw()
         self.industry_window.draw()
@@ -2928,6 +2931,7 @@ class Graphics:
         self.war_window.draw()
         self.diplomacy_window.draw()
         self.ship_design_window.draw()
+        self.economy_window.draw()
         self.port_window.draw()
         self.naval_battle_window.draw()
 

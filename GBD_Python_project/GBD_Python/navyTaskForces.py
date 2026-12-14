@@ -24,7 +24,8 @@ class NavyTaskForcesMixin:
         ours = self._ours()
         if navy is None or ours is None:
             return []
-        forces = [tf for tf in navy.task_forces.values() if navy._root(tf.nation) == ours]
+        forces = [tf for tf in navy.task_forces.values()
+                  if navy._root(tf.nation) == ours and tf.mission != "trade"]   # merchants are their owners'
         return sorted(forces, key=lambda tf: (tf.number, tf.id))
 
     def picked_task_force(self):

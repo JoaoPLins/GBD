@@ -69,6 +69,8 @@ class DiplomacyWindow(LogisticsWindow):
             return f"Rebels in {nation.extra.get('rebel_of', '?')}"
         if nation.parent:
             return f"State of {nation.parent}"
+        if getattr(nation, "offmap", False):
+            return "Foreign power (off the map)"
         return CLASS_NAMES.get(self.manager().nation_class(nation.tag), "Small nation")
 
     # --- Actions -------------------------------------------------------------
