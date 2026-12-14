@@ -81,6 +81,7 @@ def test_party_leaders_campaign(sim):
     uru.balance, uru.tension = 0.0, 50.0
     saravia = sim.people_manager.get_person(politics.party(2).leader_id)
     result = quiet(politics.campaign, saravia, roll=0.0)                  # tempers flare
-    assert result.success and uru.balance == CAMPAIGN_SHIFT and uru.tension == 50 + CAMPAIGN_TENSION
+    assert result.success and uru.campaign_boost[2] == CAMPAIGN_SHIFT and uru.tension == 50 + CAMPAIGN_TENSION
     quiet(politics.campaign, saravia, roll=0.99)                         # calm this time
-    assert uru.balance == 2 * CAMPAIGN_SHIFT and uru.tension == 50 + CAMPAIGN_TENSION
+    assert uru.campaign_boost[2] == 2 * CAMPAIGN_SHIFT and uru.tension == 50 + CAMPAIGN_TENSION
+    assert uru.balance == 0.0

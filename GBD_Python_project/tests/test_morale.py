@@ -109,17 +109,11 @@ def test_leaders_at_war_give_speeches(sim, monkeypatch):
 
 # --- Who holds diplomacy ----------------------------------------------------------------------
 
-def test_the_government_holds_diplomacy_until_the_players_faction_leads_the_party(sim):
+def test_the_government_holds_diplomacy_until_the_players_faction_holds_foreign_affairs(sim):
     d, politics = sim.diplomacy, sim.politics
-    player = sim.people_manager.get_player()
-    strengths = politics.faction_strengths("URU")
-    party = {f.id: strengths[f.id] for f in politics.factions.values() if f.party == player.party}
-    rival = max((fid for fid in party if fid != player.faction), key=party.get)
-    assert rival != player.faction and not d.player_controls()[0]   # Colectivistas lead at the start
-    for person in sim.people_manager.people_list[1:]:
-        if person is not None and person.faction in party and person.faction != player.faction:
-            person.influence = 0
-    politics._faction_shares = None
+    ok, why = d.player_controls()
+    assert not ok and "Relaciones Exteriores" in why               # the Batllistas hold it at the start
+    quiet(politics.give_player_ministry, "foreign")
     assert d.player_controls()[0]
 
 

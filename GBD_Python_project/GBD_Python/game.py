@@ -375,6 +375,10 @@ class Game:
         if recruit_count <= 0:
             return None, "No recruits available in this province."
         sim = getattr(self, "simulation", None)
+        refuse = getattr(sim, "ministry_refusal", None)
+        refusal = refuse("interior" if int(type_of_unit) == 6 else "war") if refuse is not None else ""
+        if refusal:
+            return None, refusal
         player = sim.people_manager.get_player() if sim is not None else None
         cost = sim.unit_creation_cost(target_size, type_of_unit) if sim is not None else 0
         if player is not None and player.influence_points < cost:

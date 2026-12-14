@@ -71,7 +71,7 @@ def test_dismissing_another_factions_officer(sim):
     player.action_points = 50
     uru = politics.nation_politics("URU")
     unit = next(u for u in sim._all_units() if getattr(u, "nation", "") == "URU" and getattr(u, "leader_id", 0)
-                and sim.people_manager.get_person(u.leader_id).Personality != 0)
+                and sim.people_manager.get_person(u.leader_id).Personality != 0 and sim.player_commands(u))
     officer = sim.people_manager.get_person(unit.leader_id)
     officer.faction = 1 if player.faction != 1 else 3
     mate = next(p for p in sim.people_manager.people_list[2:] if p.faction == officer.faction and p is not officer)

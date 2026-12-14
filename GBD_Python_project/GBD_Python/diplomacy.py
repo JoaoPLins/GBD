@@ -89,7 +89,7 @@ TERMS = {
     "enemy_surrenders": {"label": "Enemy surrenders", "text": "They lay down their arms."},
     "we_surrender": {"label": "We surrender", "text": "We lay down our arms."},
     "amnesty": {"label": "Amnesty", "text": "No reprisals against the side that surrenders: its leaders go free."},
-    "power_sharing": {"label": "Power sharing", "text": "The rebel party keeps the departments it holds and gains ground."},
+    "power_sharing": {"label": "Power sharing", "text": "The rebel party keeps the departments it holds and joins the cabinet (Interior and Finance)."},
 }
 CIVIL_TERMS = ("release_prisoners", "enemy_surrenders", "we_surrender", "amnesty", "power_sharing")
 WAR_TERMS = ("release_prisoners", "enemy_surrenders", "we_surrender")
@@ -524,7 +524,8 @@ class DiplomacyManager(Saveable):
 
     def player_controls(self):
         """(does the player hold diplomacy, why). The government does, unless the player's
-        faction is the biggest in their party."""
+        faction holds the foreign ministry (government.py); where there is no cabinet, unless the
+        player's faction is the biggest in their party."""
         if self.player_override is not None:
             return self.player_override, "Debug: " + ("you hold diplomacy." if self.player_override
                                                       else "the government holds diplomacy.")
@@ -536,6 +537,11 @@ class DiplomacyManager(Saveable):
         home = self.home_of(sim.player_nation)
         if politics.nation_politics(home) is None:
             return True, "No government above you: you handle diplomacy."
+        # A rising has no cabinet: its biggest faction speaks for it (below).
+        if home == self._root(sim.player_nation) and hasattr(politics, "has_government") and politics.has_government(home):
+            if politics.player_holds("foreign", home):
+                return True, "Your faction holds the foreign ministry: you handle diplomacy."
+            return False, "The government handles diplomacy. " + politics.ministry_text("foreign", home)
         strengths = politics.faction_strengths(home)
         ours = {f.id: strengths.get(f.id, 0) for f in politics.factions.values() if f.party == player.party}
         if player.faction not in ours:
@@ -889,8 +895,10 @@ class DiplomacyManager(Saveable):
                 state.ruling_party = war.party_id
                 if party is not None and party.leader_id:
                     state.head_of_state = party.leader_id
-                state.balance = side * 50
+                state.balance = -50.0             # a government made by the sword rules by decree
                 state.tension = 30.0
+                if hasattr(politics, "new_government"):
+                    politics.new_government(nation)
             # The rebels freed their own: the government's prisons open.
             self._free_held_by(nation, nation, war)
             self._free_held_by(rebels, nation, war)
@@ -923,6 +931,8 @@ class DiplomacyManager(Saveable):
                     for province in rebel_provinces:
                         province.political_control = war.party_id
                     state.balance = _clip(state.balance + side * 25, -100, 100)
+                    if hasattr(politics, "share_power"):
+                        politics.share_power(nation, war.party_id)    # they take ministries too
                     state.tension = max(0.0, state.tension - 20)
                     text = f"A pact: the {party_name} disband and keep {len(rebel_provinces)} departments."
                 else:

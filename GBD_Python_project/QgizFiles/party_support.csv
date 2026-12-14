@@ -22,3 +22,5 @@ province_id,name,party_id,support,control
 21,Castillos,1,45,1
 22,Cerro Catedral,1,40,1
 23,Cerro San Fracisco,1,40,1
+94,Buenos Aires,3,50,3
+94,Buenos Aires,5,8,

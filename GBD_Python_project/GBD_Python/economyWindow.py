@@ -1,7 +1,8 @@
 """Economy window (E): the nation's money, its ports and merchant ships, weapons bought abroad
 and who is rich.
 
-- Finances: the treasury, the army's funds and last month's accounts (economy.py).
+- Finances: the army's share of the revenue and the profit tax (-/+ while our faction holds the
+  finance ministry), the treasury, the army's funds and last month's accounts (economy.py).
 - Ports and ships: export goods waiting in each port, and every merchant ship with its owner and
   where its voyage stands (abroad: beyond the edge of the map).
 - Buy abroad: weapons the foreign powers sell, at their price; -/+ set how many, Buy pays from
@@ -17,6 +18,11 @@ from logisticsWindow import LogisticsWindow, PersonLink, CANCEL_ACCENT, ROW_ACCE
 TAB_ACCENT = (70, 84, 104)
 TAB_ON = (126, 104, 52)
 BUY_STEPS = (10, 100, 1000)
+
+
+def economy_step(key):
+    from economy import BUDGET_STEP
+    return BUDGET_STEP[key]
 
 
 class EconomyWindow(LogisticsWindow):
@@ -92,7 +98,7 @@ class EconomyWindow(LogisticsWindow):
                       ("Exports", f"{book['export_tons']:,} t to port", theme.PANEL_TEXT),
                       ("  Carried by foreign ships", f"{book['foreign_tons']:,} t", theme.PANEL_TEXT_DIM),
                       ("  No room in port", f"{book['unsold_tons']:,} t", WARN if book["unsold_tons"] else theme.PANEL_TEXT_DIM)]
-        y = area.top
+        y = self._draw_budget(area, economy, tag, line_h)
         for label, value, color in lines:
             if y + line_h > area.bottom:
                 break
@@ -100,6 +106,40 @@ class EconomyWindow(LogisticsWindow):
                 self._text(label, (area.left + 4, y), color, width=area.width * 3 // 5)
                 self._text(value, (area.left + area.width * 3 // 5, y), color, width=area.width * 2 // 5 - 8, align="right")
             y += line_h
+
+    def _draw_budget(self, area, economy, tag, line_h):
+        """The army's share of the revenue and the profit tax: -/+ while our faction holds the
+        finance ministry, else who sets them. Returns the y below."""
+        sim = self.simulation()
+        holds = sim.player_holds_ministry("economy")
+        taxes = economy.taxes(tag)
+        y = area.top
+        step_w = self.graphics.ui_font.size("+")[0] + 14
+        for key, label in (("army_share", "Army's share of revenue"), ("profit_tax", "Profit tax")):
+            value = float(taxes.get(key, 0))
+            self._text(label, (area.left + 4, y), theme.PANEL_TEXT, width=area.width * 3 // 5)
+            right = area.right - 8
+            if holds:
+                for sign in (1, -1):
+                    rect = pygame.Rect(right - step_w, y - 1, step_w, line_h)
+                    self._button(rect, "+" if sign > 0 else "-",
+                                 lambda k=key, v=value, d=sign: self.set_rate(k, v + d * economy_step(k)),
+                                 accent=ROW_ACCENT_UP if sign > 0 else ROW_ACCENT_DOWN)
+                    right = rect.left - 4
+            self._text(f"{value * 100:.0f}%", (area.left + area.width * 3 // 5, y), theme.PANEL_HEADER,
+                       width=right - area.left - area.width * 3 // 5 - 4, align="right")
+            y += line_h
+        if not holds:
+            self._text(sim.ministry_refusal("economy"), (area.left + 4, y), theme.PANEL_TEXT_DIM, width=area.width - 8)
+            y += line_h
+        return y + line_h // 2
+
+    def set_rate(self, key, value):
+        economy, sim = self.economy(), self.simulation()
+        if economy is None or not sim.player_holds_ministry("economy"):
+            return
+        with sim.state_lock:
+            economy.set_rate(self.tag(), key, value)
 
     def _draw_ports(self, area, economy, tag):
         sim = self.simulation()

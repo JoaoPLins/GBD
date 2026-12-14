@@ -59,6 +59,11 @@ DAYS_PER_MONTH = 30            # the game's months are 30 days
 FETCH, OUTBOUND, ABROAD, INBOUND = "fetch", "out", "abroad", "in"
 STAGE_LABELS = {FETCH: "Sailing to load", OUTBOUND: "Outbound", ABROAD: "Abroad", INBOUND: "Homeward"}
 
+BUDGET_LIMITS = {"army_share": (0.1, 0.7), "profit_tax": (0.04, 0.3)}
+BUDGET_STEP = {"army_share": 0.05, "profit_tax": 0.01}
+TREASURY_KEEP = 0.1          # of the revenue the government saves when the army's share changes
+WAR_ARMY_SHARE = 0.15        # the government's extra share for the army at war
+
 LEDGER_KEYS = ("taxes", "duties", "customs", "state_income", "upkeep", "government", "army_grant", "payroll",
                "unpaid_pay", "procurement", "requisitioned", "imports", "export_tons", "unsold_tons", "foreign_tons")
 
@@ -85,6 +90,8 @@ class EconomyManager(Saveable):
         self._port_cache = {}
         if not hasattr(self, "pending_revenue"):
             self.pending_revenue = {}
+        if not hasattr(self, "budget"):
+            self.budget = {}
 
     def __init__(self, sim, data=None):
         self.sim = sim
@@ -98,6 +105,7 @@ class EconomyManager(Saveable):
         self.orders = []            # weapons bought abroad (dicts, see place_order)
         self.next_order = 1
         self.requisitions = {}      # nation tag -> {owner id: points taken unpaid this month}
+        self.budget = {}            # root tag -> {army_share, government_share, profit_tax}: set by its finance ministry
         self.market_sold = {}       # market tag -> tons sold there lately (halved each month)
         self.pending_revenue = {}   # nation tag -> revenue of the day not yet shared out (hand_out_revenue)
         self._port_cache = {}
@@ -126,7 +134,39 @@ class EconomyManager(Saveable):
         merged = dict(table.get("default", {}))
         merged.update(table.get(self._root(tag), {}))
         merged.update(table.get(tag, {}) if tag != self._root(tag) else {})
+        merged.update(getattr(self, "budget", {}).get(self._root(tag), {}))
         return merged
+
+    # --- The budget (the finance ministry: government.py) ---------------------------------
+
+    def base_taxes(self, tag):
+        """The data's rates, before any ministry changed them."""
+        budget = getattr(self, "budget", {}).pop(self._root(tag), None)
+        try:
+            return self.taxes(tag)
+        finally:
+            if budget is not None:
+                self.budget[self._root(tag)] = budget
+
+    def set_rate(self, tag, key, value):
+        """Set a budget rate (army_share or profit_tax) within BUDGET_LIMITS; the government spends
+        what the army doesn't take, keeping TREASURY_KEEP for the treasury."""
+        low, high = BUDGET_LIMITS[key]
+        value = round(max(low, min(high, float(value))), 2)
+        root = self._root(tag)
+        budget = self.budget.setdefault(root, {})
+        budget[key] = value
+        if key == "army_share":
+            budget["government_share"] = round(max(0.0, 1 - TREASURY_KEEP - value), 2)
+        return value
+
+    def government_budget(self, tag, at_war=False):
+        """The government's own budget (the AI, while the player doesn't hold the finance
+        ministry): the army gets WAR_ARMY_SHARE more of the revenue at war."""
+        base = float(self.base_taxes(tag).get("army_share", 0))
+        want = min(BUDGET_LIMITS["army_share"][1], base + (WAR_ARMY_SHARE if at_war else 0.0))
+        if abs(float(self.taxes(tag).get("army_share", 0)) - want) > 1e-6:
+            self.set_rate(tag, "army_share", want)
 
     def building_info(self, building_type):
         return self.data.get("buildings", {}).get(str(building_type), {})

@@ -31,6 +31,8 @@ from unitCreationWindow import UnitCreationWindow
 
 
 NAVY_RIBBON = (40, 84, 176)        # a naval brigade the player doesn't command
+MINISTRY_RIBBONS = {"interior": ("INTERIOR", (52, 112, 64)),   # militia and the Home Army: the Interior's
+                    "war": ("GOVT", (122, 58, 46))}           # the army, while the War ministry isn't ours
 
 class Graphics:
     def __init__(self, game, screen, art_path: str = "Art"):
@@ -1679,6 +1681,10 @@ class Graphics:
                 and self._is_player_side_nation(getattr(unit, "nation", None)) \
                 and not sim.navy.player_controls_navy(unit.nation):
             self._draw_navy_ribbon(rect, counter_h)
+        elif sim is not None and getattr(unit, "nation", None) == getattr(sim, "player_nation", None) \
+                and hasattr(sim, "ministry_of_unit") and not sim.player_commands(unit):
+            word, color = MINISTRY_RIBBONS.get(sim.ministry_of_unit(unit), ("GOVT", (122, 58, 46)))
+            self._draw_navy_ribbon(rect, counter_h, word, color)
 
         # Organisation bar along the bottom.
         bar_rect = pygame.Rect(rect.left + pad, rect.bottom - pad - bar_h, rect.width - pad * 2, bar_h)
@@ -1706,14 +1712,15 @@ class Graphics:
             outline = theme.SELECT_GOLD if is_selected else (198, 214, 246)
             pygame.draw.rect(self.screen, outline, rect.inflate(2, 2), 2)
 
-    def _draw_navy_ribbon(self, rect, counter_h) -> None:
-        """A blue ribbon across the top-right corner with the word NAVY."""
+    def _draw_navy_ribbon(self, rect, counter_h, text="NAVY", color=NAVY_RIBBON) -> None:
+        """A ribbon across the top-right corner with a word: NAVY (blue) for the navy's units,
+        INTERIOR or GOVT for units a ministry the player doesn't hold commands."""
         size = max(18, int(counter_h * 0.62))
         ribbon = pygame.Surface((size, size), pygame.SRCALPHA)
         band = max(6, size // 3)
-        pygame.draw.polygon(ribbon, NAVY_RIBBON, [(size - 2 * band, 0), (size - band, 0), (size, band), (size, 2 * band)])
-        font = self._label_font(max(7, band - 2))
-        word = font.render("NAVY", True, (240, 240, 250))
+        pygame.draw.polygon(ribbon, color, [(size - 2 * band, 0), (size - band, 0), (size, band), (size, 2 * band)])
+        font = self._label_font(max(6, band - 2 - max(0, len(text) - 4)))
+        word = font.render(text, True, (240, 240, 250))
         word = pygame.transform.rotate(word, -45)
         centre = (size - band * 0.75, band * 0.75)
         ribbon.blit(word, word.get_rect(center=(int(centre[0]), int(centre[1]))))

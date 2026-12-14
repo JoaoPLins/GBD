@@ -168,6 +168,9 @@ class Simulation(threading.Thread, Saveable):
 		self.navy.build_hq_units()
 		self.fill_officer_pool()
 		self._fit_player_rank()
+		# The legislatures are elected and the cabinets named once the navy has its officers
+		# (the Marina names the navy minister).
+		self.politics.setup_government()
 		for unit in self._all_units():
 			if hasattr(unit, "officers"):         # tests may use stand-in units
 				self.update_leadership(unit)
@@ -1957,6 +1960,10 @@ class Simulation(threading.Thread, Saveable):
 			return False, "No such unit or person."
 		if self._naval_unit(unit):
 			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
+		if by is not None and getattr(by, "Personality", None) == 0 and unit.nation == self.player_nation:
+			refusal = self.ministry_refusal(self.ministry_of_unit(unit))
+			if refusal:
+				return False, refusal
 		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 		if current is not None and current.Personality == 0:
 			return False, "You command this unit yourself."
@@ -1991,6 +1998,10 @@ class Simulation(threading.Thread, Saveable):
 			return False, "No such unit."
 		if self._naval_unit(unit):
 			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
+		if by is not None and getattr(by, "Personality", None) == 0 and unit.nation == self.player_nation:
+			refusal = self.ministry_refusal(self.ministry_of_unit(unit))
+			if refusal:
+				return False, refusal
 		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 		if current is None:
 			return False, "The unit has no commander."
@@ -2126,9 +2137,28 @@ class Simulation(threading.Thread, Saveable):
 		if not nation or nation != self.player_nation:
 			return False
 		navy = getattr(self, "navy", None)
-		if navy is not None and navy.is_naval_unit(unit) and not navy.player_controls_navy(nation):
-			return False             # naval HQs, guards and brigades answer to the navy's chief
-		return True
+		if navy is not None and navy.is_naval_unit(unit):
+			return navy.player_controls_navy(nation)    # naval HQs, guards and brigades: the navy's
+		return self.player_holds_ministry(self.ministry_of_unit(unit))
+
+	def ministry_of_unit(self, unit):
+		"""The ministry a unit answers to: the Interior for the Home Army HQ and the militia, the
+		War ministry for the rest of the army (the navy's units go by the navy's own rules)."""
+		if getattr(unit, "type", None) == 6 or str(getattr(unit, "name", "")) == HOME_ARMY_HQ_NAME:
+			return "interior"
+		return "war"
+
+	def player_holds_ministry(self, key):
+		"""Does the player's faction hold this ministry (politics: government.py)? True where there
+		is no cabinet above the player."""
+		politics = getattr(self, "politics", None)
+		return politics is None or not hasattr(politics, "player_holds") or politics.player_holds(key)
+
+	def ministry_refusal(self, key):
+		"""Why the player can't do what that ministry does, or '' if they can."""
+		if self.player_holds_ministry(key):
+			return ""
+		return self.politics.ministry_text(key)
 
 	def at_war(self, tag_a, tag_b):
 		"""True when the two nations (or their parent nations) are on opposite sides of an active war."""
