@@ -65,17 +65,17 @@ class NavyOfficersMixin:
     # --- Actions ---------------------------------------------------------------------------
 
     def officer_tag(self):
-        return getattr(self, "officer_nation", None) or self._ours()
+        """Only our own navy's officers are listed (as the People window lists only our nation)."""
+        return self._ours()
 
     def open_hq(self, hq_id):
-        """From the HQ counter on the map: that navy's officers, its admiral picked."""
+        """From an HQ counter on the map: our navy's officers, its admiral picked (if it is ours)."""
         navy = self.navy()
         hq = navy.hqs.get(str(hq_id)) if navy is not None else None
         if hq is None:
             return
         self.tab = "officers"
         self.hq_id = hq.id
-        self.officer_nation = navy._root(hq.nation)
         self.officer_id = hq.admiral_id or None
         self.officer_message = None
         self.commissioning = False
@@ -87,12 +87,6 @@ class NavyOfficersMixin:
         self.hq_id = hq_id
         if hq is not None and hq.admiral_id:
             self.select_naval_officer(hq.admiral_id)
-
-    def show_navy(self, tag):
-        self.officer_nation = tag
-        self.hq_id = None
-        self.officer_id = None
-        self.commissioning = False
 
     def toggle_naval_commissioning(self):
         self.commissioning = not getattr(self, "commissioning", False)
@@ -140,11 +134,6 @@ class NavyOfficersMixin:
         font = self.graphics.ui_font
         line_h = font.get_linesize()
         x = inner.left
-        for other in sorted({navy._root(h.nation) for h in navy.hqs.values()} | {self._ours()}):
-            w = font.size(other)[0] + 22
-            self._button(pygame.Rect(x, inner.top, w, line_h + 6), other, lambda t=other: self.show_navy(t),
-                         accent=SELECTED_ROW if other == tag else MOVE_ACCENT)
-            x += w + 6
         if mine:
             ours, text = navy.navy_control_text(tag)
             color = GOOD if ours else BAD

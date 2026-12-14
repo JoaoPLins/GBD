@@ -399,6 +399,15 @@ class Graphics:
         self.camera_origin = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0)
         self._base_map_cache_key = None
 
+    def pan_to_province(self, province_id: int) -> None:
+        """Move the view so the province is in the middle of the map area, keeping the zoom."""
+        province = self.game.map.get_province_by_id(province_id)
+        if province is None:
+            return
+        x, y = self._get_province_center(province)
+        # The side panel covers the right of the screen: aim at the middle of what's left.
+        self.camera_origin = (x + self.panel_width * 0.5 / max(self.camera_scale, 0.0001), y)
+
     def center_on_province_id(self, province_id: int) -> None:
         """Center the view on the given province ID."""
         province = self.game.map.get_province_by_id(province_id)
@@ -2170,7 +2179,6 @@ class Graphics:
 
     def _draw_ui_overlay(self) -> None:
         """Draw top UI bar and simulation time text above map layers."""
-        self._person_links = []  # (rect, person id) of names drawn this frame
         screen_w, screen_h = self.screen.get_size()
         bar_w = self.panel_width
         bar_x = max(0, screen_w - bar_w)
@@ -2781,6 +2789,7 @@ class Graphics:
         return False
 
     def draw(self, debug_draw_connections: Optional[bool] = None):
+        self._person_links = []  # (rect, person id) of linked names drawn this frame (side panel and windows)
         if debug_draw_connections is None:
             debug_draw_connections = self.show_debug_connections
 

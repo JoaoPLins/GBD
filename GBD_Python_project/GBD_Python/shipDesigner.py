@@ -15,6 +15,7 @@ import uiTheme as theme
 import shipDesign as design
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
 from navyOfficers import NavyOfficersMixin
+from navyTaskForces import NavyTaskForcesMixin
 
 TAB_ACCENT = (70, 84, 104)
 TAB_ON = (126, 104, 52)
@@ -37,17 +38,17 @@ FIELDS = [
 ]
 
 
-class ShipDesignWindow(NavyOfficersMixin, LogisticsWindow):
+class ShipDesignWindow(NavyTaskForcesMixin, NavyOfficersMixin, LogisticsWindow):
     def __init__(self, graphics):
         super().__init__(graphics)
         self.nation = None           # the navy shown
         self.draft = None            # the design on the board (a copy until saved)
         self.message = ""
         self.message_ok = True
-        self.tab = "designs"         # or "officers"
+        self.tab = "taskforces"      # "taskforces", "designs" or "officers"
+        self.tf_message = None       # (ok, text) after the last task force action
         self.officer_id = None
         self.officer_message = None
-        self.officer_nation = None   # the navy the Officers tab shows (None: ours)
         self.hq_id = None
         self.commissioning = False
 
@@ -216,7 +217,7 @@ class ShipDesignWindow(NavyOfficersMixin, LogisticsWindow):
         map_w = screen_w - self.graphics.panel_width
         bar_h = self.graphics.ui_font.get_linesize() + 14
         line_h = self.graphics.ui_font.get_linesize()
-        rect = pygame.Rect(12, bar_h + 30, min(1060, map_w - 24), min(680, screen_h - bar_h - 44))
+        rect = pygame.Rect(16, bar_h + 8, map_w - 32, screen_h - bar_h - 24)  # the size of the other windows
         self.rect = rect
         self._panel(rect)
         title = self.title_font.render("Navy", True, theme.PANEL_HEADER)
@@ -224,7 +225,7 @@ class ShipDesignWindow(NavyOfficersMixin, LogisticsWindow):
         quit_rect = pygame.Rect(rect.right - 74, rect.top + 8, 62, title.get_height() + 4)
         self._button(quit_rect, "Close", self.close, accent=CANCEL_ACCENT)
         x = rect.left + 30 + title.get_width()
-        for key, label in (("designs", "Ship designs"), ("officers", "Officers")):
+        for key, label in (("taskforces", "Task forces"), ("designs", "Ship designs"), ("officers", "Officers")):
             w = self.graphics.ui_font.size(label)[0] + 22
             self._button(pygame.Rect(x, rect.top + 10, w, line_h + 6), label, lambda k=key: setattr(self, "tab", k),
                          accent=TAB_ON if self.tab == key else TAB_ACCENT)
@@ -235,6 +236,9 @@ class ShipDesignWindow(NavyOfficersMixin, LogisticsWindow):
                             rect.bottom - quit_rect.bottom - 10 - pad)
         if self.tab == "officers":
             self._draw_officers_tab(inner)
+            return
+        if self.tab == "taskforces":
+            self._draw_task_forces_tab(inner)
             return
         nations = sorted({d.nation for d in navy.designs.values()} | {self._ours()})
         for tag in nations:
