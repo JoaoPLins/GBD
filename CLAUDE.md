@@ -52,6 +52,7 @@ One order system for trains and boats (cargo task forces, see Navy), with two au
 - **Auto:** the AI supplies hubs and units following your priorities.
 - **Manual:** you order a trip, and the AI leaves that vehicle alone until it ends or you release it.
 - Each order records who created it.
+- Targets (province panel, - and +): target supply, and target ammo for stockpiling ahead of a fight. Trains bring ammo to a logistics hub up to its target (a target off a hub waits until it is one), and no province is drawn below its own ammo target to fill another.
 
 ### Combat
 
@@ -223,7 +224,7 @@ If time runs short, cut river boats first, then the number of events _(proposed)
 
 - `__main__.py` calls `game.draw()`, which doesn't exist.
 - The simulation thread shares data with drawing without full locking.
-- Combat (combat.py) is a first pass. Ammo moves by train and column, but only to units already short of it (no stockpiling ahead of a fight yet).
+- Combat (combat.py) is a first pass. Ammo moves by train and column to units short of it, and trains stock a logistics hub up to its ammo target.
 - Manual assignments reject non-automatic trains.
 - Two tests fail on an outdated fake army.
 - Check that supply use during every hour of rest is intended.

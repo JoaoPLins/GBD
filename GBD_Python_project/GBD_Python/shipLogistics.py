@@ -145,7 +145,7 @@ class ShipLogisticsMixin:
 
 	def _ports_with_spare(self, what="supply"):
 		"""{own port: supply (or ammo) it can give ships}: above its target and the buffer for
-		supply, all of it for ammo; less what open ship orders will still load there."""
+		supply, above its ammo target for ammo; less what open ship orders will still load there."""
 		navy = self._navy()
 		spare = {}
 		for province_id, _, _ in self.provinces:
@@ -158,7 +158,7 @@ class ShipLogisticsMixin:
 				target = max(0, int(getattr(province, "target_suply", 0) or 0))
 				spare[province_id] = self._province_suply_value(province) - target - self.source_surplus_buffer
 			else:
-				spare[province_id] = self._province_ammo_value(province)
+				spare[province_id] = self._province_spare_ammo(province)
 		for assignment in self._ship_orders():
 			if self._assignment_is_open(assignment) and assignment.get("phase") in ("to_source", "loading"):
 				source = assignment.get("source_province_id")

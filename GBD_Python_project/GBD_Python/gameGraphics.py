@@ -74,6 +74,8 @@ class Graphics:
         self._province_logistics_hub_checkbox_rect: Optional[pygame.Rect] = None
         self._province_target_suply_minus_rect: Optional[pygame.Rect] = None
         self._province_target_suply_plus_rect: Optional[pygame.Rect] = None
+        self._province_target_ammo_minus_rect: Optional[pygame.Rect] = None
+        self._province_target_ammo_plus_rect: Optional[pygame.Rect] = None
         self._people_button_rect: Optional[pygame.Rect] = None
         self._train_automatic_button_rect: Optional[pygame.Rect] = None
 
@@ -1499,6 +1501,12 @@ class Graphics:
         """Return True when a click lands on the province target-supply increment button."""
         return self._province_target_suply_plus_rect is not None and self._province_target_suply_plus_rect.collidepoint(sx, sy)
 
+    def is_province_target_ammo_minus_point(self, sx: int, sy: int) -> bool:
+        return self._province_target_ammo_minus_rect is not None and self._province_target_ammo_minus_rect.collidepoint(sx, sy)
+
+    def is_province_target_ammo_plus_point(self, sx: int, sy: int) -> bool:
+        return self._province_target_ammo_plus_rect is not None and self._province_target_ammo_plus_rect.collidepoint(sx, sy)
+
     def _draw_unit_status_panel(self, unit, panel_x: int, start_y: int, content_w: int, screen_h: int) -> int:
         """Draw a combo box dropdown for unit status selection."""
         self._unit_status_dropdown_rects = []
@@ -2366,6 +2374,8 @@ class Graphics:
         self._province_logistics_hub_checkbox_rect = None
         self._province_target_suply_minus_rect = None
         self._province_target_suply_plus_rect = None
+        self._province_target_ammo_minus_rect = None
+        self._province_target_ammo_plus_rect = None
 
         if not selected_province_id:
             self._people_button_rect = None
@@ -2373,6 +2383,8 @@ class Graphics:
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
+            self._province_target_ammo_minus_rect = None
+            self._province_target_ammo_plus_rect = None
             return
 
         province = self.game.map.get_province_by_id(selected_province_id)
@@ -2381,6 +2393,8 @@ class Graphics:
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
+            self._province_target_ammo_minus_rect = None
+            self._province_target_ammo_plus_rect = None
             return
 
         preview_rect = pygame.Rect(panel_x, panel_y, preview_size, preview_size)
@@ -2409,6 +2423,8 @@ class Graphics:
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
+            self._province_target_ammo_minus_rect = None
+            self._province_target_ammo_plus_rect = None
             return
 
         blit_fitted_text(f"Pop: {province_obj.population}", data_y + (line_h * 4))
@@ -2428,27 +2444,34 @@ class Graphics:
         blit_fitted_text(f"Ammo: {province_obj.ammo}", data_y + (line_h * 14))
 
         target_suply = int(getattr(province_obj, "target_suply", 0) or 0)
+        target_ammo = int(getattr(province_obj, "target_ammo", 0) or 0)
         target_label_y = data_y + (line_h * 15)
-        blit_fitted_text(f"Target Suply: {target_suply}", target_label_y)
 
         can_toggle_hub = self.can_toggle_logistic_hub_in_selected_province(province, province_obj)
         hub_checked = bool(getattr(province_obj, "logistic_hub", False))
         checkbox_size = max(14, min(20, line_h + 2))
         target_btn_size = max(18, min(24, line_h + 8))
-        target_btn_y = target_label_y + line_h
+        target_btn_gap = 6
+        target_total_w = (target_btn_size * 2) + target_btn_gap
+        target_btn_x = panel_x + max(0, content_w - target_total_w)
+        row_h = target_btn_size + 4
 
-        if can_toggle_hub:
-            target_btn_gap = 6
-            target_total_w = (target_btn_size * 2) + target_btn_gap
-            target_btn_x = panel_x + max(0, content_w - target_total_w)
-            self._province_target_suply_minus_rect = pygame.Rect(target_btn_x, target_btn_y, target_btn_size, target_btn_size)
-            self._province_target_suply_plus_rect = pygame.Rect(target_btn_x + target_btn_size + target_btn_gap, target_btn_y, target_btn_size, target_btn_size)
-
-            for rect, label in ((self._province_target_suply_minus_rect, "-"), (self._province_target_suply_plus_rect, "+")):
-                theme.draw_button(self.screen, rect, label, self.ui_font)
-        else:
-            self._province_target_suply_minus_rect = None
-            self._province_target_suply_plus_rect = None
+        # One row per target: the label on the left, - and + on the right.
+        rects = {}
+        for i, (key, label) in enumerate((("suply", f"Target Supply: {target_suply:,}"),
+                                          ("ammo", f"Target Ammo: {target_ammo:,}"
+                                                   + (" (needs hub)" if target_ammo and not hub_checked else "")))):
+            row_y = target_label_y + i * row_h
+            blit_fitted_text(label, row_y + max(0, (target_btn_size - line_h) // 2))
+            if can_toggle_hub:
+                minus = pygame.Rect(target_btn_x, row_y, target_btn_size, target_btn_size)
+                plus = pygame.Rect(target_btn_x + target_btn_size + target_btn_gap, row_y, target_btn_size, target_btn_size)
+                theme.draw_button(self.screen, minus, "-", self.ui_font)
+                theme.draw_button(self.screen, plus, "+", self.ui_font)
+                rects[key] = (minus, plus)
+        self._province_target_suply_minus_rect, self._province_target_suply_plus_rect = rects.get("suply", (None, None))
+        self._province_target_ammo_minus_rect, self._province_target_ammo_plus_rect = rects.get("ammo", (None, None))
+        target_btn_y = target_label_y + 2 * row_h - target_btn_size
 
         checkbox_y = target_btn_y + target_btn_size + 8
 

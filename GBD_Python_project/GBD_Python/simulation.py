@@ -4259,7 +4259,10 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		supply they already carry when they can; trains bring ammo from arsenals to the
 		hubs that can't cover what their units ask for."""
 		requests = self._generate_ammo_requests()
-		if not requests or not self.logistics_hubs:
+		targets = self._ammo_target_shortfalls()
+		if not self.logistics_hubs:
+			requests = []                # columns load at hubs: without one only the targets count
+		if not targets and not requests:
 			return 0
 		hubs = list(self.logistics_hubs)
 		hub_stock = {h: self._province_ammo_value(self._get_province_object(h)) for h in hubs}
@@ -4305,8 +4308,31 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 				if hub_id is not None:
 					hub_short[hub_id] = hub_short.get(hub_id, 0) + need
 
+		# Provinces kept stocked ahead of a fight: their ammo target on top of what units asked.
+		for province_id, short in targets.items():
+			hub_short[province_id] = hub_short.get(province_id, 0) + short
 		created += self._plan_hub_ammo(hub_short)
 		return created
+
+	def _ammo_target_shortfalls(self):
+		"""{hub: ammo below its target}, for our logistics hubs with an ammo target (trains
+		deliver only to hubs, so a target elsewhere waits until the province is made one)."""
+		short = {}
+		for province_id in sorted(self.logistics_hubs):
+			province = self._get_province_object(province_id)
+			if province is None or getattr(province, "controller", None) not in self.served_nation_tags():
+				continue
+			target = max(0, int(getattr(province, "target_ammo", 0) or 0))
+			missing = target - self._province_ammo_value(province)
+			if target > 0 and missing > 0:
+				short[province_id] = missing
+		return short
+
+	def _province_spare_ammo(self, province):
+		"""Ammo a province can send away: what it holds above its own ammo target."""
+		if province is None:
+			return 0
+		return max(0, self._province_ammo_value(province) - max(0, int(getattr(province, "target_ammo", 0) or 0)))
 
 	def _plan_hub_ammo(self, hub_short):
 		"""Trains bring ammo to hubs: on supply trains already going there, then on their own."""
@@ -4320,7 +4346,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 				if (self._assignment_is_open(a) and a.get("phase") == "to_source"
 						and a.get("destination_province_id") == hub_id):
 					train = self._get_train(a.get("train_id"))
-					source = self._province_ammo_value(self._get_province_object(a.get("source_province_id")))
+					source = self._province_spare_ammo(self._get_province_object(a.get("source_province_id")))
 					room = max(0, int(getattr(train, "ammoCapacity", 0) or 0) - int(getattr(train, "ammo", 0) or 0)
 							   - int(a.get("ammo_target", 0) or 0)) if train is not None else 0
 					take = min(need, source, room)
@@ -4332,7 +4358,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			if trains is None:
 				trains = self._available_trains_for_planning()
 			# The richest store of ammo the rails reach.
-			sources = sorted(((self._province_ammo_value(self._get_province_object(p)), p) for p, _, _ in self.provinces
+			sources = sorted(((self._province_spare_ammo(self._get_province_object(p)), p) for p, _, _ in self.provinces
 							  if p != hub_id), reverse=True)
 			for stock, source in sources:
 				if need <= 0 or not trains or stock <= 0:

@@ -13,6 +13,9 @@ from debugConsole import DebugConsole
 import savegame
 from savegame import SaveError
 
+# Ammo is counted in rounds: a soldier carries 10, so 1,000 is a basic load for 100 men.
+TARGET_AMMO_STEP = 1000
+
 
 class Game:
     def __init__(self, width: int = 800, height: int = 600, nation: str = "URU") -> None:
@@ -518,6 +521,20 @@ class Game:
         province_obj.set_target_suply(new_target)
         return True, f"Province {self.province_selected} target supply set to {new_target}."
 
+    def change_selected_province_target_ammo(self, delta: int):
+        """Adjust the selected province's ammo target: trains keep that much stockpiled there."""
+        if not self.province_selected:
+            return False, "Select a province first."
+        province = self.map.get_province_by_id(self.province_selected)
+        province_obj = self.map.get_province_object_by_id(self.province_selected)
+        if province is None or province_obj is None:
+            return False, "Selected province is unavailable."
+        if not self.graphics.can_toggle_logistic_hub_in_selected_province(province, province_obj):
+            return False, "Only player-side provinces can change target ammo."
+        new_target = max(0, int(getattr(province_obj, "target_ammo", 0) or 0) + int(delta))
+        province_obj.set_target_ammo(new_target)
+        return True, f"Province {self.province_selected} target ammo set to {new_target}."
+
     def key_handler(self) -> None:
         if self.debug_console.open:
             return                       # the arrow keys page the console's history
@@ -676,6 +693,18 @@ class Game:
 
                     if self.graphics.is_province_target_suply_plus_point(mx, my):
                         changed, message = self.change_selected_province_target_suply(500)
+                        print(message)
+                        self._drag_select_active = False
+                        continue
+
+                    if self.graphics.is_province_target_ammo_minus_point(mx, my):
+                        changed, message = self.change_selected_province_target_ammo(-TARGET_AMMO_STEP)
+                        print(message)
+                        self._drag_select_active = False
+                        continue
+
+                    if self.graphics.is_province_target_ammo_plus_point(mx, my):
+                        changed, message = self.change_selected_province_target_ammo(TARGET_AMMO_STEP)
                         print(message)
                         self._drag_select_active = False
                         continue
