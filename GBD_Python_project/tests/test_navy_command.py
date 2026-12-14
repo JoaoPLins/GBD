@@ -114,6 +114,21 @@ def test_with_the_navy_ours_appointments_are_cheap(sim):
     assert new == 4 and cost == command.PROMOTE_IP_PER_RANK * 5 and not can  # 25 IP: too dear for 10
 
 
+def test_merchant_ships_get_no_naval_captain_until_requisitioned(sim):
+    nv = sim.navy
+    command_navy(sim)
+    me = player(sim)
+    me.action_points, me.influence_points = 5, 500
+    merchant = next(s for s in nv.ships.values() if s.nation == "URU" and s.civilian)
+    officer = sim.people_manager.get_person(nv.ships["S2"].captain_id)
+    officer.navy_rank = 5
+    assert nv.captain_candidates(merchant) == []
+    ok, _ = nv.appoint_captain(merchant.id, officer.id, by=me)
+    assert not ok and merchant.captain_id != officer.id
+    merchant.civilian = False                          # as requisition() leaves it
+    assert officer in nv.captain_candidates(merchant)
+
+
 def test_putting_our_own_admiral_at_the_head_gives_us_the_navy(sim):
     nv = sim.navy
     me = player(sim)

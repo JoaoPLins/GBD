@@ -2,8 +2,8 @@
 last), who leads the navy and whether that gives us its ships, its naval HQs (also opened by
 clicking an HQ counter on the map), and a card to act on the officer clicked (the character
 actions, naval promotion, and appointing them captain of a ship in port or admiral of a naval
-HQ). "Commission a civilian..." lists people who could be commissioned straight into the navy.
-Another navy's officers can be looked at, not acted on.
+HQ, picked from a drop-down). "Commission a civilian..." lists people who could be commissioned
+straight into the navy. Only our own navy's officers are listed.
 
 Mixed into shipDesigner.ShipDesignWindow. While the navy isn't ours (its chief is of another
 faction) the list is the same, but appointments and promotions cost far more influence and
@@ -12,14 +12,14 @@ anger the navy faction (navyCommand.py).
 import pygame
 
 import uiTheme as theme
-from logisticsWindow import GOOD, BAD, WARN
+from logisticsWindow import PersonLink, GOOD, BAD, WARN
 from politics import CHARACTER_ACTIONS, PERSONALITY_NAMES
 
 SELECTED_ROW = (126, 104, 52)
 ACTION_ACCENT = (74, 98, 70)
 MOVE_ACCENT = (70, 84, 104)
 COSTLY_ACCENT = (128, 76, 44)
-MAX_POSTS_SHOWN = 8
+FIELD_BG = (30, 33, 35)
 
 
 class NavyOfficersMixin:
@@ -65,17 +65,17 @@ class NavyOfficersMixin:
     # --- Actions ---------------------------------------------------------------------------
 
     def officer_tag(self):
-        return getattr(self, "officer_nation", None) or self._ours()
+        """Only our own navy's officers are listed (as the People window lists only our nation)."""
+        return self._ours()
 
     def open_hq(self, hq_id):
-        """From the HQ counter on the map: that navy's officers, its admiral picked."""
+        """From an HQ counter on the map: our navy's officers, its admiral picked (if it is ours)."""
         navy = self.navy()
         hq = navy.hqs.get(str(hq_id)) if navy is not None else None
         if hq is None:
             return
         self.tab = "officers"
         self.hq_id = hq.id
-        self.officer_nation = navy._root(hq.nation)
         self.officer_id = hq.admiral_id or None
         self.officer_message = None
         self.commissioning = False
@@ -87,12 +87,6 @@ class NavyOfficersMixin:
         self.hq_id = hq_id
         if hq is not None and hq.admiral_id:
             self.select_naval_officer(hq.admiral_id)
-
-    def show_navy(self, tag):
-        self.officer_nation = tag
-        self.hq_id = None
-        self.officer_id = None
-        self.commissioning = False
 
     def toggle_naval_commissioning(self):
         self.commissioning = not getattr(self, "commissioning", False)
@@ -107,6 +101,21 @@ class NavyOfficersMixin:
     def select_naval_officer(self, person_id):
         self.officer_id = person_id
         self.officer_message = None
+        self.appoint_choice = None
+        self.appoint_open = False
+
+    def toggle_appoint_list(self):
+        self.appoint_open = not getattr(self, "appoint_open", False)
+
+    def choose_post(self, kind, place_id):
+        self.appoint_choice = (kind, place_id)
+        self.appoint_open = False
+
+    def appoint_chosen(self, person_id):
+        choice = getattr(self, "appoint_choice", None)
+        if choice is not None:
+            self.naval_appoint(choice[0], choice[1], person_id)
+            self.appoint_choice = None
 
     def naval_action(self, action, person):
         sim = self.simulation()
@@ -140,11 +149,6 @@ class NavyOfficersMixin:
         font = self.graphics.ui_font
         line_h = font.get_linesize()
         x = inner.left
-        for other in sorted({navy._root(h.nation) for h in navy.hqs.values()} | {self._ours()}):
-            w = font.size(other)[0] + 22
-            self._button(pygame.Rect(x, inner.top, w, line_h + 6), other, lambda t=other: self.show_navy(t),
-                         accent=SELECTED_ROW if other == tag else MOVE_ACCENT)
-            x += w + 6
         if mine:
             ours, text = navy.navy_control_text(tag)
             color = GOOD if ours else BAD
@@ -194,7 +198,7 @@ class NavyOfficersMixin:
                 self._buttons.append((row_rect, lambda: self.pick_hq(hq.id)))
 
             rows.append(([hq.name + ("  (chief)" if hq is chief else ""), navy.province_name(hq.location),
-                          f"{navy.person_name(hq.admiral_id)}"],
+                          PersonLink(navy.person_name(hq.admiral_id), hq.admiral_id)],
                          [theme.PANEL_HEADER if chosen else theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT], hook))
         lh = self.graphics.ui_font.get_linesize()
         self._list(pygame.Rect(area.left, area.top, area.width, area.height - lh * 2 - 14),
@@ -279,9 +283,8 @@ class NavyOfficersMixin:
         if person is None:
             self._text("Click an officer in the list.", (area.left + 4, area.top + 4), theme.PANEL_TEXT_DIM)
             return
-        title = self.title_font.render(navy.person_name(person.id), True, theme.PANEL_HEADER)
-        self.graphics.screen.blit(title, (area.left, area.top))
-        y = area.top + title.get_height() + 4
+        self._text(PersonLink(navy.person_name(person.id), person.id), (area.left, area.top), font=self.title_font)
+        y = area.top + self.title_font.get_linesize() + 4
         fac_label, fac_color = self._fac(person)
         self._text(f"{politics.view_party(player, person)[1]} - {fac_label}, {self._temper(person)}, age {person.age}",
                    (area.left, y), fac_color, width=area.width)
@@ -319,20 +322,70 @@ class NavyOfficersMixin:
             posts += [("captain", ship) for ship in sorted(navy.ships_of(self._ours()), key=lambda s: s.id)
                       if person in navy.captain_candidates(ship) and ship.status in (0, 5)]
             if posts:
-                y += 4
-                head = f"Appoint ({cost} each" + ("" if ours else "; the navy faction will resent it") + "):"
-                self._text(head, (area.left, y), theme.PANEL_TEXT_DIM if ours else BAD, width=area.width)
-                y += line_h
-                post_buttons = []
-                for kind, place in posts[:MAX_POSTS_SHOWN]:
-                    label = (f"Lead the {place.name}" if kind == "admiral" else f"Captain the {place.name}")
-                    enabled = (player.action_points >= ap and player.influence_points >= ip)
-                    post_buttons.append((label, lambda k=kind, i=place.id: self.naval_appoint(k, i, person.id),
-                                         ACTION_ACCENT if ours else COSTLY_ACCENT, enabled))
-                y = self._button_rows(area, y, post_buttons, line_h)
+                y = self._draw_appoint_box(area, y, line_h, person, posts, cost, ours, ap, ip)
         if getattr(self, "officer_message", None) is not None:
             self._text(self.officer_message[1], (area.left, y + 4), GOOD if self.officer_message[0] else BAD,
                        width=area.width)
+
+    def _post_label(self, kind, place):
+        """"Captain of the Saturno (now Lt. Pérez)" or "Admiral of the ... (vacant)"."""
+        navy = self.navy()
+        holder = place.admiral_id if kind == "admiral" else place.captain_id
+        now = f"now {navy.person_name(holder)}" if holder else "vacant"
+        role = "Admiral of the" if kind == "admiral" else "Captain of the"
+        return f"{role} {place.name} ({now})"
+
+    def _draw_appoint_box(self, area, y, line_h, person, posts, cost, ours, ap, ip):
+        """Appoint to: [post drop-down] [Appoint]. The list opens over what lies below."""
+        screen = self.graphics.screen
+        font = self.graphics.ui_font
+        player = self.player()
+        y += 4
+        head = f"Appoint ({cost}" + (")" if ours else "; the navy faction will resent it)")
+        self._text(head, (area.left, y), theme.PANEL_TEXT_DIM if ours else BAD, width=area.width)
+        y += line_h
+
+        choice = getattr(self, "appoint_choice", None)
+        by_key = {(kind, place.id): place for kind, place in posts}
+        if choice not in by_key:
+            choice = self.appoint_choice = None
+        btn_w = font.size("Appoint")[0] + 30
+        box = pygame.Rect(area.left, y, area.width - btn_w - 8, line_h + 4)
+        pygame.draw.rect(screen, FIELD_BG, box)
+        theme.draw_bevel(screen, box, inset=True)
+        text = self._post_label(choice[0], by_key[choice]) if choice else f"Choose a post... ({len(posts)})"
+        label = font.render(self.graphics._fit_text_with_font(font, text, box.width - 30), True,
+                            theme.PANEL_TEXT if choice else theme.PANEL_TEXT_DIM)
+        screen.blit(label, label.get_rect(midleft=(box.left + 8, box.centery)))
+        ax, ay = box.right - 14, box.centery
+        pygame.draw.polygon(screen, theme.PANEL_HEADER, [(ax - 5, ay - 3), (ax + 5, ay - 3), (ax, ay + 4)])
+        self._buttons.append((box, self.toggle_appoint_list))
+        can_pay = player.action_points >= ap and player.influence_points >= ip
+        go = pygame.Rect(box.right + 8, y, btn_w, line_h + 4)
+        self._button(go, "Appoint", lambda: self.appoint_chosen(person.id),
+                     accent=ACTION_ACCENT if ours else COSTLY_ACCENT, enabled=choice is not None and can_pay)
+        y = box.bottom + 6
+        if not can_pay:
+            self._text(f"Not enough points ({cost}).", (area.left, y), BAD, width=area.width)
+            y += line_h
+
+        if getattr(self, "appoint_open", False):
+            # Drawn last in the card and put first in the click list, so it covers what is under it.
+            item_h = line_h + 2
+            room = max(1, (area.bottom - box.bottom) // item_h)
+            items = []
+            for i, (kind, place) in enumerate(posts[:room]):
+                item = pygame.Rect(box.left, box.bottom + i * item_h, box.width, item_h)
+                picked = (kind, place.id) == choice
+                pygame.draw.rect(screen, SELECTED_ROW if picked else (58, 61, 62), item)
+                pygame.draw.rect(screen, theme.PANEL_EDGE_DARK, item, 1)
+                text = font.render(self.graphics._fit_text_with_font(font, self._post_label(kind, place),
+                                                                     item.width - 16), True, theme.PANEL_TEXT)
+                screen.blit(text, text.get_rect(midleft=(item.left + 8, item.centery)))
+                items.append((item, lambda k=kind, i=place.id: self.choose_post(k, i)))
+            self._buttons[:0] = items
+            y = max(y, box.bottom + len(items) * item_h + 6)
+        return y
 
     def _button_rows(self, area, y, buttons, line_h):
         font = self.graphics.ui_font

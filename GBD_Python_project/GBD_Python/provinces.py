@@ -214,6 +214,8 @@ class Province(Saveable):
         self.maxsuply = 0
         self.suply = 0
         self.target_suply = 0
+        # Ammo the logistics planner keeps stockpiled here (trains bring it up to this).
+        self.target_ammo = 0
 
         #self explanatory; 
         self.fuel = 0
@@ -509,6 +511,9 @@ class Province(Saveable):
     
     def set_target_suply(self, target_suply):
         self.target_suply = target_suply
+
+    def set_target_ammo(self, target_ammo):
+        self.target_ammo = max(0, int(target_ammo))
 
     def return_buildings(self):
         return self.buildings

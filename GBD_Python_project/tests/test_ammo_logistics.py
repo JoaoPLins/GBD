@@ -69,3 +69,41 @@ def test_hubs_short_of_ammo_get_it_by_train(sim):
         uru._plan_ammo()
     trains = [a for a in uru.manual_train_assignments if a.get("destination_province_id") == 9 and a.get("ammo_target")]
     assert trains, "no train was sent with ammo for the front hub"
+
+
+def test_trains_stock_a_province_up_to_its_ammo_target(sim):
+    """No unit asks for ammo, but the player wants it stockpiled ahead of a fight."""
+    stock_hub(sim, "URU", 1, 20000)
+    province(sim, 1).add_ammo(20000)
+    front = province(sim, 9)
+    stock_hub(sim, "URU", 9, 0)
+    front.set_target_ammo(front.ammo + 3000)
+    uru = manager(sim, "URU")
+    assert not uru._generate_ammo_requests() or all(r["location"] != 9 for r in uru._generate_ammo_requests())
+    with contextlib.redirect_stdout(io.StringIO()):
+        uru._plan_ammo()
+    sent = sum(a["ammo_target"] for a in uru.manual_train_assignments
+               if a.get("destination_province_id") == 9 and uru._assignment_is_open(a))
+    assert sent == 3000
+
+
+def test_a_province_keeps_its_own_ammo_target(sim):
+    """The planner doesn't strip one stockpile to fill another."""
+    stock_hub(sim, "URU", 1, 20000)
+    source = province(sim, 1)
+    source.add_ammo(20000)
+    source.set_target_ammo(source.ammo)          # all of it is to stay
+    stock_hub(sim, "URU", 9, 0)
+    province(sim, 9).set_target_ammo(province(sim, 9).ammo + 5000)
+    uru = manager(sim, "URU")
+    with contextlib.redirect_stdout(io.StringIO()):
+        uru._plan_ammo()
+    assert not [a for a in uru.manual_train_assignments
+                if a.get("source_province_id") == 1 and a.get("ammo_target")]
+
+
+def test_an_ammo_target_off_a_hub_waits_for_one(sim):
+    stock_hub(sim, "URU", 1, 20000)
+    province(sim, 1).add_ammo(20000)
+    province(sim, 9).set_target_ammo(5000)
+    assert 9 not in manager(sim, "URU")._ammo_target_shortfalls()

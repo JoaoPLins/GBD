@@ -15,7 +15,7 @@ import pygame
 import morale
 import prisoners
 import uiTheme as theme
-from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, BAD
+from logisticsWindow import LogisticsWindow, PersonLink, CANCEL_ACCENT, GOOD, BAD
 
 TAB_ACCENT = (70, 84, 104)
 TAB_ON = (126, 104, 52)
@@ -283,7 +283,8 @@ class WarWindow(LogisticsWindow):
         bottom = pygame.Rect(inner.left, inner.top + top_h + pad, left_w, inner.height - top_h - pad)
         area = self._box(bottom, f"Our people held by the enemy ({len(theirs)})")
         men = sum(prisons.soldiers_held(tag).values())
-        rows = [([sim._person_name(p), p.title or "-", p.prisoner_of or "?"], [theme.PANEL_TEXT] * 3, None) for p in theirs]
+        rows = [([PersonLink(sim._person_name(p), p.id), p.title or "-", p.prisoner_of or "?"], [theme.PANEL_TEXT] * 3, None)
+                for p in theirs]
         self._text(f"We hold {men:,} enemy soldiers.", (area.left, area.top), theme.PANEL_TEXT_DIM)
         listing = pygame.Rect(area.left, area.top + line_h + 6, area.width, area.height - line_h - 6)
         self._list(listing, "ours_held", ["Name", "Rank", "Held by"],
@@ -303,7 +304,8 @@ class WarWindow(LogisticsWindow):
         party = politics.party(person.party)
         faction = politics.faction_name(person.faction)
         lines = [
-            (f"{person.title + ' ' if person.title else ''}{sim._person_name(person)}, {person.age}", theme.PANEL_HEADER),
+            (PersonLink(f"{person.title + ' ' if person.title else ''}{sim._person_name(person)}, {person.age}", person.id),
+             theme.PANEL_HEADER),
             (f"{getattr(party, 'name', '?')}, {faction}", theme.PANEL_TEXT),
             (f"Served {getattr(person, 'captured_from', None) or '?'}; "
              f"{getattr(person, 'arrest_reason', None) or 'taken in battle'}", theme.PANEL_TEXT_DIM),
