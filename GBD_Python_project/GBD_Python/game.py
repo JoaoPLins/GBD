@@ -768,6 +768,10 @@ class Game:
                     if sea_battle is not None:
                         self.graphics.naval_battle_window.open_battle(sea_battle)
                         continue
+                    naval_hq = self.graphics.get_naval_hq_at_point(wx, wy)
+                    if naval_hq is not None:
+                        self.graphics.ship_design_window.open_hq(naval_hq)
+                        continue
                     port = self.graphics.get_port_at_point(wx, wy)
                     if port is not None:
                         self.graphics.port_window.open_port(port)

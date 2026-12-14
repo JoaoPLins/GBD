@@ -29,6 +29,8 @@ from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
 
 
+NAVY_RIBBON = (40, 84, 176)        # a naval brigade the player doesn't command
+
 class Graphics:
     def __init__(self, game, screen, art_path: str = "Art"):
         self.game = game
@@ -776,6 +778,7 @@ class Graphics:
             return
         size = max(14, int(self._get_unit_draw_size() * 0.6))
         font = self._label_font(max(12, size // 2))
+        self._draw_naval_hqs(navy, size, font)
         for port in navy.ports_with_ships():
             ships = [s for s in navy.docked_at(port) if self._ship_visible(s)]
             if ships:
@@ -941,6 +944,46 @@ class Graphics:
         if after in hits:
             return navy.task_forces.get(hits[(hits.index(after) + 1) % len(hits)])
         return navy.task_forces.get(hits[0])
+
+    def _draw_naval_hqs(self, navy, size, font) -> None:
+        """Each naval HQ as a counter in its port, beside the anchor: the nation's colour, NHQ and
+        how many ships it has. Ours always; others' where the port can be seen."""
+        self._naval_hq_rects = {}
+        for hq in sorted(navy.hqs.values(), key=lambda h: h.id):
+            province = self.game.map.get_province_by_id(hq.location)
+            if province is None:
+                continue
+            if self.fog_of_war and not self._is_player_side_nation(hq.nation) \
+                    and not self._province_is_visible_under_fog(province):
+                continue
+            anchor = self._ship_anchor(hq.location)
+            if anchor is None:
+                continue
+            others = sorted(h.id for h in navy.hqs.values() if h.location == hq.location)
+            h = size
+            w = int(size * 1.9)
+            x = anchor[0] - int(size * 0.75) - w - 4 - others.index(hq.id) * (w + 3)
+            rect = pygame.Rect(x, anchor[1] - h // 2, w, h)
+            self._naval_hq_rects[hq.id] = rect
+            body = theme.counter_body_color(self._get_unit_color(SimpleNamespace(nation=hq.nation)))
+            shadow = pygame.Surface(rect.size, pygame.SRCALPHA)
+            shadow.fill((0, 0, 0, 80))
+            self.screen.blit(shadow, rect.move(2, 2))
+            pygame.draw.rect(self.screen, (24, 40, 78), rect)
+            pygame.draw.rect(self.screen, body, pygame.Rect(rect.left, rect.top, rect.width, max(3, h // 5)))
+            label = font.render(f"NHQ {len(navy.ships_of_hq(hq.id))}", True, (236, 232, 214))
+            self.screen.blit(label, label.get_rect(center=(rect.centerx, rect.centery + h // 10)))
+            window = getattr(self, "ship_design_window", None)
+            chosen = (window is not None and window.open and window.tab == "officers"
+                      and getattr(window, "hq_id", None) == hq.id)
+            pygame.draw.rect(self.screen, theme.SELECT_GOLD if chosen else theme.COUNTER_INK, rect, 2 if chosen else 1)
+
+    def get_naval_hq_at_point(self, wx: float, wy: float):
+        sx, sy = self.world_to_screen(wx, wy)
+        for hq_id, rect in getattr(self, "_naval_hq_rects", {}).items():
+            if rect.collidepoint(sx, sy):
+                return hq_id
+        return None
 
     def get_port_at_point(self, wx: float, wy: float):
         """The port whose anchor marker is under the point, or None."""
@@ -1616,6 +1659,12 @@ class Graphics:
                 pygame.draw.line(self.screen, (24, 22, 20), start, end, 4)
                 pygame.draw.line(self.screen, (236, 196, 72), start, end, 2)
 
+        # A naval brigade the player doesn't command (the navy isn't theirs): a blue NAVY ribbon.
+        if getattr(unit, "naval_ship", None) and sim is not None and getattr(sim, "navy", None) is not None \
+                and self._is_player_side_nation(getattr(unit, "nation", None)) \
+                and not sim.navy.player_controls_navy(unit.nation):
+            self._draw_navy_ribbon(rect, counter_h)
+
         # Organisation bar along the bottom.
         bar_rect = pygame.Rect(rect.left + pad, rect.bottom - pad - bar_h, rect.width - pad * 2, bar_h)
         pygame.draw.rect(self.screen, (24, 22, 20), bar_rect)
@@ -1641,6 +1690,19 @@ class Graphics:
         if is_selected or is_multi:
             outline = theme.SELECT_GOLD if is_selected else (198, 214, 246)
             pygame.draw.rect(self.screen, outline, rect.inflate(2, 2), 2)
+
+    def _draw_navy_ribbon(self, rect, counter_h) -> None:
+        """A blue ribbon across the top-right corner with the word NAVY."""
+        size = max(18, int(counter_h * 0.62))
+        ribbon = pygame.Surface((size, size), pygame.SRCALPHA)
+        band = max(6, size // 3)
+        pygame.draw.polygon(ribbon, NAVY_RIBBON, [(size - 2 * band, 0), (size - band, 0), (size, band), (size, 2 * band)])
+        font = self._label_font(max(7, band - 2))
+        word = font.render("NAVY", True, (240, 240, 250))
+        word = pygame.transform.rotate(word, -45)
+        centre = (size - band * 0.75, band * 0.75)
+        ribbon.blit(word, word.get_rect(center=(int(centre[0]), int(centre[1]))))
+        self.screen.blit(ribbon, (rect.right - size, rect.top))
 
     @staticmethod
     def _fit_text_with_font(font: "pygame.font.Font", text: str, max_width: int) -> str:

@@ -118,6 +118,11 @@ def build_war_game():
         force.location, force.status, force.route = 117, 1, []
         navy._sync(force)
     quiet(navy._open_battle, tf, rebels)
+    # And a crew ashore as a naval brigade.
+    landed = next(s for s in navy.ships_of("URU") if not s.tf_id and navy.can_land(s)[1].endswith("needed."))
+    navy._province_object(landed.location).add_equipment(3, landed.current_crew)
+    ok, text, _ = quiet(navy.land_crew, landed.id)
+    assert ok, text
     return sim
 
 

@@ -47,6 +47,9 @@ class ShipDesignWindow(NavyOfficersMixin, LogisticsWindow):
         self.tab = "designs"         # or "officers"
         self.officer_id = None
         self.officer_message = None
+        self.officer_nation = None   # the navy the Officers tab shows (None: ours)
+        self.hq_id = None
+        self.commissioning = False
 
     def simulation(self):
         return getattr(self.game, "simulation", None)

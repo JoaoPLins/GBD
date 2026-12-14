@@ -15,6 +15,16 @@ and what happens to the ships in a rising. Mixed into navy.NavyManager.
   every member of the navy faction thinks less of the player for meddling (OUTSIDE_OPINION).
   Appointing an admiral of your own faction to lead the navy (or recruiting the chief) gives
   you the navy.
+* The naval academy: at the start, and each month for those who turn 14, some of the young
+  officer class (type 1) of a navy's port provinces enter it as naval cadets (job Navy, no
+  naval rank); at 18 they are commissioned Lieutenants and wait ashore for a post, first in
+  line for one. The player can also commission a civilian straight into the navy, for
+  influence (more while the navy isn't theirs) and the naval officers' scorn.
+* A ship in one of its own ports can land its crew as a naval brigade (infantry), if the
+  province holds the rifles to arm them: the crew goes to 0, the captain leads the brigade and
+  the rifles go with it. Re-embarking in the ship's port brings the men (and rifles) back. Like
+  the ships, the player commands a naval brigade only while they command the navy; otherwise
+  the war AI does, and its counter carries a blue NAVY ribbon.
 * In a rising ships go over only if the chief's loyalty is under FLIP_LOYALTY and the chief
   sides with the rising: a ship raising steam in harbour for no reason is noticed, so without
   the chief's cover nobody tries. Then every ship whose captain sides with the rising goes over
@@ -51,6 +61,16 @@ CHIEF_RANK = 4               # a navy's chief is at least a Commodore
 APPOINTED_OPINION = 10
 RELIEVED_OPINION = -20
 MEDDLE_REASON = "Meddled in the navy"
+
+NAVAL_CADET_SHARE = 0.3     # of the young officer class of a port province who go to the naval academy
+CADET_AGE = 14
+ADULT_AGE = 18
+CADET_TITLE = "Naval cadet"
+NAVY_COMMISSION_IP = 20      # a civilian's commission into the navy (x OUTSIDE_PROMOTE_FACTOR without control)
+COMMISSION_OPINION = -15     # what the naval officers think of someone who bought their way in
+BRIGADE_WEAPON_TYPES = (1, 5)   # rifles and shotguns arm a landing party
+BRIGADE_SUPPLY_DAYS = 3
+BRIGADE_TYPE = 1             # infantry
 
 AI_BOMBARD_HOPS = 14         # the AI shells shores at most this many water steps away
 AI_BOMBARD_MEN = 100         # ...and only troops of at least this many men
@@ -155,9 +175,10 @@ class NavyCommandMixin:
             if (person is None or not getattr(person, "alive", False) or getattr(person, "job", 0) != NAVY_JOB
                     or self._root(person.nation) != root):
                 continue
-            groups.setdefault(int(getattr(person, "navy_rank", 0) or 0), []).append(person)
+            rank = getattr(person, "navy_rank", 0)
+            groups.setdefault(None if rank is None else int(rank or 0), []).append(person)
         return [(rank, sorted(groups[rank], key=lambda p: (-int(getattr(p, "skill_navy", 0) or 0), p.id)))
-                for rank in sorted(groups, reverse=True)]
+                for rank in sorted(groups, key=lambda r: -1 if r is None else r, reverse=True)]
 
     def post_of(self, person):
         """("captain" | "officer", ship) or ("admiral" | "staff", hq) or (None, None)."""
@@ -207,6 +228,8 @@ class NavyCommandMixin:
 
     def naval_promotion(self, person, by):
         """(new rank, influence cost, ok, why)."""
+        if self.is_naval_cadet(person):
+            return None, 0, False, "Still at the naval academy."
         rank = int(getattr(person, "navy_rank", 0) or 0)
         new = rank + 1
         cost = PROMOTE_IP_PER_RANK * (new + 1) * (1 if by is None or self.player_controls_navy() else OUTSIDE_PROMOTE_FACTOR)
@@ -241,18 +264,21 @@ class NavyCommandMixin:
     def captain_candidates(self, ship):
         """Naval officers of its nation who could take the ship: ranked high enough, not at sea elsewhere."""
         needed = captain_rank(ship.crew)
-        return [p for _, people in self.naval_officers(ship.nation) for p in people
+        return [p for rank, people in self.naval_officers(ship.nation) if rank is not None for p in people
                 if p.id != ship.captain_id and int(getattr(p, "navy_rank", 0) or 0) >= needed
                 and p.Personality != 0 and self._free_to_move(p, ship.location)]
 
     def admiral_candidates(self, hq):
         needed = CHIEF_RANK if self.chief_hq(hq.nation) is hq else CHIEF_RANK - 1
-        return [p for _, people in self.naval_officers(hq.nation) for p in people
+        return [p for rank, people in self.naval_officers(hq.nation) if rank is not None for p in people
                 if p.id != hq.admiral_id and int(getattr(p, "navy_rank", 0) or 0) >= needed
                 and p.Personality != 0 and self._free_to_move(p, None)]
 
     def _free_to_move(self, person, port):
-        """Not aboard a ship at sea or in a battle (a captain in port elsewhere can be sent for)."""
+        """Not aboard a ship at sea or in a battle (a captain in port elsewhere can be sent for), nor
+        leading a brigade ashore."""
+        if self.brigade_of(person) is not None:
+            return False
         kind, place = self.post_of(person)
         if kind in ("captain", "officer"):
             if place.status not in IN_PORT or (getattr(self, "in_battle", None) and self.tf_of(place)
@@ -525,6 +551,234 @@ class NavyCommandMixin:
             if best is None or key < best[0]:
                 best = (key, pid)
         return best[1] if best else None
+
+
+class NavyPeopleMixin:
+    """The naval academy, commissions and naval brigades (see the module notes)."""
+
+    # --- The academy ----------------------------------------------------------------------------
+
+    def _navy_roots(self):
+        return {self._root(h.nation) for h in self.hqs.values()}
+
+    def academy_tick(self):
+        """Enrol the young of the navies' ports (14-17) and commission the cadets who came of age."""
+        roots = self._navy_roots()
+        sim = self.sim
+        for person in sim.people_manager.people_list[1:]:
+            if person is None or not getattr(person, "alive", False) or person.Personality == 0:
+                continue
+            if self.is_naval_cadet(person):
+                if person.age >= ADULT_AGE:
+                    person.navy_rank = 0
+                    person.title = rank_name(0)
+                    self._tell(person.nation, f"{self.person_name(person.id)} leaves the naval academy "
+                                              f"a Lieutenant.")
+                continue
+            if (person.type != 1 or getattr(person, "job", 0) or getattr(person, "Unit", 0) not in (0, None, "")
+                    or not CADET_AGE <= person.age < ADULT_AGE or self._root(person.nation) not in roots
+                    or not self.is_port(person.home)):
+                continue
+            if random.Random(f"naval-academy-{person.id}").random() < NAVAL_CADET_SHARE:
+                person.give_job(NAVY_JOB)
+                person.navy_rank = None
+                person.title = CADET_TITLE
+                person.Unit = ""
+
+    @staticmethod
+    def is_naval_cadet(person):
+        return getattr(person, "job", 0) == NAVY_JOB and getattr(person, "navy_rank", 0) is None
+
+    def commission_candidates(self, tag):
+        """Civilians of the nation who could be commissioned into the navy, best seamen first."""
+        root = self._root(tag)
+        politics = self._politics()
+        found = [p for p in self.sim.people_manager.people_list[1:]
+                 if p is not None and getattr(p, "alive", False) and p.Personality != 0 and p.age >= ADULT_AGE
+                 and self._root(p.nation) == root and not getattr(p, "job", 0) and p.type != 1
+                 and getattr(p, "Unit", 0) in (0, None, "")
+                 and not (politics is not None and politics.leaders_of(p))]
+        return sorted(found, key=lambda p: (-int(getattr(p, "skill_navy", 0) or 0), p.id))
+
+    def commission_cost(self, by):
+        if by is None:
+            return 0
+        return NAVY_COMMISSION_IP * (1 if self.player_controls_navy() else OUTSIDE_PROMOTE_FACTOR)
+
+    def commission_naval(self, person_id, by=None):
+        person = self._person(person_id)
+        if person is None or person not in self.commission_candidates(person.nation):
+            return False, "They can't take a naval commission."
+        if by is not None and self._root(person.nation) != self._root(by.nation):
+            return False, "Not of your nation."
+        cost = self.commission_cost(by)
+        if by is not None and by.influence_points < cost:
+            return False, f"Needs {cost} influence."
+        politics = self._politics()
+        with self.sim.state_lock:
+            if by is not None:
+                by.influence_points -= cost
+                if politics is not None:
+                    politics.add_opinion_modifier(person, by.id, "Gave me a commission", APPOINTED_OPINION, months=24)
+            person.give_job(NAVY_JOB)
+            person.navy_rank = 0
+            person.title = rank_name(0)
+            person.Unit = ""
+            if politics is not None:
+                for _, people in self.naval_officers(person.nation):
+                    for officer in people:
+                        if officer.id != person.id and officer.Personality != 0 and officer.navy_rank is not None:
+                            politics.add_opinion_modifier(officer, person.id, "Bought a commission",
+                                                          COMMISSION_OPINION, months=24)
+            angry = self._navy_backlash(by) if by is not None else 0
+        return True, (f"{self.person_name(person.id)} is commissioned a Lieutenant in the navy. "
+                      f"The naval officers grumble.{self._backlash_note(angry)}")
+
+    # --- Naval brigades ---------------------------------------------------------------------------
+
+    def brigade_weapons(self, province_id):
+        """{equipment id: count} of rifles and shotguns in the province, best first."""
+        province = self._province_object(province_id)
+        if province is None:
+            return {}
+        types = getattr(self.sim, "equipment_types", {}) or {}
+        stock = {}
+        for eid, count in sorted(getattr(province, "equipment", {}).items(),
+                                 key=lambda kv: (-getattr(types.get(int(kv[0])), "dd", 0), int(kv[0]))):
+            item = types.get(int(eid))
+            if item is not None and item.type in BRIGADE_WEAPON_TYPES and count > 0:
+                stock[int(eid)] = int(count)
+        return stock
+
+    def can_land(self, ship):
+        """(ok, why not) for landing the ship's crew as a naval brigade where it lies."""
+        if ship is None:
+            return False, "No such ship."
+        if getattr(ship, "landed_unit", None):
+            return False, f"The {ship.name}'s crew is already ashore."
+        if ship.status not in IN_PORT or self.is_water(ship.location):
+            return False, f"The {ship.name} must lie in port."
+        if ship.tf_id:
+            return False, f"Take the {ship.name} out of its task force first."
+        if self.port_standing(ship.nation, ship.location) != HOME:
+            return False, "Only in one of our own ports."
+        captain = self._person(ship.captain_id)
+        if captain is None or not captain.alive or getattr(captain, "Unit", None) != f"ship:{ship.id}":
+            return False, f"The {ship.name} has no captain to lead them."
+        if ship.current_crew <= 0:
+            return False, f"The {ship.name} has no crew aboard."
+        arms = sum(self.brigade_weapons(ship.location).values())
+        if arms < ship.current_crew:
+            return False, (f"{self.province_name(ship.location)} holds {arms} rifles: "
+                           f"{ship.current_crew} are needed.")
+        return True, ""
+
+    def land_crew(self, ship_id):
+        """The crew goes ashore as a naval brigade under the captain. (ok, message, unit)."""
+        from units import create_unit
+        ship = self.ships.get(str(ship_id))
+        ok, why = self.can_land(ship)
+        if not ok:
+            return False, why, None
+        sim = self.sim
+        province = self._province_object(ship.location)
+        captain = self._person(ship.captain_id)
+        men = int(ship.current_crew)
+        with sim.state_lock:
+            group = sim._army_group_for(ship.nation)
+            unit = create_unit(sim.armies, name=f"{ship.name} Naval Brigade", nation=ship.nation,
+                               location=ship.location, home=ship.location, army=group.id, soldiers=men,
+                               type_of_unit=BRIGADE_TYPE, leader_id=captain.id, reserve=0, logistics=20,
+                               suply=men * BRIGADE_SUPPLY_DAYS, status=1)
+            unit.naval_ship = ship.id
+            need = men
+            for eid, count in self.brigade_weapons(ship.location).items():
+                if need <= 0:
+                    break
+                need -= unit.take_equipment_from(province, eid, min(count, need))
+            province.units_in_here.append(unit.id)
+            province.units_from_here.append(unit.id)
+            main = sim.main_hq_for(ship.nation)
+            if main is not None and unit.id not in main.subordinate_units_ids:
+                main.subordinate_units_ids.append(unit.id)
+            captain.Unit = unit.id
+            if (getattr(captain, "rank", None) or 0) < sim.required_rank(unit) or captain.rank is None:
+                captain.rank = max(getattr(captain, "rank", None) or 0, sim.required_rank(unit))
+            sim.update_leadership(unit)
+            ship.current_crew = 0
+            ship.landed_unit = unit.id
+        text = f"The {ship.name}'s {men} men go ashore at {self.province_name(ship.location)} as the {unit.name}."
+        self._tell(ship.nation, text)
+        return True, text, unit
+
+    def brigade_of(self, person):
+        """The ship whose brigade this captain leads ashore, or None."""
+        unit_id = getattr(person, "Unit", None)
+        if not unit_id or str(unit_id).startswith(("ship:", "nhq:", "wreck:")):
+            return None
+        for ship in self.ships.values():
+            if getattr(ship, "landed_unit", None) == unit_id and ship.captain_id == person.id:
+                return ship
+        return None
+
+    def ship_of_brigade(self, unit):
+        ship = self.ships.get(str(getattr(unit, "naval_ship", "") or ""))
+        return ship if ship is not None and getattr(ship, "landed_unit", None) == unit.id else None
+
+    def can_reembark(self, ship):
+        if ship is None or not getattr(ship, "landed_unit", None):
+            return False, "Its crew is aboard."
+        unit = self.sim._find_unit_by_id(ship.landed_unit)
+        if unit is None:
+            return False, "The brigade is gone."
+        if unit.location != ship.location or ship.status not in IN_PORT:
+            return False, f"The {unit.name} must be in port with the {ship.name} ({self.province_name(ship.location)})."
+        if getattr(self.sim, "combat", None) is not None and self.sim.combat.in_battle(unit.id):
+            return False, f"The {unit.name} is fighting."
+        return True, ""
+
+    def reembark(self, ship_id):
+        """The brigade goes back aboard: its men (up to the ship's crew) and its rifles."""
+        ship = self.ships.get(str(ship_id))
+        ok, why = self.can_reembark(ship)
+        if not ok:
+            return False, why
+        sim = self.sim
+        unit = sim._find_unit_by_id(ship.landed_unit)
+        province = self._province_object(ship.location)
+        with sim.state_lock:
+            men = min(int(unit.soldiers), ship.crew)
+            for eid, count in sorted(dict(unit.equipment).items()):
+                unit.return_equipment_to(province, eid, count)
+            captain = self._person(getattr(unit, "leader_id", 0) or 0)
+            sim.remove_unit(unit)
+            for lst in (province.units_in_here, province.units_from_here):
+                if unit.id in lst:
+                    lst.remove(unit.id)
+            ship.current_crew = men
+            ship.landed_unit = None
+            if captain is not None and captain.alive and captain.id == ship.captain_id:
+                captain.Unit = f"ship:{ship.id}"
+                captain.give_job(NAVY_JOB)
+        text = f"The {unit.name} goes back aboard the {ship.name}: {men} men."
+        self._tell(ship.nation, text)
+        return True, text
+
+    def check_brigades(self):
+        """A brigade that is gone (destroyed, surrendered): its ship stays without its men; the
+        captain, if alive and free, goes back aboard."""
+        sim = self.sim
+        for ship in sorted(self.ships.values(), key=lambda s: s.id):
+            unit_id = getattr(ship, "landed_unit", None)
+            if not unit_id or sim._find_unit_by_id(unit_id) is not None:
+                continue
+            ship.landed_unit = None
+            captain = self._person(ship.captain_id)
+            if (captain is not None and captain.alive and getattr(captain, "prisoner_of", None) is None
+                    and getattr(captain, "Unit", None) in (unit_id, 0, None, "")):
+                captain.Unit = f"ship:{ship.id}"
+                captain.give_job(NAVY_JOB)
+            self._tell(ship.nation, f"The {ship.name}'s naval brigade is lost; the ship has no crew.", public=True)
 
 
 class _Probe:

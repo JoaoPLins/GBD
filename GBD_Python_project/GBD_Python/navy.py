@@ -71,7 +71,7 @@ import shipDesign as design
 from gamePaths import DATA_DIR
 from navalBombard import BombardMixin, BOMBARD_STANCES, STAND_OFF
 from navalCombat import SurfaceMixin, NavalBattle  # noqa: F401  (NavalBattle: saved with the navy)
-from navyCommand import NavyCommandMixin
+from navyCommand import NavyCommandMixin, NavyPeopleMixin
 from savegame import Saveable
 
 DEFAULT_SHIPS_JSON = DATA_DIR / "starting_ships.json"
@@ -243,6 +243,7 @@ class Ship(Saveable):
         self.status = DOCKED
         self.captain_id = 0
         self.officers = []                 # person ids
+        self.landed_unit = None            # the naval brigade its crew forms ashore (navyCommand.land_crew)
         self.tf_id = None                  # the task force it sails in
         self.interned_by = None            # the neutral nation holding it
         self.design_id = None              # the ShipDesign it was built to
@@ -320,7 +321,7 @@ class Ship(Saveable):
         for name, value in (("current_speed", 0.0), ("issailboat", False), ("FuelConsuption", 0.0),
                             ("spotEquipment", 1), ("fuelCapacity", 0), ("fuel", 0.0), ("displacement", 0),
                             ("keel", 0.0), ("design_id", None), ("belt", 0.0), ("deck", 0.0), ("turret", 0.0),
-                            ("torpedoes", 0), ("fire_control", 1)):
+                            ("torpedoes", 0), ("fire_control", 1), ("landed_unit", None)):
             if not hasattr(self, name):
                 setattr(self, name, value)
         if not hasattr(self, "size"):
@@ -394,7 +395,7 @@ class NavalHQ(Saveable):
         self.staff = []                    # person ids
 
 
-class NavyManager(NavyCommandMixin, SurfaceMixin, BombardMixin, Saveable):
+class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin, Saveable):
     SAVE_KIND = "navy"
     NOT_SAVED = {"_areas": "map area of each province, worked out from the static polygons on demand"}
 
@@ -864,6 +865,9 @@ class NavyManager(NavyCommandMixin, SurfaceMixin, BombardMixin, Saveable):
             return False, "Pick a mission."
         if not ships:
             return False, "Pick the ships first."
+        ashore = next((s for s in ships if getattr(s, "landed_unit", None)), None)
+        if ashore is not None:
+            return False, f"The {ashore.name}'s crew is ashore."
         label = rule["label"]
         kinds = {s.kind for s in ships}
         banned = sorted(k for k in kinds if k in rule.get("no", ()))
@@ -1291,6 +1295,9 @@ class NavyManager(NavyCommandMixin, SurfaceMixin, BombardMixin, Saveable):
         self.ai_form_cargo()
         self.ai_form_surface()
         self.ai_bombard()
+        self.check_brigades()
+        if getattr(self.sim, "current_day", 0) == 1:
+            self.academy_tick()
         self._daily_ships()
         self.fill_posts()
 
@@ -1508,6 +1515,7 @@ class NavyManager(NavyCommandMixin, SurfaceMixin, BombardMixin, Saveable):
         posted = [p for p in self.sim.people_manager.people_list[1:]
                   if p is not None and getattr(p, "job", 0) == NAVY_JOB and getattr(p, "alive", False)]
         self._join_navy_faction(posted)
+        self.academy_tick()
 
     def _recruit(self, nation, homes, best=False):
         """An unassigned adult of the nation: from these provinces first, then its ports,
@@ -1524,6 +1532,8 @@ class NavyManager(NavyCommandMixin, SurfaceMixin, BombardMixin, Saveable):
         if not pool:
             return None
         def order(p):
+            if getattr(p, "job", 0) == NAVY_JOB:          # an officer ashore awaiting a post comes first
+                return (-1, -int(getattr(p, "navy_rank", 0) or 0), p.id)
             here = (0 if p.home in homes else 1 if self.is_port(p.home) else 2) + (0 if p.nation == nation else 3)
             seniority = -(p.age + p.skill_navy / 2) if best else p.age
             return (here, seniority, p.id)
@@ -1542,6 +1552,12 @@ class NavyManager(NavyCommandMixin, SurfaceMixin, BombardMixin, Saveable):
             ship = self.ships.get(post[5:])
             if ship is not None:
                 return ("Captain of the " if ship.captain_id == person.id else "Officer on the ") + ship.name
+        ship = self.brigade_of(person)
+        if ship is not None:
+            unit = self.sim._find_unit_by_id(ship.landed_unit)
+            return f"Leads the {unit.name if unit else 'naval brigade'} ashore"
+        if self.is_naval_cadet(person):
+            return "Naval academy"
         if post.startswith("nhq:"):
             hq = self.hqs.get(post[4:])
             if hq is not None:

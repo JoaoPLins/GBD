@@ -178,3 +178,111 @@ def test_the_ai_shells_rebels_on_the_shore_when_they_have_no_ships(sim, monkeypa
 def _probe(nv, ids):
     ships = [nv.ships[i] for i in ids]
     return command._Probe(ships[0].nation, ships[0].location, max(s.draft for s in ships), ships)
+
+
+# --- The naval academy and commissions ---------------------------------------------------------
+
+def test_the_naval_academy_takes_young_men_of_the_ports_and_commissions_them_at_18(sim):
+    nv = sim.navy
+    youths = [p for p in sim.people_manager.people_list[1:]
+              if p is not None and p.type == 1 and command.CADET_AGE <= p.age < command.ADULT_AGE
+              and nv.is_port(p.home) and nv._root(p.nation) in nv._navy_roots()]
+    cadets = [p for p in youths if nv.is_naval_cadet(p)]
+    assert cadets and len(cadets) < len(youths)
+    cadet = cadets[0]
+    assert cadet.title == command.CADET_TITLE and cadet.rank is None
+    assert nv.person_post(cadet) == "Naval academy"
+    groups = dict(nv.naval_officers(cadet.nation))
+    assert cadet in groups[None] and list(dict(nv.naval_officers(cadet.nation)))[-1] is None   # cadets listed last
+    assert not nv.naval_promotion(cadet, None)[2]
+    assert all(cadet not in nv.captain_candidates(s) for s in nv.ships.values())
+    cadet.age = command.ADULT_AGE
+    sim._monthly_ranks()                                   # the army's academy leaves them be
+    assert cadet.rank is None
+    nv.academy_tick()
+    assert cadet.navy_rank == 0 and cadet.title == "Lieutenant" and cadet.Unit == ""
+    assert nv._recruit(cadet.nation, [1]) is cadet          # first in line for a post
+
+
+def test_a_civilian_can_buy_a_naval_commission(sim):
+    nv = sim.navy
+    me = player(sim)
+    me.influence_points = 200
+    civilian = nv.commission_candidates("URU")[0]
+    cost = nv.commission_cost(me)
+    assert cost == command.NAVY_COMMISSION_IP * command.OUTSIDE_PROMOTE_FACTOR       # the navy isn't ours
+    ok, text = nv.commission_naval(civilian.id, by=me)
+    assert ok, text
+    assert civilian.job == navy.NAVY_JOB and civilian.navy_rank == 0 and me.influence_points == 200 - cost
+    officer = sim.people_manager.get_person(nv.ships["S1"].captain_id)
+    assert any(m[0] == "Bought a commission" for m in officer.opinion_modifiers.get(civilian.id, []))
+    assert civilian not in nv.commission_candidates("URU")
+
+
+# --- Naval brigades ------------------------------------------------------------------------------
+
+def arm(sim, province_id, rifles=500):
+    sim.navy._province_object(province_id).add_equipment(3, rifles)       # Remington rifles
+
+
+def test_a_crew_lands_as_a_brigade_only_with_rifles_in_the_port(sim):
+    nv = sim.navy
+    ship = nv.ships["S1"]
+    ok, why = nv.can_land(ship)
+    assert not ok and "rifles" in why
+    arm(sim, ship.location, ship.current_crew - 1)
+    assert not nv.can_land(ship)[0]
+    arm(sim, ship.location, 100)
+    men = ship.current_crew
+    ok, text, unit = nv.land_crew(ship.id)
+    assert ok, text
+    captain = sim.people_manager.get_person(ship.captain_id)
+    assert unit.soldiers == men and ship.current_crew == 0 and not ship.can_sail()
+    assert unit.leader_id == captain.id and captain.Unit == unit.id and unit.naval_ship == ship.id
+    assert sum(unit.equipment.values()) == men
+    assert nv.person_post(captain).startswith("Leads the")
+    nv.fill_posts()
+    assert ship.captain_id == captain.id                    # still their ship's captain
+    assert not nv.mission_check("surface", [ship])[0]       # no task force without its crew
+
+
+def test_a_naval_brigade_answers_to_whoever_commands_the_navy(sim):
+    nv = sim.navy
+    ship = nv.ships["S1"]
+    arm(sim, ship.location)
+    _, _, unit = nv.land_crew(ship.id)
+    assert not sim.player_commands(unit)                    # the Marina's: the war AI moves it
+    command_navy(sim)
+    assert sim.player_commands(unit)
+    army_unit = next(u for u in sim._all_units() if u.nation == "URU" and not getattr(u, "naval_ship", None))
+    assert sim.player_commands(army_unit)
+
+
+def test_the_brigade_reembarks_in_its_ships_port(sim):
+    nv = sim.navy
+    ship = nv.ships["S1"]
+    arm(sim, ship.location)
+    province = nv._province_object(ship.location)
+    before = province.equipment.get(3, 0)
+    _, _, unit = nv.land_crew(ship.id)
+    unit.soldiers -= 5                                      # lost men ashore
+    unit.location = 2
+    ok, why = nv.reembark(ship.id)
+    assert not ok and "port" in why
+    unit.location = ship.location
+    ok, text = nv.reembark(ship.id)
+    assert ok, text
+    assert ship.current_crew == ship.crew - 5 and ship.landed_unit is None
+    assert sim._find_unit_by_id(unit.id) is None and province.equipment.get(3, 0) == before
+    assert sim.people_manager.get_person(ship.captain_id).Unit == f"ship:{ship.id}"
+
+
+def test_a_lost_brigade_leaves_its_ship_without_a_crew(sim):
+    nv = sim.navy
+    ship = nv.ships["S1"]
+    arm(sim, ship.location)
+    _, _, unit = nv.land_crew(ship.id)
+    sim.remove_unit(unit)
+    quiet(nv.check_brigades)
+    assert ship.landed_unit is None and ship.current_crew == 0
+    assert sim.people_manager.get_person(ship.captain_id).Unit == f"ship:{ship.id}"

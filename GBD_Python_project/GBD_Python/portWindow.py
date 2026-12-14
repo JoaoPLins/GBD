@@ -75,6 +75,29 @@ class PortWindow(LogisticsWindow):
         if tf is not None:
             self.picked = []
 
+    def land_crews(self):
+        """The picked ships' crews go ashore as naval brigades (rifles from the province)."""
+        navy = self.navy()
+        texts, ok_all = [], True
+        with self.simulation().state_lock:
+            for ship_id in list(self.picked):
+                ok, text, _ = navy.land_crew(ship_id)
+                texts.append(text)
+                ok_all = ok_all and ok
+        self.message, self.message_ok = " ".join(texts), ok_all
+        self.picked = []
+
+    def reembark(self):
+        navy = self.navy()
+        texts, ok_all = [], True
+        with self.simulation().state_lock:
+            for ship_id in list(self.picked):
+                ok, text = navy.reembark(ship_id)
+                texts.append(text)
+                ok_all = ok_all and ok
+        self.message, self.message_ok = " ".join(texts), ok_all
+        self.picked = []
+
     def select(self, tf_id):
         game = self.game
         game.tf_selected = tf_id
@@ -204,6 +227,8 @@ class PortWindow(LogisticsWindow):
                 where, where_color = (tf.name if tf else "-"), theme.PANEL_TEXT
                 if ship.status == naval.ANCHORED:
                     where, where_color = f"{where}, at anchor", WARN
+            elif getattr(ship, "landed_unit", None):
+                where, where_color = "crew ashore", WARN
             else:
                 where, where_color = "in port", theme.PANEL_TEXT_DIM
             if not ours:
@@ -268,9 +293,21 @@ class PortWindow(LogisticsWindow):
                 info += f"  {len(picked)} ships picked." + (f"  {why}" if why else "")
         else:
             ok, info = False, "Tick the ships, then pick a mission." if free else "No free ships of ours here."
-        self._text(info, (area.left, y), theme.PANEL_TEXT if ok else theme.PANEL_TEXT_DIM, width=area.width - 170)
+        land = [s for s in picked if navy.can_land(s)[0]]
+        back = [s for s in picked if navy.can_reembark(s)[0]]
+        bw = 120
+        self._text(info, (area.left, y), theme.PANEL_TEXT if ok else theme.PANEL_TEXT_DIM,
+                   width=area.width - 170 - 2 * (bw + 6))
+        self._button(pygame.Rect(area.right - 160 - 2 * (bw + 6), y - 4, bw, line_h + 8), "Land crews",
+                     self.land_crews, accent=TAB_ACCENT, enabled=bool(land) and len(land) == len(picked))
+        self._button(pygame.Rect(area.right - 160 - (bw + 6), y - 4, bw, line_h + 8), "Re-embark",
+                     self.reembark, accent=TAB_ACCENT, enabled=bool(back) and len(back) == len(picked))
         self._button(pygame.Rect(area.right - 160, y - 4, 160, line_h + 8), "Form task force", self.form,
                      accent=TAB_ON, enabled=ok)
+        if len(picked) == 1 and not ok and not land and not back and not self.message:
+            why = navy.can_land(picked[0])[1] if not getattr(picked[0], "landed_unit", None) \
+                else navy.can_reembark(picked[0])[1]
+            self._text(why, (area.left, y + line_h + 2), theme.PANEL_TEXT_DIM, width=area.width - 170)
         y += line_h + 8
         if self.message:
             self._text(self.message, (area.left, y), GOOD if self.message_ok else BAD, width=area.width)

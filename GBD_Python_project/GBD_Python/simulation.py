@@ -1885,8 +1885,8 @@ class Simulation(threading.Thread, Saveable):
 	def _monthly_ranks(self):
 		"""Cadets who came of age become lieutenants; nobody under age keeps a command."""
 		for person in self.people_manager.people_list[1:]:
-			if person is None or person.Personality == 0 or person.type != 1:
-				continue
+			if person is None or person.Personality == 0 or person.type != 1 or getattr(person, "job", 0) == 6:
+				continue             # naval cadets leave their own academy (navyCommand.academy_tick)
 			if person.rank is None and person.age >= ranks.ADULT_AGE:
 				ranks.set_rank(person, 0)
 			elif person.age < ranks.ADULT_AGE and getattr(person, "Unit", 0):
@@ -2084,7 +2084,12 @@ class Simulation(threading.Thread, Saveable):
 		"""Does the player command this unit? Only their own nation's units: playing Brazil
 		doesn't give them Rio Grande do Sul's."""
 		nation = getattr(unit, "nation", None)
-		return bool(nation) and nation == self.player_nation
+		if not nation or nation != self.player_nation:
+			return False
+		navy = getattr(self, "navy", None)
+		if getattr(unit, "naval_ship", None) and navy is not None and not navy.player_controls_navy(nation):
+			return False             # a naval brigade answers to the navy's chief
+		return True
 
 	def at_war(self, tag_a, tag_b):
 		"""True when the two nations (or their parent nations) are on opposite sides of an active war."""

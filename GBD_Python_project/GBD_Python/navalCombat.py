@@ -1111,6 +1111,9 @@ class SurfaceMixin:
             captain = self._person(ship.captain_id)
             if captain is not None and captain.alive and getattr(captain, "Unit", None) == post:
                 continue
+            if (captain is not None and captain.alive and getattr(ship, "landed_unit", None)
+                    and getattr(captain, "Unit", None) == ship.landed_unit):
+                continue                                   # leading the crew ashore
             ship.captain_id = 0
             person = self._person(ship.officers.pop(0)) if ship.officers else None
             if person is None and ship.status == DOCKED and self.port_standing(ship.nation, ship.location) == "home":

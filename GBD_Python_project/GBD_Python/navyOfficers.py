@@ -1,6 +1,9 @@
-"""The Navy window's Officers tab: our navy's officers by naval rank, who leads the navy and
-whether that gives us its ships, and a card to act on the officer clicked (the character actions,
-naval promotion, and appointing them captain of a ship in port or admiral of a naval HQ).
+"""The Navy window's Officers tab: a navy's officers by naval rank (the naval academy's cadets
+last), who leads the navy and whether that gives us its ships, its naval HQs (also opened by
+clicking an HQ counter on the map), and a card to act on the officer clicked (the character
+actions, naval promotion, and appointing them captain of a ship in port or admiral of a naval
+HQ). "Commission a civilian..." lists people who could be commissioned straight into the navy.
+Another navy's officers can be looked at, not acted on.
 
 Mixed into shipDesigner.ShipDesignWindow. While the navy isn't ours (its chief is of another
 faction) the list is the same, but appointments and promotions cost far more influence and
@@ -9,7 +12,7 @@ anger the navy faction (navyCommand.py).
 import pygame
 
 import uiTheme as theme
-from logisticsWindow import GOOD, BAD
+from logisticsWindow import GOOD, BAD, WARN
 from politics import CHARACTER_ACTIONS, PERSONALITY_NAMES
 
 SELECTED_ROW = (126, 104, 52)
@@ -61,6 +64,46 @@ class NavyOfficersMixin:
 
     # --- Actions ---------------------------------------------------------------------------
 
+    def officer_tag(self):
+        return getattr(self, "officer_nation", None) or self._ours()
+
+    def open_hq(self, hq_id):
+        """From the HQ counter on the map: that navy's officers, its admiral picked."""
+        navy = self.navy()
+        hq = navy.hqs.get(str(hq_id)) if navy is not None else None
+        if hq is None:
+            return
+        self.tab = "officers"
+        self.hq_id = hq.id
+        self.officer_nation = navy._root(hq.nation)
+        self.officer_id = hq.admiral_id or None
+        self.officer_message = None
+        self.commissioning = False
+        if not self.open:
+            self.toggle()
+
+    def pick_hq(self, hq_id):
+        hq = self.navy().hqs.get(hq_id)
+        self.hq_id = hq_id
+        if hq is not None and hq.admiral_id:
+            self.select_naval_officer(hq.admiral_id)
+
+    def show_navy(self, tag):
+        self.officer_nation = tag
+        self.hq_id = None
+        self.officer_id = None
+        self.commissioning = False
+
+    def toggle_naval_commissioning(self):
+        self.commissioning = not getattr(self, "commissioning", False)
+        self.officer_message = None
+
+    def naval_commission(self, person_id):
+        self.officer_message = self.navy().commission_naval(person_id, by=self.player())
+        if self.officer_message[0]:
+            self.commissioning = False
+            self.officer_id = person_id
+
     def select_naval_officer(self, person_id):
         self.officer_id = person_id
         self.officer_message = None
@@ -92,29 +135,118 @@ class NavyOfficersMixin:
 
     def _draw_officers_tab(self, inner):
         navy = self.navy()
-        tag = self._ours()
+        tag = self.officer_tag()
+        mine = tag == self._ours()
         font = self.graphics.ui_font
         line_h = font.get_linesize()
-        ours, text = navy.navy_control_text(tag)
-        self._text(text, (inner.left, inner.top), GOOD if ours else BAD, width=inner.width)
-        top = inner.top + line_h + 10
+        x = inner.left
+        for other in sorted({navy._root(h.nation) for h in navy.hqs.values()} | {self._ours()}):
+            w = font.size(other)[0] + 22
+            self._button(pygame.Rect(x, inner.top, w, line_h + 6), other, lambda t=other: self.show_navy(t),
+                         accent=SELECTED_ROW if other == tag else MOVE_ACCENT)
+            x += w + 6
+        if mine:
+            ours, text = navy.navy_control_text(tag)
+            color = GOOD if ours else BAD
+        else:
+            chief = navy.navy_chief(tag)
+            text, color = (f"{navy.person_name(chief.id)} leads the navy." if chief else "No chief."), theme.PANEL_TEXT_DIM
+        self._text(text, (x + 10, inner.top + 3), color, width=inner.right - x - 10)
+        top = inner.top + line_h + 14
         groups = navy.naval_officers(tag)
         everyone = [p for _, people in groups for p in people]
         if getattr(self, "officer_id", None) not in {p.id for p in everyone}:
             self.officer_id = everyone[0].id if everyone else None
         list_rect = pygame.Rect(inner.left, top, int(inner.width * 0.58), inner.bottom - top)
-        card_rect = pygame.Rect(list_rect.right + 12, top, inner.right - list_rect.right - 12, inner.bottom - top)
-        self._draw_naval_list(self._box(list_rect, f"Officers of the navy - {len(everyone)}"), groups)
-        self._draw_naval_card(self._box(card_rect, "Officer"), self._person(self.officer_id))
+        right = pygame.Rect(list_rect.right + 12, top, inner.right - list_rect.right - 12, inner.bottom - top)
+        hqs = sorted((h for h in navy.hqs.values() if navy._root(h.nation) == tag), key=lambda h: h.id)
+        hq_h = (line_h + 8) * (len(hqs) + 2) + line_h * 2 + 40
+        hq_rect = pygame.Rect(right.left, right.top, right.width, hq_h)
+        card_rect = pygame.Rect(right.left, hq_rect.bottom + 12, right.width, right.bottom - hq_rect.bottom - 12)
+        commissioning = mine and getattr(self, "commissioning", False)
+        cadets = sum(len(p) for r, p in groups if r is None)
+        list_box = self._box(list_rect, "Commission a civilian into the navy" if commissioning
+                             else f"Officers of the navy - {len(everyone) - cadets}, cadets {cadets}")
+        if mine:
+            toggle = pygame.Rect(list_rect.right - 200, list_rect.top + 2, 196, line_h + 4)
+            self._button(toggle, "Back to officers" if commissioning else "Commission a civilian...",
+                         self.toggle_naval_commissioning, accent=MOVE_ACCENT)
+        if commissioning:
+            self._draw_naval_commission_list(list_box)
+        else:
+            self._draw_naval_list(list_box, groups)
+        self._draw_naval_hqs(self._box(hq_rect, "Naval HQs"), hqs)
+        self._draw_naval_card(self._box(card_rect, "Officer"), self._person(self.officer_id), mine)
+
+    def _draw_naval_hqs(self, area, hqs):
+        navy = self.navy()
+        font_w = self.graphics.ui_font.size("0")[0]
+        widths = [area.width - font_w * 34 - 8, font_w * 14, font_w * 20]
+        widths = [max(40, widths[0]), widths[1], area.width - max(40, widths[0]) - widths[1]]
+        chief = navy.chief_hq(self.officer_tag())
+        rows = []
+        for hq in hqs:
+            chosen = hq.id == getattr(self, "hq_id", None)
+
+            def hook(row_rect, cols, hq=hq, chosen=chosen):
+                if chosen:
+                    pygame.draw.rect(self.graphics.screen, SELECTED_ROW, row_rect, 1)
+                self._buttons.append((row_rect, lambda: self.pick_hq(hq.id)))
+
+            rows.append(([hq.name + ("  (chief)" if hq is chief else ""), navy.province_name(hq.location),
+                          f"{navy.person_name(hq.admiral_id)}"],
+                         [theme.PANEL_HEADER if chosen else theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT], hook))
+        lh = self.graphics.ui_font.get_linesize()
+        self._list(pygame.Rect(area.left, area.top, area.width, area.height - lh * 2 - 14),
+                   f"naval_hqs_{self.officer_tag()}", ["HQ", "At", "Admiral"], widths, rows)
+        hq = navy.hqs.get(getattr(self, "hq_id", None) or "")
+        if hq is not None and hq in hqs:
+            names = ", ".join(s.name for s in sorted(navy.ships_of_hq(hq.id), key=lambda s: s.id)) or "no ships"
+            staff = ", ".join(navy.person_name(i) for i in hq.staff) or "none"
+            self._text(f"Ships: {names}.  Staff: {staff}.", (area.left, area.bottom - lh * 2 - 4),
+                       theme.PANEL_TEXT_DIM, width=area.width)
+
+    def _draw_naval_commission_list(self, area):
+        navy = self.navy()
+        player = self.player()
+        font_w = self.graphics.ui_font.size("0")[0]
+        cost = navy.commission_cost(player)
+        people = navy.commission_candidates(self._ours())[:120]
+        widths = [font_w * 11, area.width - font_w * 11 - font_w * 33 - 14, font_w * 11, font_w * 12, font_w * 5,
+                  font_w * 5]
+        types = {2: "Engineer", 3: "Politician", 4: "Agitator", 5: "Notable", 0: "Spy"}
+        rows = []
+        for person in people:
+            fac_label, fac_color = self._fac(person)
+            opinion_text, opinion = self._op(person)
+
+            def hook(row_rect, cols, person=person):
+                x, w = cols[0]
+                self._button(pygame.Rect(x, row_rect.top + 1, w - 6, row_rect.height - 2), f"Hire {cost}",
+                             lambda: self.naval_commission(person.id),
+                             accent=ACTION_ACCENT if navy.player_controls_navy() else COSTLY_ACCENT,
+                             enabled=player.influence_points >= cost)
+
+            rows.append(([None, f"{person.name} {person.familyName}", types.get(person.type, "-"), fac_label,
+                          self._skill(person, person.skill_navy), opinion_text],
+                         [None, theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, fac_color, theme.PANEL_TEXT,
+                          GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT], hook))
+        line_h = self.graphics.ui_font.get_linesize()
+        self._text(f"People with no job you can commission as naval Lieutenants ({cost} IP each). The naval officers "
+                   f"will resent them.", (area.left, area.top), WARN, width=area.width)
+        list_area = pygame.Rect(area.left, area.top + line_h + 6, area.width, area.height - line_h - 6)
+        self._list(list_area, "naval_commission", ["", "Person", "Now", "Faction", "Navy", "You"], widths, rows,
+                   ["left", "left", "left", "left", "right", "right"])
 
     def _draw_naval_list(self, area, groups):
         navy = self.navy()
-        chief = navy.navy_chief(self._ours())
+        chief = navy.navy_chief(self.officer_tag())
         font_w = self.graphics.ui_font.size("0")[0]
         widths = [area.width - font_w * 50 - 14, font_w * 24, font_w * 12, font_w * 5, font_w * 5, font_w * 4]
         rows = []
         for rank, people in groups:
-            rows.append(([f"{navy.rank_label(rank)}s  ({len(people)})", "", "", "", "", ""], [theme.PANEL_HEADER] * 6, None))
+            head = f"{navy.rank_label(rank)}s" if rank is not None else "Naval academy (under 18)"
+            rows.append(([f"{head}  ({len(people)})", "", "", "", "", ""], [theme.PANEL_HEADER] * 6, None))
             for person in people:
                 fac_label, fac_color = self._fac(person)
                 selected = person.id == self.officer_id
@@ -137,7 +269,7 @@ class NavyOfficersMixin:
         self._list(area, "naval_officers", ["Officer", "Posting", "Faction", "Age", "Navy", "You"], widths, rows,
                    ["left", "left", "left", "right", "right", "right"])
 
-    def _draw_naval_card(self, area, person):
+    def _draw_naval_card(self, area, person, mine=True):
         sim = self.simulation()
         navy = self.navy()
         politics = sim.politics
@@ -167,19 +299,19 @@ class NavyOfficersMixin:
         y += 6
         ours = navy.player_controls_navy()
         buttons = []
-        if person.Personality != 0:
+        if person.Personality != 0 and mine:
             for action in ("talk", "approach", "convert", "recruit"):
                 ok, _ = politics.action_available(action, player, person)
                 buttons.append((CHARACTER_ACTIONS[action]["label"], lambda a=action: self.naval_action(a, person),
                                 ACTION_ACCENT, ok))
             new, cost, can, _ = navy.naval_promotion(person, player)
-            if new is not None and new < len(navy.rank_ladder()):
+            if new is not None and new < len(navy.rank_ladder()) and not navy.is_naval_cadet(person):
                 buttons.append((f"Promote to {navy.rank_label(new, short=True)} ({cost} IP)",
                                 lambda: self.naval_promote(person.id), ACTION_ACCENT if ours else COSTLY_ACCENT, can))
         buttons.append(("Show in People", lambda: self.show_in_people(person.id), MOVE_ACCENT, True))
         y = self._button_rows(area, y, buttons, line_h)
 
-        if person.Personality != 0:
+        if person.Personality != 0 and mine and not navy.is_naval_cadet(person):
             ap, ip = navy.appoint_cost(player)
             cost = f"{ap} AP" + (f" + {ip} IP" if ip else "")
             posts = [("admiral", hq) for hq in sorted(navy.hqs.values(), key=lambda h: h.id)
