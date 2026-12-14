@@ -126,5 +126,5 @@ def create_nation_ais(simulation):
     return {
         nation.tag: NationAI(nation.tag, simulation)
         for nation in simulation.nation_manager.get_all_nations()
-        if nation.tag != simulation.player_nation
+        if nation.tag != simulation.player_nation and not getattr(nation, "offmap", False)
     }

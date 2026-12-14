@@ -377,6 +377,7 @@ class People(Saveable):
         self.leads_faction = False
         self.lobbying_leader = False
         self.ongoing = []           # [{"action": "approach", "target": id}] repeated until done
+        self.wealth = 0             # money of their own, in points (economy.py)
 
         self.calculate_skills()
         self.skill_navy = naval_skill(self)
@@ -384,6 +385,8 @@ class People(Saveable):
     def after_load(self, ctx=None):
         if not hasattr(self, "skill_navy"):
             self.skill_navy = naval_skill(self)
+        if not hasattr(self, "wealth"):
+            self.wealth = 0
     
     def calculate_age_start(self, current_year):
         self.age = current_year - self.birthdayyear

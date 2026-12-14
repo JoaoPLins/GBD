@@ -82,9 +82,15 @@ class Nation(Saveable):
         data.update(self.extra)
         return data
 
+    @property
+    def offmap(self) -> bool:
+        """A foreign power with no land on the map (Britain, France...): ships reach it by
+        leaving the map (economy.py)."""
+        return self.type == "offmap"
+
     def return_capital_id_int(self):
         """Return the capital_id as an integer, or None if not set."""
-        if self.capital_id is not None:
+        if self.capital_id is not None and str(self.capital_id).strip() != "":
             try:
                 return int(self.capital_id)
             except ValueError:
@@ -166,6 +172,10 @@ class NationManager(Saveable):
     def get_all_nations(self) -> List[Nation]:
         """Get all nations."""
         return list(self.nations.values())
+
+    def get_map_nations(self) -> List[Nation]:
+        """The nations with a place on the map (not the off-map foreign powers)."""
+        return [n for n in self.nations.values() if not n.offmap]
     
     def get_by_type(self, nation_type: str) -> List[Nation]:
         """Get all nations of a specific type."""
