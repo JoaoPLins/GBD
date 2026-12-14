@@ -89,6 +89,9 @@ class Graphics:
         self.panel_width: int = 304
         self.map_mode: str = "political"
         self._map_mode_button_rects: list = []  # (rect, mode key)
+        # Unit filters ("militia", "all", "others"): units the player chose not to see on the map.
+        self.unit_filters: set = set()
+        self._unit_filter_button_rects: list = []  # (rect, filter key)
         
         self.logistics_window = LogisticsWindow(self)
         self.industry_window = IndustryWindow(self)
@@ -1761,7 +1764,7 @@ class Graphics:
         province_groups: Dict[int, list] = {}
         for army in armies.values():
             for unit in army.get_all_units():
-                if not self._is_unit_visible_to_player(unit):
+                if not self._is_unit_visible_to_player(unit) or self._unit_hidden_by_filter(unit):
                     continue
                 loc = getattr(unit, "location", None)
                 if loc is None:
@@ -1834,7 +1837,8 @@ class Graphics:
         font = self._label_font(18)
         for unit_id in [m[0] for m in list(sim.moviment_list) if m]:
             unit = self._find_unit_by_id(unit_id)
-            if unit is None or not self._is_player_side_nation(getattr(unit, "nation", None)):
+            if (unit is None or not self._is_player_side_nation(getattr(unit, "nation", None))
+                    or self._unit_hidden_by_filter(unit)):
                 continue
             info = sim.route_info(unit_id)
             if info is None:
@@ -2459,8 +2463,7 @@ class Graphics:
         # One row per target: the label on the left, - and + on the right.
         rects = {}
         for i, (key, label) in enumerate((("suply", f"Target Supply: {target_suply:,}"),
-                                          ("ammo", f"Target Ammo: {target_ammo:,}"
-                                                   + (" (needs hub)" if target_ammo and not hub_checked else "")))):
+                                          ("ammo", f"Target Ammo: {target_ammo:,}"))):
             row_y = target_label_y + i * row_h
             blit_fitted_text(label, row_y + max(0, (target_btn_size - line_h) // 2))
             if can_toggle_hub:
@@ -2803,11 +2806,68 @@ class Graphics:
             self.screen.blit(font.render(text, True, theme.PANEL_TEXT), (legend.left + 28, y))
             y += line_h
 
+    # (key, button label): the unit filters, bottom of the map beside the map modes.
+    UNIT_FILTERS = (
+        ("militia", "Hide militia"),
+        ("others", "Hide others"),
+        ("all", "Hide all units"),
+    )
+
+    def toggle_unit_filter(self, key: str) -> None:
+        if key in self.unit_filters:
+            self.unit_filters.discard(key)
+        elif any(k == key for k, _ in self.UNIT_FILTERS):
+            self.unit_filters.add(key)
+
+    def _unit_hidden_by_filter(self, unit) -> bool:
+        """True when the player's unit filters keep this unit off the map: militia, units
+        they don't command (foreign, or the navy's while it isn't theirs), or all of them."""
+        filters = self.unit_filters
+        if not filters:
+            return False
+        if "all" in filters:
+            return True
+        if "militia" in filters and self._get_unit_type_key(unit) == "militia":
+            return True
+        return "others" in filters and not self.player_commands(unit)
+
+    def _draw_unit_filter_bar(self) -> None:
+        """Toggles that hide militia, units not under the player's command, or all units;
+        left of the map mode buttons. A lit button means those units are hidden."""
+        if not self._map_mode_button_rects:
+            return
+        font = self.ui_font
+        first = self._map_mode_button_rects[0][0]
+        btn_h, gap = first.height, 4
+        widths = [font.size(label)[0] + 16 for _, label in self.UNIT_FILTERS]
+        total_w = sum(widths) + gap * (len(widths) - 1) + 12
+        bar = pygame.Rect(first.left - 6 - 8 - total_w, first.top - 6, total_w, btn_h + 12)
+        cache = getattr(self, "_top_bar_panels", None)
+        if cache is None:
+            cache = self._top_bar_panels = {}
+        if bar.size not in cache:
+            cache[bar.size] = theme.make_steel_panel(bar.size)
+        self.screen.blit(cache[bar.size], bar)
+        self._unit_filter_button_rects = []
+        x = bar.left + 6
+        for (key, label), w in zip(self.UNIT_FILTERS, widths):
+            rect = pygame.Rect(x, bar.top + 6, w, btn_h)
+            active = key in self.unit_filters
+            theme.draw_button(self.screen, rect, label, font, accent=(126, 104, 52) if active else None)
+            if active:
+                pygame.draw.rect(self.screen, theme.SELECT_GOLD, rect, 1)
+            self._unit_filter_button_rects.append((rect, key))
+            x += w + gap
+
     def handle_map_mode_click(self, sx: int, sy: int) -> bool:
         """Switch map mode if a mode button was clicked. Returns True if the click was used."""
         for rect, key in self._map_mode_button_rects:
             if rect.collidepoint(sx, sy):
                 self.set_map_mode(key)
+                return True
+        for rect, key in self._unit_filter_button_rects:
+            if rect.collidepoint(sx, sy):
+                self.toggle_unit_filter(key)
                 return True
         return False
 
@@ -2842,8 +2902,10 @@ class Graphics:
         # Map mode buttons and legend (hidden under the logistics window).
         if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open or self.naval_battle_window.open:
             self._map_mode_button_rects = []
+            self._unit_filter_button_rects = []
         else:
             self._draw_map_mode_bar()
+            self._draw_unit_filter_bar()
 
         # Battle panel on the left while the selected unit is fighting (under the windows).
         self.battle_panel.draw()

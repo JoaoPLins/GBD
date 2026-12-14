@@ -191,6 +191,7 @@ Built in `savegame.py`, with Save and Load buttons beside the window tabs (`save
 
 ### Map feedback
 
+- Unit filters (buttons left of the map modes): Hide militia, Hide others (units the player doesn't command: foreign ones, and the navy's while it isn't theirs) and Hide all units. Hidden units aren't drawn or clickable, and their routes aren't shown.
 - Player units on the move show their route, the progress of the current step and the arrival estimate (selected unit).
 - Battles show a badge with their phase (Searching, Marching in, Closing in, Shelling, Fighting) and arrows from approaching units.
 
