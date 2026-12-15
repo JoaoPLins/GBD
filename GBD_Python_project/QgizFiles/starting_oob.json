@@ -1,0 +1,28 @@
+{
+  "_comment": "Starting orders of battle built at game start (startingOOB.py), for nations whose army isn't in starting_units.json. Each unit: key, parent (another key; none for the Main HQ), name, location (province id; home is the same), type (1 infantry, 2 cavalry, 3 artillery, 5 HQ), soldiers, status (1 ready, 2 quartered), logistics (horses), suply, equipment {equipment id: pieces}. attach: existing units (by name) that go under the Main HQ. officers_spare: extra officers for the Main HQ staff. The officers are made on the nation's own seed, so the rest of the game's random numbers don't change.",
+  "ARG": {
+    "seed": "oob-ARG-1904",
+    "officers_spare": 8,
+    "attach": ["Home Army HQ", "Escuadra de Mar", "Flotilla de Rios"],
+    "units": [
+      {"key": "main", "name": "Main HQ", "location": 94, "type": 5, "soldiers": 100, "status": 1, "logistics": 150, "suply": 200},
+
+      {"key": "div1", "parent": "main", "name": "1st Division HQ", "location": 94, "type": 5, "soldiers": 50, "status": 1, "logistics": 60, "suply": 100},
+      {"key": "ri1", "parent": "div1", "name": "1st Infantry Regiment (Patricios)", "location": 94, "type": 1, "soldiers": 700, "status": 2, "logistics": 80, "suply": 10, "equipment": {"14": 700}},
+      {"key": "ri2", "parent": "div1", "name": "2nd Infantry Regiment", "location": 94, "type": 1, "soldiers": 600, "status": 2, "logistics": 70, "suply": 10, "equipment": {"14": 600}},
+      {"key": "gran", "parent": "div1", "name": "Horse Grenadiers Regiment", "location": 94, "type": 2, "soldiers": 450, "status": 1, "logistics": 60, "suply": 10, "equipment": {"14": 450}},
+      {"key": "ra1", "parent": "div1", "name": "1st Artillery Regiment", "location": 94, "type": 3, "soldiers": 400, "status": 2, "logistics": 60, "suply": 10, "equipment": {"14": 400, "6": 5}},
+
+      {"key": "div2", "parent": "main", "name": "2nd Division HQ", "location": 108, "type": 5, "soldiers": 50, "status": 1, "logistics": 60, "suply": 100},
+      {"key": "ri3", "parent": "div2", "name": "3rd Infantry Regiment", "location": 108, "type": 1, "soldiers": 600, "status": 2, "logistics": 70, "suply": 10, "equipment": {"14": 600}},
+      {"key": "ri6", "parent": "div2", "name": "6th Infantry Regiment", "location": 93, "type": 1, "soldiers": 600, "status": 2, "logistics": 70, "suply": 10, "equipment": {"14": 600}},
+      {"key": "rc2", "parent": "div2", "name": "2nd Cavalry Regiment", "location": 107, "type": 2, "soldiers": 450, "status": 2, "logistics": 60, "suply": 10, "equipment": {"14": 450}},
+      {"key": "ra2", "parent": "div2", "name": "2nd Artillery Regiment", "location": 108, "type": 3, "soldiers": 350, "status": 2, "logistics": 50, "suply": 10, "equipment": {"14": 350, "6": 4}},
+
+      {"key": "div3", "parent": "main", "name": "3rd Division HQ", "location": 101, "type": 5, "soldiers": 50, "status": 1, "logistics": 60, "suply": 100},
+      {"key": "ri5", "parent": "div3", "name": "5th Infantry Regiment", "location": 101, "type": 1, "soldiers": 500, "status": 2, "logistics": 60, "suply": 10, "equipment": {"14": 500}},
+      {"key": "rc3", "parent": "div3", "name": "3rd Cavalry Regiment", "location": 101, "type": 2, "soldiers": 450, "status": 2, "logistics": 60, "suply": 10, "equipment": {"14": 450}},
+      {"key": "rc7", "parent": "div3", "name": "7th Cavalry Regiment", "location": 102, "type": 2, "soldiers": 400, "status": 2, "logistics": 50, "suply": 10, "equipment": {"14": 400}}
+    ]
+  }
+}

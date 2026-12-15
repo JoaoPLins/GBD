@@ -115,7 +115,7 @@ class HQWindow(LogisticsWindow):
     def click_unit(self, unit_id) -> None:
         sim = self.simulation()
         if self.picking_parent and self.selected_id is not None:
-            ok, text = sim.attach_unit(self.selected_id, unit_id)
+            ok, text = sim.attach_unit(self.selected_id, unit_id, by=self.player())
             self.message = (ok, text)
             self.picking_parent = False
             return
@@ -130,7 +130,7 @@ class HQWindow(LogisticsWindow):
         self.message = None
 
     def detach(self) -> None:
-        self.message = self.simulation().attach_unit(self.selected_id, None)
+        self.message = self.simulation().attach_unit(self.selected_id, None, by=self.player())
 
     def appoint(self, person_id) -> None:
         self.message = self.simulation().appoint_commander(self.selected_id, person_id, by=self.player())
@@ -259,6 +259,12 @@ class HQWindow(LogisticsWindow):
         if unit is not None:
             with sim._state_lock:
                 self.message = sim.combat.choose_weapon(unit, equipment_id)
+
+    def new_hq(self, parent_id) -> None:
+        ok, text, hq = self.simulation().create_hq(parent_id, by=self.player())
+        self.message = (ok, text)
+        if hq is not None:
+            self.selected_id = hq.id
 
     def split(self, unit_id, share) -> None:
         ok, text, new_unit = self.simulation().split_unit(unit_id, share)
@@ -437,11 +443,15 @@ class HQWindow(LogisticsWindow):
         dismiss_ip = sim.dismissal_cost(unit) if leader is not None and not is_you else 0
         cost = f" ({COMMAND_CHANGE_AP} AP" + (f", {dismiss_ip} IP)" if dismiss_ip else ")")
         affordable = player is None or player.influence_points >= dismiss_ip
+        rights = getattr(sim, "command_refusal", None)
+        may = (lambda action: not rights(unit, action)) if rights is not None else (lambda action: True)
+        movable = sim.holds_war_ministry() or sim.under_player_command(unit) if hasattr(sim, "holds_war_ministry") else True
         for label, action, accent, enabled in (
-            ("Change commander" + cost, self.toggle_commander_list, ACTION_ACCENT, not is_you),
-            ("Relieve" + cost, self.relieve, CANCEL_ACCENT, leader is not None and not is_you and affordable),
-            ("Cancel move" if self.picking_parent else "Move under...", self.start_move, MOVE_ACCENT, True),
-            ("Detach", self.detach, MOVE_ACCENT, parent is not None),
+            ("Change commander" + cost, self.toggle_commander_list, ACTION_ACCENT, not is_you and may("appoint")),
+            ("Relieve" + cost, self.relieve, CANCEL_ACCENT,
+             leader is not None and not is_you and affordable and may("relieve")),
+            ("Cancel move" if self.picking_parent else "Move under...", self.start_move, MOVE_ACCENT, movable),
+            ("Detach", self.detach, MOVE_ACCENT, parent is not None and (rights is None or not rights(unit, "reorganize", None))),
         ):
             w = font.size(label)[0] + 20
             if bx + w > area.right:
@@ -450,6 +460,14 @@ class HQWindow(LogisticsWindow):
             self._button(pygame.Rect(bx, y, w, line_h + 2), label, action, accent=accent, enabled=enabled)
             bx += w + 6
         y += line_h + 10
+        if getattr(unit, "type", None) == 5 and hasattr(sim, "create_hq") and unit.nation == sim.player_nation:
+            refusal = sim.command_refusal(unit, "create_hq")
+            label = "New HQ under this one (1 AP)"
+            button = pygame.Rect(area.left, y, font.size(label)[0] + 20, line_h + 2)
+            self._button(button, label, lambda: self.new_hq(unit.id), accent=ACTION_ACCENT, enabled=not refusal)
+            self._text(refusal or "50 men from the province's recruits; then appoint its commander and move units under it.",
+                       (button.right + 8, y + 2), theme.PANEL_TEXT_DIM, width=area.right - button.right - 8)
+            y += line_h + 10
         if getattr(unit, "type", None) == 5:
             can, why = sim.can_demobilize(unit)
             main = sim.main_hq_for(unit.nation)

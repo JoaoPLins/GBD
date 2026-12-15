@@ -22,6 +22,8 @@ from navy import NavyManager
 from economy import EconomyManager
 from shipLogistics import ShipLogisticsMixin
 from troopMoves import TroopMovesMixin
+from startingOOB import build_starting_oob
+from commandRights import CommandRightsMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -81,7 +83,7 @@ REBEL_SUPPORT_TO_FLIP = 60
 # Every month a rising holds a province, this share of the party's supporters there volunteers.
 VOLUNTEER_RATE = 0.003
 
-class Simulation(TroopMovesMixin, threading.Thread, Saveable):
+class Simulation(TroopMovesMixin, CommandRightsMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -172,6 +174,11 @@ class Simulation(TroopMovesMixin, threading.Thread, Saveable):
 		self.navy = NavyManager(self).load()
 		self.navy.assign_crews()
 		self.navy.build_hq_units()
+		# Armies that aren't in starting_units.json (Argentina's): made after everything else so
+		# the other units keep their ids, and rolled on their own seed (startingOOB.py).
+		built = build_starting_oob(self)
+		if self.player_nation in built:
+			self.set_player_job()
 		self.fill_officer_pool()
 		self._fit_player_rank()
 		# The legislatures are elected and the cabinets named once the navy has its officers
@@ -247,6 +254,7 @@ class Simulation(TroopMovesMixin, threading.Thread, Saveable):
 				self.current_hour = 0
 				self.current_day += 1
 				run_daily_province_tick = True
+				self.daily_player_posting()           # the Main HQ answers to the War ministry
 				if self.current_day % 7 == 0:
 					self._weekly_hq_logistics()
 				if self.current_day > 30:
@@ -257,6 +265,7 @@ class Simulation(TroopMovesMixin, threading.Thread, Saveable):
 					self._monthly_ranks()
 					self._monthly_officers()
 					self._monthly_hq_commanders()
+					self.monthly_player_posting()
 					self.events.monthly_tick()
 					self.prisons.monthly_tick()
 					self.incursions.monthly_tick()
@@ -1115,14 +1124,19 @@ class Simulation(TroopMovesMixin, threading.Thread, Saveable):
 			stack.extend(self.oob_children(child))
 		return found
 
-	def attach_unit(self, unit_id, parent_id):
-		"""Put a unit under another unit of its nation. Returns (ok, message)."""
+	def attach_unit(self, unit_id, parent_id, by=None):
+		"""Put a unit under another unit of its nation. by: the person doing it (the player: within
+		what they command, commandRights). Returns (ok, message)."""
 		unit = self._find_unit_by_id(unit_id)
 		parent = self._find_unit_by_id(parent_id) if parent_id else None
 		if unit is None:
 			return False, "No such unit."
 		if parent_id and parent is None:
 			return False, "No such unit to attach to."
+		if by is not None and getattr(by, "Personality", None) == 0 and unit.nation == self.player_nation:
+			refusal = self.command_refusal(unit, "reorganize", parent)
+			if refusal:
+				return False, refusal
 		if parent is not None:
 			if parent.id == unit.id:
 				return False, "A unit can't command itself."
@@ -1653,11 +1667,12 @@ class Simulation(TroopMovesMixin, threading.Thread, Saveable):
 				yield unit, leader
 
 	def _monthly_hq_commanders(self):
+		players = self.player_command_ids()          # the player's own command is theirs to staff
 		for hq, leader in list(self._hq_units()):
 			if random.random() >= HQ_ACTION_CHANCE:
 				continue
 			under = [self._find_unit_by_id(i) for i in self._oob_descendant_ids(hq)]
-			under = [u for u in under if u is not None and u.nation == hq.nation]
+			under = [u for u in under if u is not None and u.nation == hq.nation and u.id not in players]
 			if self._hq_fill_command(hq, leader, under):
 				continue
 			if self._hq_replace_command(hq, leader, under):
@@ -1983,7 +1998,7 @@ class Simulation(TroopMovesMixin, threading.Thread, Saveable):
 		if self._naval_unit(unit):
 			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
 		if by is not None and getattr(by, "Personality", None) == 0 and unit.nation == self.player_nation:
-			refusal = self.ministry_refusal(self.ministry_of_unit(unit))
+			refusal = self.command_refusal(unit, "appoint")
 			if refusal:
 				return False, refusal
 		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
@@ -2021,7 +2036,7 @@ class Simulation(TroopMovesMixin, threading.Thread, Saveable):
 		if self._naval_unit(unit):
 			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
 		if by is not None and getattr(by, "Personality", None) == 0 and unit.nation == self.player_nation:
-			refusal = self.ministry_refusal(self.ministry_of_unit(unit))
+			refusal = self.command_refusal(unit, "relieve")
 			if refusal:
 				return False, refusal
 		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
@@ -2161,7 +2176,7 @@ class Simulation(TroopMovesMixin, threading.Thread, Saveable):
 		navy = getattr(self, "navy", None)
 		if navy is not None and navy.is_naval_unit(unit):
 			return navy.player_controls_navy(nation)    # naval HQs, guards and brigades: the navy's
-		return self.player_holds_ministry(self.ministry_of_unit(unit))
+		return self.player_holds_ministry(self.ministry_of_unit(unit)) or self.under_player_command(unit)
 
 	def ministry_of_unit(self, unit):
 		"""The ministry a unit answers to: the Interior for the Home Army HQ and the militia, the

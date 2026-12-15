@@ -141,6 +141,10 @@ class Game:
         economy = getattr(self.simulation, "economy", None)
         if economy is not None and economy.player_messages:
             self._message(economy.player_messages.pop(0))
+            return
+        notes = getattr(self.simulation, "player_messages", None)       # command, commanders' schemes
+        if notes:
+            self._message(notes.pop(0))
 
     def _message(self, text, error=False):
         menu = getattr(self.graphics, "save_menu", None)
