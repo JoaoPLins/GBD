@@ -23,6 +23,7 @@ from warWindow import WarWindow
 from diplomacyWindow import DiplomacyWindow
 from economyWindow import EconomyWindow
 from juntaWindow import JuntaWindow
+from stateWindow import StateWindow
 from portWindow import PortWindow
 from navalBattleWindow import NavalBattleWindow
 from shipDesigner import ShipDesignWindow
@@ -109,6 +110,7 @@ class Graphics:
         self.diplomacy_window = DiplomacyWindow(self)
         self.economy_window = EconomyWindow(self)
         self.junta_window = JuntaWindow(self)
+        self.state_window = StateWindow(self)
         self.port_window = PortWindow(self)
         self.ship_design_window = ShipDesignWindow(self)
         self.naval_battle_window = NavalBattleWindow(self)
@@ -2917,7 +2919,7 @@ class Graphics:
         self.draw_battle_markers()
 
         # Map mode buttons and legend (hidden under the logistics window).
-        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open or self.naval_battle_window.open or self.economy_window.open or self.junta_window.open:
+        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open or self.naval_battle_window.open or self.economy_window.open or self.junta_window.open or self.state_window.open:
             self._map_mode_button_rects = []
             self._unit_filter_button_rects = []
         else:
@@ -2938,6 +2940,7 @@ class Graphics:
         self.ship_design_window.draw_open_button()
         self.economy_window.draw_open_button()
         self.junta_window.draw_open_button()
+        self.state_window.draw_open_button()
         self.save_menu.draw_open_button()
         self.logistics_window.draw()
         self.industry_window.draw()
@@ -2949,6 +2952,7 @@ class Graphics:
         self.ship_design_window.draw()
         self.economy_window.draw()
         self.junta_window.draw()
+        self.state_window.draw()
         self.port_window.draw()
         self.naval_battle_window.draw()
 

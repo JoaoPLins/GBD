@@ -12,6 +12,7 @@ from gameGraphics import Graphics
 from debugConsole import DebugConsole
 import savegame
 from savegame import SaveError
+from screenMode import open_screen, toggle_fullscreen
 
 # Ammo is counted in rounds: a soldier carries 10, so 1,000 is a basic load for 100 men.
 TARGET_AMMO_STEP = 1000
@@ -22,7 +23,7 @@ class Game:
         pygame.init()
 
         # Window/screen setup
-        self.screen = pygame.display.set_mode((width, height))
+        self.screen = open_screen(width, height)
         pygame.display.set_caption("GBD")
         print("Game initialized with screen size:", width, "x", height)
         # Load game data
@@ -222,7 +223,7 @@ class Game:
         graphics = self.graphics
         for name in ("logistics_window", "industry_window", "politics_window", "people_window",
                      "hq_window", "war_window", "diplomacy_window", "port_window", "ship_design_window",
-                     "naval_battle_window", "economy_window", "junta_window"):
+                     "naval_battle_window", "economy_window", "junta_window", "state_window"):
             window = getattr(graphics, name, None)
             if window is not None and getattr(window, "open", False) and hasattr(window, "close"):
                 window.close()
@@ -601,6 +602,8 @@ class Game:
                         continue
                     if self.graphics.junta_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.state_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     if self.graphics.port_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     if self.graphics.ship_design_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
@@ -686,6 +689,11 @@ class Game:
                 if event.button == 1 and junta_window.handle_click(*event.pos):
                     continue
                 if junta_window.rect is not None and junta_window.rect.collidepoint(event.pos):
+                    continue
+                state_window = self.graphics.state_window
+                if event.button == 1 and state_window.handle_click(*event.pos):
+                    continue
+                if state_window.rect is not None and state_window.rect.collidepoint(event.pos):
                     continue
                 if self.graphics.battle_panel.blocks(event.pos):
                     continue
@@ -940,6 +948,10 @@ class Game:
                 if junta_rect is not None and junta_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
+                state_rect = self.graphics.state_window.rect
+                if state_rect is not None and state_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
                 design_rect = self.graphics.ship_design_window.rect
                 if design_rect is not None and design_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
@@ -1064,6 +1076,8 @@ class Game:
                     else:
                         print("Select a unit first with left click.")
                     
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                toggle_fullscreen()
             elif event.type == pygame.KEYDOWN:
                 if self.debug_console.handle_key(event):
                     continue
@@ -1155,6 +1169,10 @@ class Game:
                     self.graphics.junta_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.junta_window.open:
                     self.graphics.junta_window.close()
+                elif event.key == pygame.K_f:
+                    self.graphics.state_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.state_window.open:
+                    self.graphics.state_window.close()
                 elif event.key == pygame.K_n:
                     self.graphics.ship_design_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.ship_design_window.open:

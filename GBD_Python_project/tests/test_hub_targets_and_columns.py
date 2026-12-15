@@ -96,12 +96,12 @@ def test_ai_raises_a_supply_column_for_a_hungry_unit(sim):
     unit.suply, unit.out_of_supply = 0, True
     before = {u.id for u in sim._all_units()}
     quiet(sim._weekly_hq_logistics)
-    new = [u for u in sim._all_units() if u.id not in before and u.nation == "RGS"]   # (Argentina's HQs raise theirs)
+    new = [u for u in sim._all_units() if u.id not in before and u.id in unit.subordinate_units_ids]
     assert new and new[0].type == 4
     assert new[0].id in unit.subordinate_units_ids
     assert any("Supply Column" in entry[2] for entry in sim.politics.log)
     quiet(sim._weekly_hq_logistics)                                      # not again so soon
-    assert len([u for u in sim._all_units() if u.id not in before and u.nation == "RGS"]) == 1
+    assert len([u for u in sim._all_units() if u.id not in before and u.id in unit.subordinate_units_ids]) == 1
 
 
 def test_player_units_get_no_ai_columns(sim):

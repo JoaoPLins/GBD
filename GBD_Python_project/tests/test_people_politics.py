@@ -54,6 +54,7 @@ def test_factions_inside_parties(sim):
     unaligned = 0
     for person in sim.people_manager.people_list[1:]:
         with_parties = politics.politics_of(person.nation) is not None     # Uruguay, Argentina and its states
+        with_parties = with_parties or bool(sim.feudal_state(person.nation))   # Rio Grande do Sul's fiefs
         if with_parties and person.faction:
             assert politics.faction(person.faction).party == person.party
         elif person.nation == "URU":

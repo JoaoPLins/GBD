@@ -31,6 +31,7 @@ from coups import CoupsMixin
 from coupStrike import CoupStrikeMixin
 from junta import JuntaMixin
 from aiCoups import AiCoupsMixin
+from statePolitics import StatePoliticsMixin, load_state_spec
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -91,7 +92,7 @@ REBEL_SUPPORT_TO_FLIP = 60
 VOLUNTEER_RATE = 0.003
 
 class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, CommanderInitiativeMixin,
-				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, JuntaMixin, AiCoupsMixin, threading.Thread, Saveable):
+				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, JuntaMixin, AiCoupsMixin, StatePoliticsMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -192,6 +193,8 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		# The legislatures are elected and the cabinets named once the navy has its officers
 		# (the Marina names the navy minister).
 		self.politics.setup_government()
+		# Brazil's states as fiefs (statePolitics.py): families, lords, lieges and the assembly.
+		self.setup_state_politics()
 		for unit in self._all_units():
 			if hasattr(unit, "officers"):         # tests may use stand-in units
 				self.update_leadership(unit)
@@ -265,6 +268,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self.daily_player_posting()           # the Main HQ answers to the War ministry
 				self.daily_staff_hqs()                # no HQ left without a commander (coups)
 				self.daily_commanders()               # glory, truces, leaks, reports (commanderInitiative)
+				self.daily_state_politics()           # influence from fiefs (statePolitics)
 				if self.current_day % 7 == 0:
 					self._weekly_hq_logistics()
 				if self.current_day > 30:
@@ -281,6 +285,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 					self.monthly_coup()                   # a plot's exposure (coups)
 					self.monthly_junta()                  # a coup government's support (junta)
 					self.monthly_ai_coups()               # the officers' own plots (aiCoups)
+					self.monthly_state_politics()         # heirs, posts, fealty, the state's election
 					self.events.monthly_tick()
 					self.prisons.monthly_tick()
 					self.incursions.monthly_tick()
@@ -403,6 +408,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		person.rank = ranks.rank_from_title(person.title)
 		person.bio = str(spec.get("bio", ""))
 		person.faction = int(spec.get("faction", 0) or 0)
+		self.player_start_party = (int(spec.get("party", 0) or 0), person.faction)   # for statePolitics
 		person.party_loyalty = int(spec.get("party_loyalty", 80))
 		person.action_points = float(spec.get("action_points", 3))
 		person.influence_points = float(spec.get("influence_points", 25))
@@ -1151,7 +1157,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			return False, "No such unit."
 		if parent_id and parent is None:
 			return False, "No such unit to attach to."
-		if by is not None and getattr(by, "Personality", None) == 0 and unit.nation == self.player_nation:
+		if by is not None and getattr(by, "Personality", None) == 0 and self._same_country_as_player(unit):
 			refusal = self.command_refusal(unit, "reorganize", parent)
 			if refusal:
 				return False, refusal
@@ -1707,7 +1713,8 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			if random.random() >= HQ_ACTION_CHANCE:
 				continue
 			under = [self._find_unit_by_id(i) for i in self._oob_descendant_ids(hq)]
-			under = [u for u in under if u is not None and u.nation == hq.nation and u.id not in players]
+			under = [u for u in under if u is not None and u.nation == hq.nation and u.id not in players
+					 and self.fief_of_unit(u) is None]      # a fief's militia is its lord's
 			if self._hq_fill_command(hq, leader, under):
 				continue
 			if self._hq_replace_command(hq, leader, under):
@@ -2033,7 +2040,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			return False, "No such unit or person."
 		if self._naval_unit(unit):
 			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
-		if by is not None and getattr(by, "Personality", None) == 0 and unit.nation == self.player_nation:
+		if by is not None and getattr(by, "Personality", None) == 0 and self._same_country_as_player(unit):
 			refusal = self.command_refusal(unit, "appoint")
 			if refusal:
 				return False, refusal
@@ -2083,7 +2090,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			return False, "No such unit."
 		if self._naval_unit(unit):
 			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
-		if by is not None and getattr(by, "Personality", None) == 0 and unit.nation == self.player_nation:
+		if by is not None and getattr(by, "Personality", None) == 0 and self._same_country_as_player(unit):
 			refusal = self.command_refusal(unit, "relieve")
 			if refusal:
 				return False, refusal
@@ -2231,15 +2238,25 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		unit.update_status(status)
 
 	def player_commands(self, unit):
-		"""Does the player command this unit? Only their own nation's units: playing Brazil
-		doesn't give them Rio Grande do Sul's."""
+		"""Does the player command this unit? Their own nation's units by their ministries:
+		playing Brazil doesn't give them Rio Grande do Sul's. Of a sibling nation (a state and its
+		country) only what they lead in person and what is under it (a commission), and in a state
+		of fiefs their fief's militia and their vassals' called-up levies (statePolitics)."""
 		nation = getattr(unit, "nation", None)
-		if not nation or nation != self.player_nation:
+		if not nation:
 			return False
+		if nation != self.player_nation:
+			if self._get_root_nation_tag(nation) != self._get_root_nation_tag(self.player_nation):
+				return False
+			return self.under_player_command(unit) or self.fief_commands(unit)
 		navy = getattr(self, "navy", None)
 		if navy is not None and navy.is_naval_unit(unit):
 			return navy.player_controls_navy(nation)    # naval HQs, guards and brigades: the navy's
-		return self.player_holds_ministry(self.ministry_of_unit(unit)) or self.under_player_command(unit)
+		return (self.player_holds_ministry(self.ministry_of_unit(unit)) or self.under_player_command(unit)
+				or self.fief_commands(unit))
+
+	def _same_country_as_player(self, unit):
+		return self._get_root_nation_tag(getattr(unit, "nation", None)) == self._get_root_nation_tag(self.player_nation)
 
 	def ministry_of_unit(self, unit):
 		"""The ministry a unit answers to: the Interior for the Home Army HQ and the militia, the
@@ -2250,7 +2267,9 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 
 	def player_holds_ministry(self, key):
 		"""Does the player's faction hold this ministry (politics: government.py)? True where there
-		is no cabinet above the player."""
+		is no cabinet above the player. In a state of fiefs only its president holds them."""
+		if self.feudal_player():
+			return False
 		politics = getattr(self, "politics", None)
 		return politics is None or not hasattr(politics, "player_holds") or politics.player_holds(key)
 
@@ -2258,6 +2277,9 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		"""Why the player can't do what that ministry does, or '' if they can."""
 		if self.player_holds_ministry(key):
 			return ""
+		if self.feudal_player():
+			governor = self.state_governor(self.player_nation)
+			return f"The state government ({self._person_name(governor)}) commands that."
 		return self.politics.ministry_text(key)
 
 	def at_war(self, tag_a, tag_b):
@@ -2748,6 +2770,8 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		if player is None:
 			return False
 
+		if self.player_nation in load_state_spec():
+			return False          # a family of a state of fiefs leads its own militia (statePolitics)
 		main_hq_unit = self._find_main_hq_unit_for_nation(self.player_nation)
 		if main_hq_unit is None:
 			print(f"No Main HQ unit found for nation {self.player_nation}.")
@@ -3031,6 +3055,10 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 
 		for manager in self.logistic_man:
 			manager.routine()
+
+COLUMN_WAIT_HOPS = 2         # a unit this close to a hub with supply on the way waits for it
+COLUMN_WAIT_DAYS = 2         # unless it has less than this many days of supply left
+
 
 class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 	SAVE_KIND = "logistics"
@@ -3466,7 +3494,9 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 			province = self._get_province_object(province_id)
 			target_suply = max(0, int(getattr(province, "target_suply", 0) or 0)) if province is not None else 0
 			current_suply = max(0, int(current_suply or 0))
-			reservable_surplus = max(0, current_suply - (target_suply + self.source_surplus_buffer))
+			# A port that ships feed for a railway beyond (chained_hub_needs) passes on all it has.
+			buffer = 0 if province_id in (getattr(self, "chained_gateways", None) or []) else self.source_surplus_buffer
+			reservable_surplus = max(0, current_suply - (target_suply + buffer))
 			stock_by_hub[province_id] = reservable_surplus
 		self._debug(
 			f"Planner hub reservable surplus snapshot (buffer={self.source_surplus_buffer}): {stock_by_hub}"
@@ -3561,6 +3591,14 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 		reserved_stock[source] = max(0, spare - assignment["target_amount"])
 		self._debug(f"  Hub refill: train {train.id} {source}->{front_hub} carries {assignment['target_amount']} (need {needed})")
 		return assignment["target_amount"]
+
+	def _supply_coming_near(self, location, hubs):
+		"""Is a train or ship bringing supply to the hub nearest location (within
+		COLUMN_WAIT_HOPS)? Then a column needn't march off to a far hub for it."""
+		hub_id, hops = self._nearest_hub(location, hubs)
+		if hub_id is None or hops is None or hops > COLUMN_WAIT_HOPS:
+			return False
+		return self._in_transit_to_hub(hub_id) > 0
 
 	def _in_transit_to_hub(self, hub_id):
 		"""Supply open train and ship orders will still unload at the hub."""
@@ -3783,6 +3821,9 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 				continue
 			if self._has_open_delivery_for_unit(unit_id):
 				self._debug(f"  Skipped: unit {unit_id} already has open delivery assignment")
+				continue
+			if self._supply_coming_near(unit_location, available_hubs) and days_left(request) >= COLUMN_WAIT_DAYS:
+				self._debug(f"  Skipped: a train or ship is bringing supply to a hub beside unit {unit_id}")
 				continue
 
 			if self._assign_logistics_delivery(
@@ -4715,8 +4756,12 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 
 	def defers_to_root(self):
 		"""A state's logistics are planned by its parent nation (BRA plans for RGS),
-		unless the player controls the state."""
-		if self.simulation is None or self.nation == self._player_nation():
+		unless the player controls the state (a family of a state of fiefs doesn't: the
+		state's logistics aren't theirs, statePolitics)."""
+		if self.simulation is None:
+			return False
+		if self.nation == self._player_nation() and not (
+				hasattr(self.simulation, "feudal_player") and self.simulation.feudal_player()):
 			return False
 		root_tag = self.simulation._get_root_nation_tag(self.nation)
 		return root_tag != self.nation and self.simulation._get_logistics_manager(root_tag) is not None

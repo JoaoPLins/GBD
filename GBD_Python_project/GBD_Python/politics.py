@@ -820,7 +820,9 @@ class PoliticsManager(GovernmentMixin, ElectionsMixin, Saveable):
     def ip_per_day(self, person):
         """Influence a day: members' political skill + faction size x the party leader's regard for you."""
         skill_part, size_part, _ = self.ip_breakdown(person)
-        return skill_part + size_part
+        sim = self.simulation
+        extra = sim.state_ip_per_day(person) if hasattr(sim, "state_ip_per_day") else 0.0   # statePolitics
+        return skill_part + size_part + extra
 
     # --- Lobbying the party leader (ongoing) ----------------------------------------
 

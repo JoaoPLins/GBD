@@ -76,7 +76,7 @@ class LogisticsWindow:
         if self.open:
             for name in ("logistics_window", "industry_window", "politics_window", "people_window", "hq_window",
                          "war_window", "diplomacy_window", "ship_design_window", "naval_battle_window",
-                         "economy_window", "junta_window"):
+                         "economy_window", "junta_window", "state_window"):
                 other = getattr(self.graphics, name, None)
                 if other is not None and other is not self:
                     other.close()

@@ -37,6 +37,7 @@ Type DEBUG on first; the other commands only work in debug mode.
                    held orders, commanders off sick, glory attacks, truces, leaks, inflated
                    reports, hoarders and the last border incidents
     COUP           the plot: phase, goal, exposure, forces, conspirators and past coups
+    STATE [tag]    a state of fiefs: president, assembly, every fief's lord, liege, deputy, militia
     CLEAR          clear the console
 """
 from gamePaths import WRITE_DIR
@@ -101,6 +102,7 @@ class DebugConsole:
             "RELATIONS": self.cmd_relations,
             "SCHEMES": self.cmd_schemes,
             "COUP": self.cmd_coup,
+            "STATE": self.cmd_state,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -215,6 +217,11 @@ class DebugConsole:
 
     def cmd_help(self, args):
         self.write(__doc__.split("\n\n", 2)[2].rstrip(), INFO)
+
+    def cmd_state(self, args):
+        tag = args[0].upper() if args else "RGS"
+        for line in self.sim.state_debug_lines(tag):
+            self.write(f"  {line}", LOG_COLOR)
 
     def cmd_coup(self, args):
         sim = self.sim

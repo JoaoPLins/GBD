@@ -74,9 +74,10 @@ def test_requests_need_diplomacy_and_weigh_regard_and_strength(sim):
     score, need, parts = d.request_score("access", "URU", "BRA")
     assert need == treaties.NEEDS["access"] and dict(parts)["Their regard for us"] == d.relation("BRA", "URU")
     assert dict(parts)["We are at peace"] == treaties.AT_PEACE
-    # Uruguay has more men on the map than Brazil (Rio Grande do Sul): the strength term helps.
-    assert 0 < dict(parts)["Our strength against theirs"] <= treaties.STRENGTH_CAP
+    # Brazil's federal army and Rio Grande do Sul's outnumber Uruguay's: the strength term hurts.
+    assert -treaties.STRENGTH_CAP <= dict(parts)["Our strength against theirs"] < 0
     assert score == sum(v for _, v in parts)
+    d.add_relation_mod("BRA", "URU", "Test", 20, 12)              # a friendlier Brazil grants it
     ok, text = d.request("access", "URU", "BRA")
     assert ok, text
     assert d.has_access("URU", "BRA") and not d.has_access("BRA", "URU")

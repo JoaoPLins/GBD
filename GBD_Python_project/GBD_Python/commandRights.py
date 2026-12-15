@@ -33,8 +33,9 @@ class CommandRightsMixin:
 		if player is None:
 			return None
 		unit = self._find_unit_by_id(getattr(player, "Unit", 0)) if getattr(player, "Unit", 0) else None
-		if unit is not None and unit.leader_id == player.id and unit.nation == self.player_nation:
-			return unit
+		if (unit is not None and unit.leader_id == player.id
+				and self._get_root_nation_tag(unit.nation) == self._get_root_nation_tag(self.player_nation)):
+			return unit          # a commission in a sibling nation's army counts (statePolitics)
 		return None
 
 	def player_command_ids(self):
@@ -49,7 +50,7 @@ class CommandRightsMixin:
 		return {led.id} | set(self._oob_descendant_ids(led))
 
 	def under_player_command(self, unit):
-		if unit is None or unit.id not in self.player_command_ids():
+		if unit is None or getattr(unit, "id", None) not in self.player_command_ids():
 			return False
 		key = self.ministry_of_unit(unit)
 		return key == "war" or self.player_holds_ministry(key)
@@ -62,7 +63,13 @@ class CommandRightsMixin:
 		relieve, reorganize (put it under parent; None: answer to nobody), create_hq."""
 		if unit is None:
 			return "No such unit."
-		if unit.nation != self.player_nation:
+		if self.fief_of_unit(unit) is not None and self.fief_commands(unit):
+			if action in ("order", "appoint"):
+				return ""
+			return "Your fief's militia answers to you, but only the state government can do that."
+		if unit.nation != self.player_nation and not (
+				self._get_root_nation_tag(unit.nation) == self._get_root_nation_tag(self.player_nation)
+				and self.under_player_command(unit)):
 			return "Not our unit."
 		key = self.ministry_of_unit(unit)
 		if self.player_holds_ministry(key):
