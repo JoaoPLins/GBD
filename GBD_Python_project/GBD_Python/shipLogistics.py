@@ -215,6 +215,58 @@ class ShipLogisticsMixin:
 					best = (hops, idx, source)
 		return best
 
+	def _warn_no_shipping(self, hubs):
+		"""Tell the player, once a month, that hubs on the water wait for cargo ships nobody has."""
+		sim = self.simulation
+		if sim is None or self.nation != getattr(sim, "player_nation", None):
+			return
+		month = [getattr(sim, "current_year", 0), getattr(sim, "current_month", 0)]
+		if getattr(self, "shipping_warned", None) == month:
+			return
+		navy = self._navy()
+		if any(ship.nation == self.nation and ship.kind == naval.CARGO_SHIP and not ship.civilian
+		       and not ship.tf_id and not getattr(ship, "player_hold", False)
+		       for ship in navy.ships.values()):
+			return  # the navy forms it into a cargo task force today
+		self.shipping_warned = month
+		names = ", ".join(self._navy().province_name(h) for h in hubs[:3])
+		sim.__dict__.setdefault("player_messages", []).append(
+			f"No free cargo ship for {names}: form a cargo task force, or requisition a merchant ship in a port window.")
+
+	def _rail_gateway(self, hub_id, hubs):
+		"""The port hub on hub_id's railway a ship can bring its supply to, when no hub with spare
+		lies on that railway (the nearest by rail); None if a train can already serve it."""
+		navy = self._navy()
+		stock = self._available_hub_stockpiles_for_planning()
+		if any(h != hub_id and stock.get(h, 0) > 0 and self._rail_path_exists(h, hub_id) for h in hubs):
+			return None
+		ports = [h for h in hubs if h != hub_id and navy.is_port(h) and self._rail_path_exists(h, hub_id)]
+		if not ports:
+			return None
+		return min(ports, key=lambda h: (self._distance_hops(h, hub_id), h))
+
+	def chained_hub_needs(self):
+		"""hub_needs, with the need of every hub no train can fill (its railway holds no spare)
+		added to the port on its railway, plus the buffer the port keeps before it gives: a ship
+		brings it there and a train carries it on (Porto Alegre -> Rio Grande -> Bage)."""
+		needs = dict(self.hub_needs())
+		hubs = list(self.logistics_hubs)
+		passed = set()
+		for hub_id in sorted(needs):
+			if needs[hub_id] <= 0:
+				continue
+			gateway = self._rail_gateway(hub_id, hubs)
+			if gateway is None or gateway not in needs:
+				continue
+			needs[gateway] += needs[hub_id]
+			passed.add(gateway)
+		for gateway in passed:
+			province = self._get_province_object(gateway)
+			held = self._province_suply_value(province) if province is not None else 0
+			needs[gateway] += max(0, self.source_surplus_buffer - held)
+		self.chained_gateways = sorted(passed)
+		return needs
+
 	def _plan_ship_refills(self, available_trains=None):
 		"""After the trains: hubs on the water that still need supply get it from the own port
 		with spare that is quickest to reach. A free train that can make the trip by rail takes it;
@@ -225,12 +277,14 @@ class ShipLogisticsMixin:
 			return 0
 		trains = available_trains if available_trains is not None else []
 		tfs = self._available_cargo_tfs()
-		needs = self.hub_needs()
+		needs = self.chained_hub_needs()
 		order = sorted((h for h, need in needs.items() if need > 0 and navy.is_port(h)),
 					   key=lambda h: (self.priority_rank("province", h), -needs[h]))
 		# What the hubs on the water still want once every free cargo ship has sailed: an AI navy
 		# short of shipping requisitions merchant ships (navyCommand.ai_requisition).
 		self.ship_shortfall = sum(needs[h] for h in order)
+		if not tfs and self.ship_shortfall > 0:
+			self._warn_no_shipping(order)
 		if not tfs and not trains:
 			return 0
 		spare = self._ports_with_spare("supply")

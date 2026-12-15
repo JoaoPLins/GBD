@@ -3032,6 +3032,10 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		for manager in self.logistic_man:
 			manager.routine()
 
+COLUMN_WAIT_HOPS = 2         # a unit this close to a hub with supply on the way waits for it
+COLUMN_WAIT_DAYS = 2         # unless it has less than this many days of supply left
+
+
 class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 	SAVE_KIND = "logistics"
 
@@ -3562,6 +3566,14 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 		self._debug(f"  Hub refill: train {train.id} {source}->{front_hub} carries {assignment['target_amount']} (need {needed})")
 		return assignment["target_amount"]
 
+	def _supply_coming_near(self, location, hubs):
+		"""Is a train or ship bringing supply to the hub nearest location (within
+		COLUMN_WAIT_HOPS)? Then a column needn't march off to a far hub for it."""
+		hub_id, hops = self._nearest_hub(location, hubs)
+		if hub_id is None or hops is None or hops > COLUMN_WAIT_HOPS:
+			return False
+		return self._in_transit_to_hub(hub_id) > 0
+
 	def _in_transit_to_hub(self, hub_id):
 		"""Supply open train and ship orders will still unload at the hub."""
 		total = 0
@@ -3783,6 +3795,9 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 				continue
 			if self._has_open_delivery_for_unit(unit_id):
 				self._debug(f"  Skipped: unit {unit_id} already has open delivery assignment")
+				continue
+			if self._supply_coming_near(unit_location, available_hubs) and days_left(request) >= COLUMN_WAIT_DAYS:
+				self._debug(f"  Skipped: a train or ship is bringing supply to a hub beside unit {unit_id}")
 				continue
 
 			if self._assign_logistics_delivery(

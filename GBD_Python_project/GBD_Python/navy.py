@@ -972,6 +972,9 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
             return False, f"{tf.name} is at sea: bring it into port to disband it."
         if tf.status != DOCKED:
             return False, f"{tf.name} must lie at a berth to disband ({tf.label().lower()})."
+        if tf.mission == "cargo":
+            for ship in self.tf_ships(tf):
+                ship.player_hold = True          # the automatic cargo service leaves it alone
         self._dissolve(tf, DOCKED)
         return True, f"{tf.name} disbanded at {self.province_name(tf.location)}."
 
@@ -1327,10 +1330,12 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
                 self._tell(nation, f"{tf.name} puts to sea from {self.province_name(port)} to seek out the enemy.")
 
     def ai_form_cargo(self):
-        """The AI puts its free cargo ships lying in its own ports into cargo task forces, so
-        its logistics planner can use them."""
+        """Free cargo ships lying in their own ports go into automatic cargo task forces, so
+        the logistics planner can use them: the AI's always, the player's unless the player
+        disbanded their task force (the ship then waits for the player's orders)."""
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
-            if (ship.kind == CARGO_SHIP and self.ai_runs(ship.nation) and not ship.civilian and not ship.tf_id and ship.status == DOCKED
+            auto = self.ai_runs(ship.nation) or not getattr(ship, "player_hold", False)
+            if (ship.kind == CARGO_SHIP and auto and not ship.civilian and not ship.tf_id and ship.status == DOCKED
                     and self.port_standing(ship.nation, ship.location) == HOME and ship.can_sail()):
                 self.form_task_force([ship.id], "cargo")
 

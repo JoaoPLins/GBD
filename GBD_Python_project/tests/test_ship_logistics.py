@@ -119,11 +119,12 @@ def _argentine_cargo(sim):
     return tf, sim._get_logistics_manager("ARG")
 
 
-def test_the_ai_puts_its_cargo_ships_in_task_forces_but_not_the_players(sim):
+def test_the_ai_puts_its_cargo_ships_in_task_forces_and_the_players_unless_held(sim):
     command_navy(sim)
+    sim.navy.ships["S5"].player_hold = True            # the player's Rio Negro, disbanded by hand
     sim.navy.ai_form_cargo()
     assert sim.navy.ships["S19"].tf_id                 # Argentina's Chaco
-    assert sim.navy.ships["S5"].tf_id is None          # the player's Rio Negro
+    assert sim.navy.ships["S5"].tf_id is None
 
 
 def test_the_planner_ships_supply_to_a_hub_on_the_water(sim):
