@@ -50,6 +50,7 @@ class HQWindow(LogisticsWindow):
         self.building_message = None
         self.coup_pick = None            # commander picked in the Coup tab
         self.coup_message = None
+        self.coup_filter = "all"         # Coup tab list: all, army or navy
 
     def simulation(self):
         return getattr(self.game, "simulation", None)
@@ -1063,8 +1064,18 @@ class HQWindow(LogisticsWindow):
     def coup_fire(self) -> None:
         self.coup_message = self.simulation().fire_coup()
 
+    def coup_objective(self, key) -> None:
+        sim = self.simulation()
+        with sim.state_lock:
+            self.coup_message = sim.toggle_coup_objective(key)
+
+    def coup_give_up(self) -> None:
+        sim = self.simulation()
+        with sim.state_lock:
+            self.coup_message = sim.give_up_plot()
+
     def _draw_coup_tab(self, inner):
-        from coups import COUP_AP, COUP_HOURS, COUP_WIN, GOALS, PROMISES
+        from coups import COUP_AP, COUP_HOURS, COUP_WIN, GOALS, OBJECTIVE_ORDER, OBJECTIVES, PROMISES
         sim = self.simulation()
         politics = sim.politics
         player = self.player()
@@ -1074,15 +1085,28 @@ class HQWindow(LogisticsWindow):
         state = sim.coup_state() or {}
         striking = state.get("phase") in ("striking", "revolt")
         members = {int(k): v for k, v in state.get("members", {}).items()}
-        refused = set(state.get("refused", []))
+        refused = {pid for pid in state.get("refused", [])
+                   if sim._refused_terms(state, pid) == sim._coup_terms(state)}   # new terms: ask again
         why = sim.coup_refusal()
 
         list_rect = pygame.Rect(inner.left, inner.top, int(inner.width * 0.56), inner.height)
         right = pygame.Rect(list_rect.right + pad, inner.top, inner.right - list_rect.right - pad, inner.height)
-        plot_rect = pygame.Rect(right.left, right.top, right.width, line_h * 17 + 40)
+        plot_rect = pygame.Rect(right.left, right.top, right.width, line_h * 20 + 48)
         card_rect = pygame.Rect(right.left, plot_rect.bottom + pad, right.width, right.bottom - plot_rect.bottom - pad)
 
-        candidates = sim.coup_candidates()
+        everyone = sim.coup_candidates()
+        is_navy = lambda post: not hasattr(post, "soldiers") or bool(getattr(post, "naval_hq", None))
+        candidates = [(p, post) for p, post in everyone
+                      if self.coup_filter == "all" or (self.coup_filter == "navy") == is_navy(post)]
+        x = list_rect.left
+        for key, label in (("all", "All"), ("army", "Army"), ("navy", "Navy")):
+            count = sum(1 for _, post in everyone if key == "all" or (key == "navy") == is_navy(post))
+            text = f"{label} ({count})"
+            w = font.size(text)[0] + 20
+            self._button(pygame.Rect(x, list_rect.top, w, line_h), text, lambda k=key: setattr(self, "coup_filter", k),
+                         accent=TAB_ON if self.coup_filter == key else TAB_ACCENT)
+            x += w + 6
+        list_rect = pygame.Rect(list_rect.left, list_rect.top + line_h + 6, list_rect.width, list_rect.height - line_h - 6)
         if self.coup_pick not in {p.id for p, _ in candidates}:
             self.coup_pick = candidates[0][0].id if candidates else None
         font_w = font.size("0")[0]
@@ -1106,7 +1130,8 @@ class HQWindow(LogisticsWindow):
                     pygame.draw.rect(self.graphics.screen, SELECTED_ROW, row_rect, 1)
                 self._buttons.append((row_rect, lambda: setattr(self, "coup_pick", person.id)))
 
-            rows.append(([self._name(person), unit.name, f"{int(unit.soldiers):,}",
+            post_name = unit.name if hasattr(unit, "soldiers") else f"Ship: {unit.name}"
+            rows.append(([self._name(person), post_name, f"{sim.coup_candidate_men(unit):,}",
                           self._view(person, person.loyalty, "loyalty"),
                           self._view(person, person.workethic, "work_ethic"), opinion_text, status],
                          [theme.PANEL_HEADER if selected else theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
@@ -1135,6 +1160,21 @@ class HQWindow(LogisticsWindow):
         self._text("Loyal, hard-working officers want a short coup; disloyal or idle ones a long one.",
                    (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
         y += line_h + 4
+        chosen = set(state.get("objectives", []))
+        self._text("Objectives (each wins some over and puts others off):", (area.left, y), theme.PANEL_TEXT_DIM,
+                   width=area.width)
+        y += line_h
+        x = area.left
+        for key in OBJECTIVE_ORDER:
+            label = OBJECTIVES[key][0]
+            w = font.size(label)[0] + 20
+            if x + w > area.right:
+                x = area.left
+                y += line_h + 4
+            self._button(pygame.Rect(x, y, w, line_h), label, lambda k=key: self.coup_objective(k),
+                         accent=TAB_ON if key in chosen else TAB_ACCENT, enabled=not why and not striking)
+            x += w + 6
+        y += line_h + 8
         ours, total, share = sim.coup_forces()
         points = sim.coup_points()
         win_color = GOOD if points["total"] >= COUP_WIN else WARN
@@ -1183,9 +1223,12 @@ class HQWindow(LogisticsWindow):
             w = font.size(label)[0] + 30
             self._button(pygame.Rect(area.left, y, w, line_h + 2), label, self.coup_fire, accent=CANCEL_ACCENT,
                          enabled=not fire_why)
-            self._text(fire_why or f"{COUP_WIN} coup points within {COUP_HOURS} hours, "
-                                   f"or it becomes a revolt.", (area.left + w + 8, y + 2),
-                       theme.PANEL_TEXT_DIM, width=area.width - w - 8)
+            quit_label = "Give up the plot"
+            quit_w = font.size(quit_label)[0] + 24
+            self._button(pygame.Rect(area.right - quit_w, y, quit_w, line_h + 2), quit_label, self.coup_give_up,
+                         accent=ACTION_ACCENT, enabled=bool(state) and state.get("phase") == "plotting")
+            self._text(fire_why or f"{COUP_WIN} points in {COUP_HOURS} hours, or a revolt.", (area.left + w + 8, y + 2),
+                       theme.PANEL_TEXT_DIM, width=area.width - w - quit_w - 16)
         y += line_h + 8
         if self.coup_message is not None:
             self._text(self.coup_message[1], (area.left, y), GOOD if self.coup_message[0] else BAD, width=area.width)
@@ -1202,6 +1245,13 @@ class HQWindow(LogisticsWindow):
         self._text(f"{fac_label}, {self._personality(person)}", (area.left, y), fac_color, width=area.width)
         y += line_h
         unit = sim._find_unit_by_id(person.Unit) if getattr(person, "Unit", 0) else None
+        navy = getattr(sim, "navy", None)
+        ship = navy.ship_of_person(person.id) if navy is not None and unit is None else None
+        if ship is not None and person.id not in members and not striking:
+            odds = sim.coup_ship_odds().get(ship.id, 0.0)
+            self._text(f"Captain of the {ship.name} ({ship.displacement:,} t): it goes over with {odds:.0%} odds; "
+                       f"in the plot, for sure.", (area.left, y), theme.PANEL_TEXT, width=area.width)
+            y += line_h
         if unit is not None and person.id not in members and not striking:
             odds = sim.coup_follow_odds()
             follow, _ = sim.follow_chance(unit)
@@ -1216,7 +1266,8 @@ class HQWindow(LogisticsWindow):
             self._text(f"With us. Promised: {promise.lower()}.", (area.left, y), GOOD, width=area.width)
             return
         if person.id in refused:
-            self._text("Refused to join.", (area.left, y), BAD, width=area.width)
+            self._text("Refused to join. Change the goal or the objectives to ask again.", (area.left, y), BAD,
+                       width=area.width)
             return
         chance, reasons = sim.coup_join_chance(person)
         self._text(f"Would join: {chance:.0%}", (area.left, y), theme.PANEL_HEADER, width=area.width)

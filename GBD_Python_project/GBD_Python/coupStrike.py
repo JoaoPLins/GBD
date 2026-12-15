@@ -6,9 +6,10 @@ it becomes a revolt. The points come from three things:
 * Units that turned: ARMY_WEIGHT x the coup's share of the nation's land men (its own men
   against the government's, so the fighting moves it).
 * Ships that flipped (only where the capital is on the water): NAVY_WEIGHT x the coup's
-  share of the navy's warship tons. Admirals can then be won over like any commander; when
-  a naval HQ goes over, each of its ships follows by its captain's chance (follow_chance),
-  and its marines like any unit under it. Inland, the army's weight takes the navy's.
+  share of the navy's warship tons. Admirals and captains can then be won over like any
+  commander; a captain in the plot brings their ship, and when a naval HQ goes over each of
+  its ships follows by its captain's chance (follow_chance), and its marines like any unit
+  under it. Inland, the army's weight takes the navy's.
 * Places held in the capital (QgizFiles/coups.json): the government's buildings, the police,
   the telegraph and the newspapers, and the harbour master where there is a port, worth
   SITES_WEIGHT together. Every hour the coup's men in the capital try to take each place
@@ -69,12 +70,15 @@ class CoupStrikeMixin:
 	def coup_sites(self, tag):
 		"""The capital's places with their coup points (scaled to the sites' weight)."""
 		coastal = self.coastal_capital(tag)
+		censor = "censor" in (self.coup_state() or {}).get("objectives", [])
 		sites = [s for s in site_specs(tag) if coastal or s.get("kind") != "port"]
 		weight = SITES_WEIGHT if coastal else INLAND_SITES_WEIGHT
 		total = sum(float(s.get("points", 1)) for s in sites) or 1.0
 		for site in sites:
 			site["value"] = weight * float(site.get("points", 1)) / total
 			site["guard"] = int(site.get("guard", 0))
+			if censor and site.get("kind") == "media":
+				site["guard"] //= 2
 		return sites
 
 	def _counts_for_coup(self, unit, coastal):
@@ -106,6 +110,11 @@ class CoupStrikeMixin:
 				captain = self.people_manager.get_person(ship.captain_id or 0)
 				follow = self._person_follow_chance(captain, player)[0]
 				odds[ship.id] = chance * follow
+		members = {p.id for p in self.coup_members()}
+		for ship in sorted(navy.ships.values(), key=lambda s: str(s.id)):   # a captain in the plot brings their ship
+			if (ship.captain_id in members and not ship.civilian and ship.status != INTERNED
+					and self.politics.country_of(ship.nation) == tag):
+				odds[ship.id] = 1.0
 		return odds
 
 	def _navy_tons(self, tag, rebel=None):

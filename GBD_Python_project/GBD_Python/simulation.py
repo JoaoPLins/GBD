@@ -261,6 +261,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self.current_day += 1
 				run_daily_province_tick = True
 				self.daily_player_posting()           # the Main HQ answers to the War ministry
+				self.daily_staff_hqs()                # no HQ left without a commander (coups)
 				self.daily_commanders()               # glory, truces, leaks, reports (commanderInitiative)
 				if self.current_day % 7 == 0:
 					self._weekly_hq_logistics()
