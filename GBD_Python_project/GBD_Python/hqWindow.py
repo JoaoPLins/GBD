@@ -1079,7 +1079,7 @@ class HQWindow(LogisticsWindow):
 
         list_rect = pygame.Rect(inner.left, inner.top, int(inner.width * 0.56), inner.height)
         right = pygame.Rect(list_rect.right + pad, inner.top, inner.right - list_rect.right - pad, inner.height)
-        plot_rect = pygame.Rect(right.left, right.top, right.width, line_h * 11 + 40)
+        plot_rect = pygame.Rect(right.left, right.top, right.width, line_h * 12 + 40)
         card_rect = pygame.Rect(right.left, plot_rect.bottom + pad, right.width, right.bottom - plot_rect.bottom - pad)
 
         candidates = sim.coup_candidates()
@@ -1136,8 +1136,17 @@ class HQWindow(LogisticsWindow):
                    (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
         y += line_h + 4
         ours, total, share = sim.coup_forces()
-        self._text(f"Forces with us {ours:,} of {total:,} men ({share:.0%}; over {COUP_SHARE:.0%} needed)",
-                   (area.left, y), GOOD if share > COUP_SHARE else WARN, width=area.width)
+        if striking:
+            self._text(f"Forces with us {ours:,} of {total:,} men ({share:.0%}; over {COUP_SHARE:.0%} needed)",
+                       (area.left, y), GOOD if share > COUP_SHARE else WARN, width=area.width)
+        else:
+            sure, expected, _ = sim.coup_odds_summary()
+            self._text(f"Forces: {sure:,} men sure, about {expected:,} expected of {total:,} "
+                       f"({share:.0%}; over {COUP_SHARE:.0%} needed)",
+                       (area.left, y), GOOD if share > COUP_SHARE else WARN, width=area.width)
+            y += line_h
+            self._text("Units under a unit that goes over follow it by chance.",
+                       (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
         y += line_h
         exposure = float(state.get("exposure", 0))
         self._text(f"Exposure {exposure:.0f}/100" + (" - the government is watching" if exposure >= 50 else ""),
@@ -1175,6 +1184,16 @@ class HQWindow(LogisticsWindow):
         fac_label, fac_color = self._fac(person)
         self._text(f"{fac_label}, {self._personality(person)}", (area.left, y), fac_color, width=area.width)
         y += line_h
+        unit = sim._find_unit_by_id(person.Unit) if getattr(person, "Unit", 0) else None
+        if unit is not None and person.id not in members and not striking:
+            odds = sim.coup_follow_odds()
+            follow, _ = sim.follow_chance(unit)
+            if unit.id in odds:
+                text = f"{unit.name} goes over with {odds[unit.id]:.0%} odds (follows its HQ at {follow:.0%})"
+            else:
+                text = f"{unit.name} would follow an HQ that goes over at {follow:.0%}"
+            self._text(text, (area.left, y), theme.PANEL_TEXT, width=area.width)
+            y += line_h
         if person.id in members:
             promise = PROMISES.get(members[person.id], PROMISES["none"])[0]
             self._text(f"With us. Promised: {promise.lower()}.", (area.left, y), GOOD, width=area.width)

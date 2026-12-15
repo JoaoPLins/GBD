@@ -18,9 +18,11 @@ The plot (self.coup):
   the player chooses: strike now, or give it up (the conspirators are arrested, the
   player loses influence and the president's trust, and can't plot for a year).
 
-Firing (from the capital only, at the head of a unit): the conspirators' units, the
-player's own command, and the units under them whose commanders aren't loyal go over to a
-coup nation (rebel_of the nation, the player's party). Within COUP_HOURS the coup must hold
+Firing (from the capital only, at the head of a unit): the conspirators' units and the
+player's own go over to a coup nation, and each unit under one that went over follows it by
+a chance (follow_chance: 75% without a commander; else 50 + the commander's disloyalty,
+opinions, party and temper, 5 to 95%). A unit that stays loyal keeps the units under it.
+They go over to a coup nation (rebel_of the nation, the player's party). Within COUP_HOURS the coup must hold
 the capital and over COUP_SHARE of the nation's land forces; then it wins at once. If not,
 the coup becomes a revolt: the civil war goes on, and if it is won later the coup's goal
 is applied then (diplomacy._civil_peace calls coup_takes_power).
@@ -44,7 +46,9 @@ EXPOSE_REFUSAL = 6
 EXPOSE_DENOUNCE = 15
 EXPOSE_MONTHLY = 3          # per conspirator
 EXPOSE_DECAY = 5
-LOYAL_COMMANDER = 70         # a commander this loyal (and not fond of the player) keeps their unit loyal
+LOYAL_COMMANDER = 70         # a refusal from a commander this loyal may be denounced
+FOLLOW_LEADERLESS = 0.75     # a unit with no commander follows its HQ
+FOLLOW_MIN, FOLLOW_MAX = 0.05, 0.95
 
 
 def _date_after(year, month, months):
@@ -227,46 +231,104 @@ class CoupsMixin:
 
 	# --- Forces ---------------------------------------------------------------------------
 
-	def _stays_loyal(self, person, player):
-		if person is None:
-			return False
+	def follow_chance(self, unit, player=None):
+		"""(chance 0-1, [(reason, points)]) that a unit follows its HQ into the coup. The men of a
+		unit with no commander follow their HQ's lead; a commander weighs it like joining."""
+		player = player or self.people_manager.get_player()
+		members = {p.id for p in self.coup_members()}
+		commander = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
+		if commander is None or not commander.alive:
+			return FOLLOW_LEADERLESS, [("No commander: the men follow their HQ", round(FOLLOW_LEADERLESS * 100))]
+		if commander.id in members or commander.Personality == 0:
+			return 1.0, [("In the plot", 100)]
+		politics = self.politics
 		head = self._head_of_state()
-		if head is not None and person.faction and person.faction == head.faction:
-			return True
-		return person.loyalty >= LOYAL_COMMANDER and self.politics.opinion(person, player) < 20
+		reasons = [("Their HQ goes over", 50),
+				   ("Loyalty to the state", round((50 - commander.loyalty) * 0.6)),
+				   ("Opinion of you", round(politics.opinion(commander, player) * 0.4))]
+		if head is not None:
+			reasons.append(("Opinion of the president", round(-politics.opinion(commander, head) * 0.3)))
+			if commander.faction and commander.faction == head.faction:
+				reasons.append(("The president's faction", -30))
+		if player is not None:
+			reasons.append(("Your party" if commander.party == player.party else "Another party",
+							10 if commander.party == player.party else -20))
+		temper = {1: 5, 2: -10, 4: 10}.get(commander.Personality, 0)
+		if temper:
+			reasons.append(("Temper", temper))
+		chance = sum(v for _, v in reasons) / 100.0
+		return max(FOLLOW_MIN, min(FOLLOW_MAX, chance)), reasons
 
-	def coup_units(self):
-		"""Units that would go over: the player's command, the conspirators' units, and the
-		units under them whose commanders aren't loyal."""
-		player = self.people_manager.get_player()
+	def _coup_heads(self):
 		members = {p.id for p in self.coup_members()}
 		heads = []
 		led = self.player_led_unit()
 		if led is not None:
 			heads.append(led)
 		for unit in self._all_units():
-			if getattr(unit, "leader_id", 0) in members and not self._naval_unit(unit):
+			if getattr(unit, "leader_id", 0) in members and not self._naval_unit(unit) and unit not in heads:
 				heads.append(unit)
+		return heads
+
+	def coup_follow_odds(self):
+		"""{unit id: chance it goes over}: the player's unit and the conspirators' are sure; a
+		unit under them goes over if its HQ does and it follows (follow_chance)."""
+		player = self.people_manager.get_player()
+		odds = {}
+		stack = [(head, 1.0) for head in self._coup_heads()]
+		while stack:
+			unit, chance = stack.pop()
+			if self._naval_unit(unit) or odds.get(unit.id, 0.0) >= chance:
+				continue
+			odds[unit.id] = chance
+			for child in self.oob_children(unit):
+				stack.append((child, chance * self.follow_chance(child, player)[0]))
+		return odds
+
+	def coup_units(self, roll=True):
+		"""Units that go over when the coup strikes: the heads, then, from the top down, each unit
+		under a unit that went over, if it follows (a seeded roll; roll=False: everyone who
+		might). A unit that stays loyal keeps the units under it."""
+		player = self.people_manager.get_player()
 		found = {}
-		for head in heads:
-			found[head.id] = head
-			for unit_id in sorted(self._oob_descendant_ids(head), key=str):
-				unit = self._find_unit_by_id(unit_id)
-				if unit is None or self._naval_unit(unit) or unit.id in found:
+		stayed = []
+		stack = list(reversed(self._coup_heads()))
+		heads = {u.id for u in stack}
+		while stack:
+			unit = stack.pop()
+			if unit.id in found or self._naval_unit(unit):
+				continue
+			if unit.id not in heads:
+				chance, _ = self.follow_chance(unit, player)
+				if roll and random.Random(f"coup-follow-{unit.id}-{self.tick_count}").random() >= chance:
+					stayed.append(unit)
 					continue
-				commander = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
-				if commander is not None and commander.id not in members and self._stays_loyal(commander, player):
-					continue
-				found[unit.id] = unit
+			found[unit.id] = unit
+			stack.extend(reversed(self.oob_children(unit)))
+		self.__dict__["coup_stayed"] = [u.id for u in stayed]
 		return [found[k] for k in sorted(found, key=str)]
 
+	def coup_odds_summary(self):
+		"""(men sure to go over, men expected to, the nation's land men) before the strike."""
+		_, total, _ = self.coup_forces()
+		odds = self.coup_follow_odds()
+		sure = expected = 0.0
+		for unit_id, chance in odds.items():
+			unit = self._find_unit_by_id(unit_id)
+			men = int(unit.soldiers) if unit is not None else 0
+			expected += men * chance
+			if chance >= 1.0:
+				sure += men
+		return int(sure), int(round(expected)), total
+
 	def coup_forces(self):
-		"""(men with the coup, the nation's land men, share)."""
+		"""(men with the coup, the nation's land men, share). Before the strike, the men
+		expected to go over (coup_follow_odds); after it, the coup nation's."""
 		state = self.coup_state() or {}
 		tag = state.get("nation") or self.politics.country_of(self.player_nation)
 		rebel = state.get("rebel")
 		total = ours = 0
-		units = None if state.get("phase") in ("striking", "revolt") else {u.id for u in self.coup_units()}
+		odds = None if state.get("phase") in ("striking", "revolt") else self.coup_follow_odds()
 		for unit in self._all_units():
 			if self._naval_unit(unit):
 				continue
@@ -275,8 +337,11 @@ class CoupsMixin:
 				continue
 			men = int(unit.soldiers)
 			total += men
-			if (units is not None and unit.id in units) or (units is None and nation == rebel):
+			if odds is not None:
+				ours += men * odds.get(unit.id, 0.0)
+			elif nation == rebel:
 				ours += men
+		ours = int(round(ours))
 		return ours, total, (ours / total if total else 0.0)
 
 	def capital_id(self, tag):
@@ -356,8 +421,14 @@ class CoupsMixin:
 			if getattr(self, "diplomacy", None) is not None:
 				self.diplomacy.note_start(war)
 			men = sum(int(u.soldiers) for u in units)
+			stayed = [self._find_unit_by_id(uid) for uid in self.__dict__.get("coup_stayed", [])]
+			stayed = [u for u in stayed if u is not None]
 			self.politics.add_log(tag, f"Coup! {len(units)} units ({men:,} men) rise against the government.")
-			text = (f"The coup begins: {len(units)} units, {men:,} men. Hold "
+			loyal = ""
+			if stayed:
+				names = ", ".join(u.name for u in stayed[:3]) + (f" and {len(stayed) - 3} more" if len(stayed) > 3 else "")
+				loyal = f" {names} stay{'s' if len(stayed) == 1 else ''} loyal."
+			text = (f"The coup begins: {len(units)} units, {men:,} men.{loyal} Hold "
 					f"{self._province_label(capital) if capital is not None else 'the capital'} and "
 					f"{COUP_SHARE:.0%} of the army within {COUP_HOURS} hours, or it becomes a revolt.")
 			self._tell_player(text)

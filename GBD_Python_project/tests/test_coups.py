@@ -40,6 +40,11 @@ def main_hq_commander(sim):
     return sim.people_manager.get_person(main.leader_id)
 
 
+def all_follow(sim):
+    """Every unit under a unit that goes over follows it."""
+    sim.follow_chance = lambda unit, player=None: (1.0, [])
+
+
 def test_only_without_the_war_ministry(sim):
     assert sim.holds_war_ministry()
     assert "War ministry" in sim.coup_refusal()
@@ -92,6 +97,7 @@ def test_a_short_coup_deposes_the_president_and_calls_elections(sim):
     lose_war_ministry(sim)
     state = sim.politics.nation_politics("URU")
     old_head = state.head_of_state
+    all_follow(sim)
     win_over(sim, [main_hq_commander(sim)], "promotion")
     ours, total, share = sim.coup_forces()
     assert share > 0.6
@@ -120,6 +126,7 @@ def test_a_long_coup_keeps_a_junta_with_no_elections(sim):
     state = sim.politics.nation_politics("URU")
     quiet(sim.set_coup_goal, "long")
     person = main_hq_commander(sim)
+    all_follow(sim)
     win_over(sim, [person], "ministry")
     to_capital(sim)
     quiet(sim.fire_coup)
@@ -264,3 +271,41 @@ def test_the_coup_console_command(sim):
     console.cmd_coup([])
     text = "\n".join(line for line, _ in console.lines)
     assert "plotting short coup" in text and "promised promotion" in text
+
+
+def test_units_under_an_hq_that_goes_over_follow_it_by_chance(sim):
+    lose_war_ministry(sim)
+    main = sim.main_hq_for("URU")
+    person = main_hq_commander(sim)
+    win_over(sim, [person])
+    odds = sim.coup_follow_odds()
+    assert odds[main.id] == 1.0                                   # a conspirator's own unit is sure
+    children = [c for c in sim.oob_children(main) if not sim._naval_unit(c) and c.id != sim.player_led_unit().id]
+    assert children and all(c.id not in odds for c in sim.oob_children(main) if sim._naval_unit(c))   # no ships
+    assert all(0.0 < odds[c.id] < 1.0 for c in children)
+    leaderless = children[0]
+    leaderless.leader_id = 0
+    assert sim.follow_chance(leaderless)[0] == 0.75
+    sure, expected, total = sim.coup_odds_summary()
+    assert sure < expected < total
+    # The rolls: some go over, some stay, and a loyal unit keeps the units under it.
+    gone = {u.id for u in sim.coup_units()}
+    stayed = set(sim.coup_stayed)
+    assert gone and main.id in gone and not gone & stayed
+    for unit_id in stayed:
+        unit = sim._find_unit_by_id(unit_id)
+        assert not sim._oob_descendant_ids(unit) & gone
+
+
+def test_the_presidents_faction_rarely_follows(sim):
+    lose_war_ministry(sim)
+    win_over(sim, [main_hq_commander(sim)])
+    head = sim.people_manager.get_person(sim.politics.nation_politics("URU").head_of_state)
+    unit = sim.oob_children(sim.main_hq_for("URU"))[0]
+    commander = sim.people_manager.get_person(unit.leader_id) or main_hq_commander(sim)
+    unit.leader_id = commander.id
+    loyal_before, _ = sim.follow_chance(unit)
+    commander.faction, commander.party, commander.loyalty = head.faction, head.party, 95
+    loyal, reasons = sim.follow_chance(unit)
+    assert loyal < loyal_before and loyal == 0.05
+    assert any(r == "The president's faction" for r, _ in reasons)
