@@ -281,7 +281,7 @@ def test_units_under_an_hq_that_goes_over_follow_it_by_chance(sim):
     odds = sim.coup_follow_odds()
     assert odds[main.id] == 1.0                                   # a conspirator's own unit is sure
     children = [c for c in sim.oob_children(main) if not sim._naval_unit(c) and c.id != sim.player_led_unit().id]
-    assert children and all(c.id not in odds for c in sim.oob_children(main) if sim._naval_unit(c))   # no ships
+    assert children and all(c.id in odds for c in sim.oob_children(main) if sim._naval_unit(c))   # Montevideo is a port: the navy's HQs too
     assert all(0.0 < odds[c.id] < 1.0 for c in children)
     leaderless = children[0]
     leaderless.leader_id = 0
@@ -309,3 +309,197 @@ def test_the_presidents_faction_rarely_follows(sim):
     loyal, reasons = sim.follow_chance(unit)
     assert loyal < loyal_before and loyal == 0.05
     assert any(r == "The president's faction" for r, _ in reasons)
+
+
+def admirals(sim):
+    return [p for p, u in sim.coup_candidates() if getattr(u, "naval_hq", None)]
+
+
+def test_coup_points_come_from_men_ships_and_places(sim):
+    lose_war_ministry(sim)
+    assert sim.coastal_capital("URU") and admirals(sim)      # Montevideo is a port: admirals can be won over
+    all_follow(sim)
+    win_over(sim, [main_hq_commander(sim)] + admirals(sim))
+    before = sim.coup_points()
+    assert before["army"] > 0 and before["navy"] > 0 and before["coastal"]
+    to_capital(sim)
+    ok, text = quiet(sim.fire_coup)
+    assert ok and "raise our flag" in text
+    state = sim.coup_state()
+    ships = [sim.navy.ships[s] for s in state["ships"]]
+    assert ships and all(s.nation == "URUC" for s in ships)
+    assert all(sim.navy.task_forces[s.tf_id].nation == "URUC" for s in ships if s.tf_id)
+    sites = {s["name"]: s for s in sim.coup_sites("URU")}
+    assert "Casa de Gobierno" in sites and "Capitanía del Puerto" in sites
+    assert abs(sum(s["value"] for s in sites.values()) - 35) < 0.01
+    for _ in range(24):
+        if sim.coup_state() is None:
+            break
+        points = sim.coup_points()
+        assert abs(points["total"] - points["army"] - points["navy"] - points["sites"] - points["capital"]) < 0.01
+        quiet(sim._advance_one_tick)
+    assert sim.coup_state() is None and sim.player_nation == "URU"       # won
+    assert all(s.nation == "URU" for s in ships)                          # the ships come home
+
+
+def test_places_are_taken_once_the_capital_is_ours_by_the_units_sent(sim):
+    lose_war_ministry(sim)
+    to_capital(sim)
+    quiet(sim.fire_coup)
+    state = sim.coup_state()
+    capital = sim.capital_id("URU")
+    unit = sim.coup_street_units()[0]
+    ok, text = sim.assign_coup_unit(unit.id, "Casa de Gobierno")
+    assert not ok and "capital first" in text              # the garrison still holds the capital
+    for _ in range(6):
+        sim.tick_count += 1
+        quiet(sim.street_fighting)
+    assert not state["sites_held"]                          # no places before the capital
+    sim.game_map.set_province_controller(capital, "URUC")
+    assert sim.coup_capital_held() and sim.coup_points()["capital"] == 10
+    ok, text = sim.assign_coup_unit(unit.id, "Casa de Gobierno")
+    assert ok, text
+    plan = sim.coup_street_plan()
+    assert plan[unit.id] == ("Casa de Gobierno", True)
+    assert all(target for target, _ in plan.values())       # the others pick a place of their own
+    sim._men_in_capital = lambda tag, rebel, cap: (5000, 0)
+    for _ in range(40):
+        sim.tick_count += 1
+        quiet(sim.street_fighting)
+    assert "Casa de Gobierno" in state["sites_held"]
+    ok, _ = sim.assign_coup_unit(unit.id, None)              # back to its commander's choice
+    assert ok and str(unit.id) not in state["street_orders"]
+    sim._men_in_capital = lambda tag, rebel, cap: (0, 5000)
+    for _ in range(40):
+        sim.tick_count += 1
+        quiet(sim.street_fighting)
+    assert not state["sites_held"]                          # the loyal troops win them back
+
+
+def test_flipped_ships_form_a_task_force(sim):
+    lose_war_ministry(sim)
+    all_follow(sim)
+    win_over(sim, admirals(sim))
+    to_capital(sim)
+    quiet(sim.fire_coup)
+    ships = [sim.navy.ships[s] for s in sim.coup_state()["ships"]]
+    assert ships and all(s.tf_id for s in ships)
+    tfs = {s.tf_id for s in ships}
+    assert all(sim.navy.task_forces[t].nation == "URUC" for t in tfs)
+
+
+def test_an_inland_capital_has_no_navy_in_the_coup(sim):
+    lose_war_ministry(sim)
+    sim.coastal_capital = lambda tag: False
+    assert not admirals(sim)
+    all_follow(sim)
+    win_over(sim, [main_hq_commander(sim)])
+    points = sim.coup_points()
+    assert points["navy"] == 0 and not points["coastal"]
+    assert all(s.get("kind") != "port" for s in sim.coup_sites("URU"))
+    assert abs(sum(s["value"] for s in sim.coup_sites("URU")) - 40) < 0.01
+    assert not any(sim._naval_unit(sim._find_unit_by_id(u)) for u in sim.coup_follow_odds())
+
+
+def test_a_coup_turned_revolt_takes_its_ships_to_sea(sim):
+    lose_war_ministry(sim)
+    all_follow(sim)
+    win_over(sim, admirals(sim))
+    to_capital(sim)
+    quiet(sim.fire_coup)
+    state = sim.coup_state()
+    for _ in range(25):
+        quiet(sim._advance_one_tick)
+        if state["phase"] != "striking":
+            break
+    assert state["phase"] == "revolt"
+    ships = [sim.navy.ships[s] for s in state["ships"] if s in sim.navy.ships]
+    assert ships and all(s.nation == "URUC" and s.tf_id for s in ships)
+
+
+def captains(sim):
+    return [(p, post) for p, post in sim.coup_candidates() if not hasattr(post, "soldiers")]
+
+
+def test_ship_captains_can_be_won_over_and_bring_their_ships(sim):
+    lose_war_ministry(sim)
+    found = captains(sim)
+    assert found                                          # Montevideo is a port: the captains are listed
+    person, ship = found[0]
+    assert sim.coup_candidate_men(ship) == ship.current_crew
+    win_over(sim, [person])
+    assert sim.coup_ship_odds()[ship.id] == 1.0           # a captain in the plot brings their ship
+    to_capital(sim)
+    quiet(sim.fire_coup)
+    assert ship.nation == "URUC"
+
+
+def other_hq(sim):
+    players = sim.player_command_ids()
+    main = sim.main_hq_for("URU")
+    return next(u for u in sim._all_units() if u.nation == "URU" and getattr(u, "type", None) == 5
+                and not sim._naval_unit(u) and u.id not in players and u is not main)
+
+
+def test_an_hq_with_no_commander_goes_over_and_the_government_fills_it(sim):
+    lose_war_ministry(sim)
+    hq = other_hq(sim)
+    commander = sim.people_manager.get_person(hq.leader_id)
+    if commander is not None:
+        sim._detach_person(commander)
+    hq.leader_id = 0
+    assert hq in sim._coup_heads() and sim.coup_follow_odds()[hq.id] == 1.0
+    assert sim.follow_chance(hq)[0] == 1.0
+    filled = quiet(sim.daily_staff_hqs)
+    assert hq in filled and hq.leader_id
+    assert hq not in sim._coup_heads()
+    # The player's own command is theirs to staff.
+    led = sim.player_led_unit()
+    assert led.id in sim.player_command_ids()
+
+
+def test_objectives_win_people_over_and_let_the_refused_be_asked_again(sim):
+    lose_war_ministry(sim)
+    person = sim.coup_candidates()[0][0]
+    person.loyalty, person.workethic = 20, 30
+    sim.people_manager.get_player().action_points = 10
+    ok, _ = quiet(sim.approach_conspirator, person.id, roll=0.99)
+    assert not ok
+    ok, text = quiet(sim.approach_conspirator, person.id, roll=0.0)
+    assert not ok and "refused" in text
+    before = sim.coup_join_chance(person)[0]
+    ok, _ = sim.toggle_coup_objective("army_budget")
+    assert ok and "army_budget" in sim.coup_objectives()
+    assert sim.coup_join_chance(person)[0] > before
+    ok, text = quiet(sim.approach_conspirator, person.id, roll=0.0)     # new terms: ask again
+    assert ok, text
+    sim.toggle_coup_objective("army_budget")
+    assert not sim.coup_objectives()
+
+
+def test_objectives_are_carried_out_in_power(sim):
+    lose_war_ministry(sim)
+    state = sim.politics.nation_politics("URU")
+    old_head = sim.people_manager.get_person(state.head_of_state)
+    for key in ("close_congress", "army_budget", "purge"):
+        quiet(sim.toggle_coup_objective, key)
+    share = float(sim.economy.taxes("URU")["army_share"])
+    text = quiet(sim.coup_takes_power, "URU", "short", [], {})
+    assert "congress is closed" in text and state.balance <= -80
+    assert float(sim.economy.taxes("URU")["army_share"]) >= share + 0.149
+    sim.economy.government_budget("URU")                  # the government keeps the pledge
+    assert float(sim.economy.taxes("URU")["army_share"]) >= share + 0.149
+    assert old_head.prisoner_of == "URU"
+
+
+def test_the_player_can_give_up_the_plot(sim):
+    lose_war_ministry(sim)
+    person = main_hq_commander(sim)
+    win_over(sim, [person])
+    ok, text = quiet(sim.give_up_plot)
+    assert ok and sim.coup_state() is None
+    assert "called the last plot off" in sim.coup_refusal()
+    assert tuple(sim.coup_cooldown) > (sim.current_year, sim.current_month)
+    assert getattr(person, "prisoner_of", None) is None   # nobody is arrested
+    ok, _ = quiet(sim.give_up_plot)
+    assert not ok

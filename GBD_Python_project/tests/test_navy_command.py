@@ -487,3 +487,21 @@ def test_an_ai_navy_short_of_shipping_requisitions_a_steamer(sim):
     quiet(nv.ai_requisition)
     taken = [s for s in nv.ships.values() if s.id.startswith("M") and s.nation == "URU" and not s.civilian]
     assert len(taken) == 1 and not taken[0].issailboat and taken[0].captain_id
+
+
+def test_the_navy_ministry_names_a_new_chief(sim):
+    navy_ = sim.navy
+    hq = navy_.chief_hq("URU")
+    old = hq.admiral_id
+    assert navy_.admiral_candidates(hq) == []                  # nobody else is a Commodore
+    politics = sim.politics
+    quiet(politics.appoint_minister, "URU", "navy",
+          politics.best_minister("URU", "navy", faction=player(sim).faction))
+    assert navy_.player_holds_navy_ministry()
+    pick = navy_.admiral_candidates(hq)[0]
+    assert pick.navy_rank < command.CHIEF_RANK
+    player(sim).action_points = 3
+    ok, text = quiet(navy_.appoint_admiral, hq.id, pick.id, by=player(sim))
+    assert ok, text
+    assert hq.admiral_id == pick.id != old and pick.navy_rank == command.CHIEF_RANK
+    assert navy_.navy_chief("URU") is pick

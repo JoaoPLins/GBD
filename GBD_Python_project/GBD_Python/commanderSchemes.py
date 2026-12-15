@@ -603,6 +603,7 @@ class CommanderSchemesMixin:
 			self._relieved_to_staff(unit, person)
 			unit.set_unit_leader(0)
 			self.update_leadership(unit)
+		self.commander_removed(person)
 		self.politics.add_log(home, f"{person.familyName} is relieved of {unit.name} over the incident.")
 
 	def _provoked_war(self, home, major, faction_id, count, rng):

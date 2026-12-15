@@ -163,7 +163,8 @@ class EconomyManager(Saveable):
     def government_budget(self, tag, at_war=False):
         """The government's own budget (the AI, while the player doesn't hold the finance
         ministry): the army gets WAR_ARMY_SHARE more of the revenue at war."""
-        base = float(self.base_taxes(tag).get("army_share", 0))
+        pledge = float(getattr(self, "budget", {}).get(self._root(tag), {}).get("army_pledge", 0))   # a coup's promise
+        base = float(self.base_taxes(tag).get("army_share", 0)) + pledge
         want = min(BUDGET_LIMITS["army_share"][1], base + (WAR_ARMY_SHARE if at_war else 0.0))
         if abs(float(self.taxes(tag).get("army_share", 0)) - want) > 1e-6:
             self.set_rate(tag, "army_share", want)

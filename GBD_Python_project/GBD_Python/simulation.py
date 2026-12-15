@@ -28,6 +28,9 @@ from commanderSchemes import CommanderSchemesMixin
 from commanderInitiative import CommanderInitiativeMixin
 from commanderGraft import CommanderGraftMixin
 from coups import CoupsMixin
+from coupStrike import CoupStrikeMixin
+from junta import JuntaMixin
+from aiCoups import AiCoupsMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -88,7 +91,7 @@ REBEL_SUPPORT_TO_FLIP = 60
 VOLUNTEER_RATE = 0.003
 
 class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, CommanderInitiativeMixin,
-				 CommanderGraftMixin, CoupsMixin, threading.Thread, Saveable):
+				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, JuntaMixin, AiCoupsMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -260,6 +263,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self.current_day += 1
 				run_daily_province_tick = True
 				self.daily_player_posting()           # the Main HQ answers to the War ministry
+				self.daily_staff_hqs()                # no HQ left without a commander (coups)
 				self.daily_commanders()               # glory, truces, leaks, reports (commanderInitiative)
 				if self.current_day % 7 == 0:
 					self._weekly_hq_logistics()
@@ -275,6 +279,8 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 					self.monthly_provocations()
 					self.monthly_commanders()             # truces, graft (commanderInitiative, commanderGraft)
 					self.monthly_coup()                   # a plot's exposure (coups)
+					self.monthly_junta()                  # a coup government's support (junta)
+					self.monthly_ai_coups()               # the officers' own plots (aiCoups)
 					self.events.monthly_tick()
 					self.prisons.monthly_tick()
 					self.incursions.monthly_tick()
@@ -1173,8 +1179,22 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		party_id = nation.extra.get("party_id") if nation is not None else None
 		return {rebel_of or nation_tag}, party_id
 
-	def commander_candidates(self, unit):
-		"""Army people of the unit's side who could lead it: free, or already an officer of this unit."""
+	def player_can_lead(self, unit):
+		"""Whether the player may appoint themselves to lead the unit: with the War ministry,
+		any army unit of their nation they don't lead already."""
+		player = self.people_manager.get_player()
+		if player is None or not player.alive or unit is None or unit.nation != self.player_nation:
+			return False
+		if self._naval_unit(unit) or getattr(unit, "leader_id", 0) == player.id:
+			return False
+		return self.holds_war_ministry()
+
+	def commander_candidates(self, unit, include_player=False):
+		"""Army people of the unit's side who could lead it: free, or already an officer of this unit.
+		include_player: the player too, first, where they may take the command themselves."""
+		if include_player and self.player_can_lead(unit):
+			player = self.people_manager.get_player()
+			return [player] + self.commander_candidates(unit)
 		tags, party_id = self._nation_people_tags(unit.nation)
 		main = self.main_hq_for(unit.nation)
 		free_postings = {0, None, "", unit.id} | ({main.id} if main is not None else set())   # staff officers too
@@ -1739,6 +1759,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self._relieved_to_staff(unit, current)
 				self.politics.add_opinion_modifier(current, leader.id, "Relieved me of command", RELIEVED_OPINION, months=12)
 			self._hq_appoint(hq, leader, unit, pick)
+			self.commander_removed(current, by=leader)                  # a plotter may strike (aiCoups)
 			tag = self._get_root_nation_tag(hq.nation)
 			if players_man:
 				self.politics.add_log(tag, f"{self._person_name(leader)} defies you: your appointee {self._person_name(current)} "
@@ -2019,12 +2040,16 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 		if current is not None and current.Personality == 0:
 			return False, "You command this unit yourself."
-		if person not in self.commander_candidates(unit):
+		himself = person.Personality == 0
+		if person not in self.commander_candidates(unit, include_player=himself):
 			return False, f"{person.name} {person.familyName} can't take this command."
 		ok, why = self.can_command(person, unit)
 		if not ok:
 			return False, why
-		answer, sick_days, unwanted = self.posting_reluctance(person, unit, by)     # commanderSchemes
+		if himself:
+			answer, sick_days, unwanted = "", 0, ""
+		else:
+			answer, sick_days, unwanted = self.posting_reluctance(person, unit, by)     # commanderSchemes
 		if answer == "excused":
 			return False, f"{person.name} {person.familyName} asks to be excused from {unit.name} ({unwanted})."
 		with self._state_lock:
@@ -2042,10 +2067,14 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			person.give_job(1)
 			self.update_leadership(unit)
 			unit.appointed_by = by.id if by is not None else 0
-			if by is not None:
+			if by is not None and by is not person:
 				self.politics.add_opinion_modifier(person, by.id, "Gave me a command", APPOINTED_OPINION, months=12)
 			angry = self._meddled(unit, by)
 		sick = self.report_sick(person, unit, sick_days, unwanted) if answer == "sick" else ""
+		if current is not None:
+			self.commander_removed(current, by=by)
+		if himself:
+			return True, f"You take command of {unit.name}.{self._meddle_note(angry)}"
 		return True, f"{person.name} {person.familyName} takes command of {unit.name}.{self._meddle_note(angry)}{sick}"
 
 	def relieve_commander(self, unit_id, by=None):
@@ -2072,6 +2101,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
 				self.politics.dismissal_backlash(current, by)
 			angry = self._meddled(unit, by)
+		self.commander_removed(current, by=by)
 		return True, f"{current.name} {current.familyName} is relieved of command.{self._meddle_note(angry)}"
 
 	def _relieved_to_staff(self, unit, person):

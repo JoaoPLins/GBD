@@ -106,3 +106,21 @@ def test_argentina_starts_with_an_order_of_battle(sim):
         assert unit.leader_id and unit.nation == "ARG"
         leader = sim.people_manager.get_person(unit.leader_id)
         assert leader.Unit == unit.id
+
+
+def test_with_the_ministry_the_player_can_take_a_command_themselves(sim):
+    main = sim.main_hq_for("URU")
+    player = sim.people_manager.get_player()
+    unit = sim._find_unit_by_id("unit7")
+    assert player in sim.commander_candidates(unit, include_player=True)
+    assert player not in sim.commander_candidates(unit)              # never the AI's pick
+    player.action_points = 3
+    ok, text = quiet(sim.appoint_commander, unit.id, player.id, by=player)
+    assert ok, text
+    assert unit.leader_id == player.id and player.Unit == unit.id and sim.player_led_unit() is unit
+    assert main.leader_id != player.id
+    ok, text = quiet(sim.appoint_commander, main.id, player.id, by=player)   # and back
+    assert ok, text
+    assert sim.player_led_unit() is main and unit.leader_id != player.id
+    lose_war_ministry(sim)
+    assert player not in sim.commander_candidates(unit, include_player=True)
