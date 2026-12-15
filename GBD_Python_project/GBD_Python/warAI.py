@@ -191,6 +191,8 @@ class WarPlanner(Saveable):
             return True
         if getattr(unit, "status", None) == BROKEN_STATUS:
             return True
+        if getattr(sim, "sea_move_of", None) and sim.sea_move_of(unit.id) is not None:
+            return True                                   # going by sea (troopMoves)
         return any(e and e[0] == unit.id for e in sim.mobilization_queue)
 
     def ready(self, unit):

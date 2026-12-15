@@ -21,6 +21,7 @@ from incursions import IncursionManager
 from navy import NavyManager
 from economy import EconomyManager
 from shipLogistics import ShipLogisticsMixin
+from troopMoves import TroopMovesMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -42,6 +43,10 @@ HOME_ARMY_HQ_NAME = "Home Army HQ"
 MILITARY_BUILDING_TYPES = (5, 6, 9)    # army base (quarters), airbase, fort
 BUILDING_COMMAND_SHARE = 2             # a building's soldiers count this many times less than a unit's
 COMMISSION_IP = 20                     # influence to commission someone with no job
+# Province targets (province panel, Logistics window): each step raised costs this much of
+# the player's action points and influence (asking the depots to hold more ahead of a fight);
+# lowering a target is free. {what: (step, AP, IP)}.
+TARGET_STEPS = {"suply": (500, 0.1, 2), "ammo": (1000, 0.1, 2)}
 COMMISSION_OPINION = -15               # what the officer corps thinks of a bought commission
 RANKS_RISE_IP = 10                     # influence to raise a soldier to lieutenant
 RANKS_RISE_OPINION = -5                # the academy men look down on him
@@ -76,7 +81,7 @@ REBEL_SUPPORT_TO_FLIP = 60
 # Every month a rising holds a province, this share of the party's supporters there volunteers.
 VOLUNTEER_RATE = 0.003
 
-class Simulation(threading.Thread, Saveable):
+class Simulation(TroopMovesMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -290,6 +295,7 @@ class Simulation(threading.Thread, Saveable):
 		if navy is not None:
 			with self._state_lock:
 				navy.hourly_tick()
+				self.sea_moves_tick()
 		economy = getattr(self, "economy", None)
 		if economy is not None:
 			with self._state_lock:
@@ -1188,6 +1194,41 @@ class Simulation(threading.Thread, Saveable):
 
 	def required_rank(self, unit):
 		return ranks.required_rank(self.command_men(unit))
+
+	def target_cost(self, what, steps=1):
+		"""(AP, IP) to raise a province's supply or ammo target by that many steps."""
+		_, ap, ip = TARGET_STEPS[what]
+		return round(ap * steps, 2), ip * steps
+
+	def change_province_target(self, province_id, what, steps, person=None):
+		"""Raise (steps > 0, costing AP and IP) or lower a province's supply ("suply") or ammo
+		target by whole steps. Returns (ok, text)."""
+		province = self.game_map.get_province_object_by_id(province_id)
+		if province is None or what not in TARGET_STEPS:
+			return False, "No such province."
+		person = person or self.people_manager.get_player()
+		step = TARGET_STEPS[what][0]
+		attr = "target_suply" if what == "suply" else "target_ammo"
+		current = max(0, int(getattr(province, attr, 0) or 0))
+		label = "supply" if what == "suply" else "ammo"
+		steps = int(steps)
+		if steps < 0:
+			new = max(0, current + steps * step)
+			(province.set_target_suply if what == "suply" else province.set_target_ammo)(new)
+			return True, f"{province.name}: target {label} lowered to {new:,}."
+		if steps == 0:
+			return False, "Nothing to change."
+		ap, ip = self.target_cost(what, steps)
+		if person is not None:
+			if person.action_points < ap - 1e-9:
+				return False, f"Raising the target {label} takes {ap:g} AP; you have {person.action_points:.1f}."
+			if person.influence_points < ip:
+				return False, f"Raising the target {label} takes {ip} IP; you have {int(person.influence_points)}."
+			person.action_points -= ap
+			person.influence_points -= ip
+		new = current + steps * step
+		(province.set_target_suply if what == "suply" else province.set_target_ammo)(new)
+		return True, f"{province.name}: target {label} raised to {new:,} ({ap:g} AP, {ip} IP)."
 
 	def dismissal_cost(self, unit):
 		"""Influence it costs to remove a unit's commander: more for bigger commands."""
@@ -4539,7 +4580,7 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 		served = self.served_nation_tags()
 		for army in self.simulation.armies.values():
 			for unit in army.units.values():
-				if getattr(unit, "nation", None) in served:
+				if getattr(unit, "nation", None) in served and getattr(unit, "status", None) != 18:
 					yield unit
 
 	def _next_request_id(self):

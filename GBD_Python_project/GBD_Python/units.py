@@ -153,6 +153,8 @@ class Unit(Saveable):
             return "Logistics Work"
         elif self.status == 17:
             return "Bombarding"
+        elif self.status == 18:
+            return "At sea"
         else:
             return "Unknown Status"
         
@@ -220,6 +222,8 @@ class Unit(Saveable):
             self.unit_spotting = [10,10]
         elif self.status == 17:
             self.unit_spotting = [30,30]
+        elif self.status == 18:            # aboard a troop ship
+            self.unit_spotting = [0,0]
 
 
     def update_dectectability(self):
@@ -258,6 +262,8 @@ class Unit(Saveable):
             self.unit_dectectability = 100
         elif self.status == 17:
             self.unit_dectectability = 150
+        elif self.status == 18:
+            self.unit_dectectability = 0
 
     def return_home(self):
         #returns true if the unit is in its home province, false otherwise.

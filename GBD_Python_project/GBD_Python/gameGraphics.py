@@ -1277,6 +1277,7 @@ class Graphics:
             12: "Strategic Redeployment",
             13: "Forming Up",
             17: "Bombarding",
+            18: "At sea",
         }
         return labels.get(status_code, f"Status {status_code}")
 
@@ -2476,8 +2477,12 @@ class Graphics:
 
         # One row per target: the label on the left, - and + on the right.
         rects = {}
-        for i, (key, label) in enumerate((("suply", f"Target Supply: {target_suply:,}"),
-                                          ("ammo", f"Target Ammo: {target_ammo:,}"))):
+        sim = getattr(self.game, "simulation", None)
+        costs = {k: (sim.target_cost(k) if sim is not None and hasattr(sim, "target_cost") else (0, 0))
+                 for k in ("suply", "ammo")}
+        cost_text = {k: f" (+ {ap:g} AP, {ip} IP)" if can_toggle_hub else "" for k, (ap, ip) in costs.items()}
+        for i, (key, label) in enumerate((("suply", f"Target Supply: {target_suply:,}{cost_text['suply']}"),
+                                          ("ammo", f"Target Ammo: {target_ammo:,}{cost_text['ammo']}"))):
             row_y = target_label_y + i * row_h
             blit_fitted_text(label, row_y + max(0, (target_btn_size - line_h) // 2))
             if can_toggle_hub:

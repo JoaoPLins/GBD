@@ -260,6 +260,10 @@ class HQWindow(LogisticsWindow):
             with sim._state_lock:
                 self.message = sim.combat.choose_weapon(unit, equipment_id)
 
+    def split(self, unit_id, share) -> None:
+        ok, text, new_unit = self.simulation().split_unit(unit_id, share)
+        self.message = (ok, text)
+
     def send_weapons(self, unit_id, key) -> None:
         sim = self.simulation()
         unit = sim._find_unit_by_id(unit_id)
@@ -452,6 +456,19 @@ class HQWindow(LogisticsWindow):
             self._button(button, label, lambda: self.demobilize(unit.id), accent=CANCEL_ACCENT, enabled=can)
             self._text(why or "Militia secure their province; guns quartered first, then the rest; reserve if no room.",
                        (button.right + 8, y + 2), theme.PANEL_TEXT_DIM, width=area.right - button.right - 8)
+            y += line_h + 10
+        if getattr(unit, "type", None) != 5 and hasattr(sim, "split_unit") and sim.player_commands(unit):
+            bx = area.left
+            why = ""
+            for label, share in (("Split in half", 0.5), ("Split off a third", 1 / 3)):
+                can, why_not = sim.can_split(unit, share)
+                why = why or why_not
+                w = font.size(label)[0] + 20
+                self._button(pygame.Rect(bx, y, w, line_h + 2), label,
+                             lambda sh=share: self.split(unit.id, sh), accent=MOVE_ACCENT, enabled=can)
+                bx += w + 6
+            self._text(why or "The new unit takes its share of men, supply, ammo, weapons and officers.",
+                       (bx + 2, y + 2), theme.PANEL_TEXT_DIM, width=area.right - bx - 2)
             y += line_h + 10
         if self.picking_parent:
             self._text("Click the unit it should answer to in the tree.", (area.left, y), GOOD, width=area.width)

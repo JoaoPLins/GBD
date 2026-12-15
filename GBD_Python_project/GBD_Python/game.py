@@ -524,10 +524,8 @@ class Game:
         if not self.graphics.can_toggle_logistic_hub_in_selected_province(province, province_obj):
             return False, "Only player-side provinces can change target supply."
 
-        current_target = int(getattr(province_obj, "target_suply", 0) or 0)
-        new_target = max(0, current_target + int(delta))
-        province_obj.set_target_suply(new_target)
-        return True, f"Province {self.province_selected} target supply set to {new_target}."
+        with self.simulation._state_lock:
+            return self.simulation.change_province_target(self.province_selected, "suply", delta // 500)
 
     def change_selected_province_target_ammo(self, delta: int):
         """Adjust the selected province's ammo target: trains keep that much stockpiled there."""
@@ -539,9 +537,8 @@ class Game:
             return False, "Selected province is unavailable."
         if not self.graphics.can_toggle_logistic_hub_in_selected_province(province, province_obj):
             return False, "Only player-side provinces can change target ammo."
-        new_target = max(0, int(getattr(province_obj, "target_ammo", 0) or 0) + int(delta))
-        province_obj.set_target_ammo(new_target)
-        return True, f"Province {self.province_selected} target ammo set to {new_target}."
+        with self.simulation._state_lock:
+            return self.simulation.change_province_target(self.province_selected, "ammo", delta // TARGET_AMMO_STEP)
 
     def key_handler(self) -> None:
         if self.debug_console.open:
@@ -702,25 +699,25 @@ class Game:
 
                     if self.graphics.is_province_target_suply_minus_point(mx, my):
                         changed, message = self.change_selected_province_target_suply(-500)
-                        print(message)
+                        self.graphics.save_menu.show_message(message, error=not changed)
                         self._drag_select_active = False
                         continue
 
                     if self.graphics.is_province_target_suply_plus_point(mx, my):
                         changed, message = self.change_selected_province_target_suply(500)
-                        print(message)
+                        self.graphics.save_menu.show_message(message, error=not changed)
                         self._drag_select_active = False
                         continue
 
                     if self.graphics.is_province_target_ammo_minus_point(mx, my):
                         changed, message = self.change_selected_province_target_ammo(-TARGET_AMMO_STEP)
-                        print(message)
+                        self.graphics.save_menu.show_message(message, error=not changed)
                         self._drag_select_active = False
                         continue
 
                     if self.graphics.is_province_target_ammo_plus_point(mx, my):
                         changed, message = self.change_selected_province_target_ammo(TARGET_AMMO_STEP)
-                        print(message)
+                        self.graphics.save_menu.show_message(message, error=not changed)
                         self._drag_select_active = False
                         continue
 
@@ -1015,13 +1012,24 @@ class Game:
 
                                 if not self.simulation.player_commands(unit):
                                     continue           # someone else's unit: look, don't touch
-                                if unit.status in (0, 11, 13):
+                                if unit.status in (0, 11, 13, 18):
+                                    if unit.status == 18:
+                                        self._message(f"{unit.name} is at sea: new orders once it lands.", error=True)
                                     blocked_ids.append(unit.id)
                                     continue
 
+                                self.simulation.cancel_sea_move(unit.id)
                                 route = self.simulation.pathing(unit.id, province["id"])
                                 if route:
                                     queued_count += 1
+                                elif not getattr(self.simulation, "path_refusal", None) and unit.location != province["id"]:
+                                    # No way by land: by troop ship between friendly ports (troopMoves).
+                                    ok, text = self.simulation.order_sea_move(unit.id, province["id"])
+                                    self._message(text, error=not ok)
+                                    if ok:
+                                        queued_count += 1
+                                    else:
+                                        blocked_ids.append(unit.id)
                                 else:
                                     failed_ids.append(unit.id)
 

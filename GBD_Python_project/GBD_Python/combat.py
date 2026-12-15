@@ -335,7 +335,7 @@ class CombatManager(Saveable):
 
     @staticmethod
     def can_fight(unit):
-        return getattr(unit, "soldiers", 0) > 0 and getattr(unit, "status", 0) != 0
+        return getattr(unit, "soldiers", 0) > 0 and getattr(unit, "status", 0) not in (0, 18)   # 18 at sea
 
     def in_battle(self, unit_id):
         return unit_id in self.unit_battle

@@ -417,6 +417,12 @@ class LogisticsWindow:
                              lambda: self.send_weapons(manager, unit), accent=ROW_ACCENT_UP)
         return hook
 
+    def change_target(self, province, steps) -> None:
+        """- and + on a province's target supply: raising it costs AP and IP (simulation)."""
+        sim = self.game.simulation
+        with sim._state_lock:
+            self.message = sim.change_province_target(province.province_id, "suply", steps)
+
     def send_weapons(self, manager, unit) -> None:
         """Order the best weapons we have for what the unit lacks (rifles first, then guns)."""
         sim = self.game.simulation
@@ -454,9 +460,8 @@ class LogisticsWindow:
                 minus = pygame.Rect(x + 2, row_rect.top + 1, size, size)
                 plus = pygame.Rect(minus.right + 2, row_rect.top + 1, size, size)
                 current = max(0, int(getattr(province, "target_suply", 0) or 0))
-                self._button(minus, "-", lambda: province.set_target_suply(max(0, current - TARGET_STEP)),
-                             enabled=current > 0)
-                self._button(plus, "+", lambda: province.set_target_suply(current + TARGET_STEP))
+                self._button(minus, "-", lambda: self.change_target(province, -1), enabled=current > 0)
+                self._button(plus, "+", lambda: self.change_target(province, 1))
 
             rows.append((
                 [None, str(rank + 1), self._province_name(province_id), hub, f"{stock:,}/{capacity:,}",
@@ -553,7 +558,8 @@ class LogisticsWindow:
 
         title = self.title_font.render("Logistics", True, theme.PANEL_HEADER)
         screen.blit(title, (rect.left + 14, rect.top + 10))
-        hint = "Higher in a list = served first when transport or stock runs short.  Wheel scrolls a list."
+        hint = ("Higher in a list = served first when transport or stock runs short.  Raising a target "
+                "costs 0.1 AP and 2 IP a step.  Wheel scrolls a list.")
         hint_color = theme.PANEL_TEXT_DIM
         if self.message is not None:
             hint, hint_color = self.message[1], (GOOD if self.message[0] else BAD)
