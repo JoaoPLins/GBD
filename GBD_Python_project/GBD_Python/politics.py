@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from savegame import Saveable
 from government import GovernmentMixin
+from elections import ElectionsMixin
 
 DATA_DIR = PROJECT_DIR / "QgizFiles"
 DEFAULT_POLITICS_JSON = DATA_DIR / "politics.json"
@@ -214,10 +215,18 @@ class NationPolitics(Saveable):
     ministries: dict = field(default_factory=dict)   # ministry key -> minister's person id
     campaign_boost: dict = field(default_factory=dict)  # party id -> support added at the next election
     coalition: list = field(default_factory=list)       # other parties in the government (a peace's power sharing)
+    campaigners: list = field(default_factory=list)     # [district key, party id, person id] (elections.py)
+    presidency: dict = field(default_factory=dict)      # term, next and last presidential election (elections.py)
+    junta: object = None                                # {leader, members, since} after a long coup (coups.py)
+    general_election: object = None                     # [year, month] of the election a short coup promised
 
     def after_load(self, ctx=None):
+        for name in ("junta", "general_election"):
+            if not hasattr(self, name):
+                setattr(self, name, None)
         for name, default in (("own_rolls", False), ("houses", {}), ("ministries", {}),
-                              ("campaign_boost", {}), ("coalition", [])):
+                              ("campaign_boost", {}), ("coalition", []),
+                              ("campaigners", []), ("presidency", {})):
             if not hasattr(self, name) or getattr(self, name) is None:
                 setattr(self, name, type(default)(default))
 
@@ -281,7 +290,7 @@ class War(Saveable):
         return None
 
 
-class PoliticsManager(GovernmentMixin, Saveable):
+class PoliticsManager(GovernmentMixin, ElectionsMixin, Saveable):
     SAVE_KIND = "politics"
     NOT_SAVED = {
         "_leader_specs": "static leader rows from politics.json, read by every new game",
@@ -386,7 +395,8 @@ class PoliticsManager(GovernmentMixin, Saveable):
             self._leader_specs[tag] = list(row.get("leaders", []))
             self._gov_specs[tag] = {"legislature": dict(row.get("legislature") or {}),
                                     "ministries": list(row.get("ministries") or []),
-                                    "start_ministries": dict(row.get("start_ministries") or {})}
+                                    "start_ministries": dict(row.get("start_ministries") or {}),
+                                    "presidency": dict(row.get("presidency") or {})}
             self._player_factions[tag] = _to_int(row.get("player_faction"))
         return self
 

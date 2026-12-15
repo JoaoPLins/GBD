@@ -70,6 +70,14 @@ class PoliticsWindow(LogisticsWindow):
         with sim.state_lock:
             self.politics().campaign(sim.people_manager.get_player())
 
+    def campaign_in(self, province_id):
+        sim = self.game.simulation
+        with sim.state_lock:
+            ok, text = self.politics().campaign_here(sim.people_manager.get_player(), province_id)
+        menu = getattr(self.graphics, "save_menu", None)
+        if menu is not None:
+            menu.show_message(text, not ok)
+
     def ask_ministry(self, key):
         sim = self.game.simulation
         with sim.state_lock:
@@ -141,8 +149,19 @@ class PoliticsWindow(LogisticsWindow):
         self._text("Government", (area.left, y), theme.PANEL_TEXT_DIM, width=120)
         self._text(f"{ruling.name}", (area.left + 120, y), ruling.color, width=area.width - 120)
         y += line_h
-        self._text("President", (area.left, y), theme.PANEL_TEXT_DIM, width=120)
-        self._text(self._person_name(head), (area.left + 120, y), theme.PANEL_TEXT, width=area.width - 120)
+        junta = getattr(politics, "junta", None)
+        self._text("Junta" if junta else "President", (area.left, y), theme.PANEL_TEXT_DIM, width=120)
+        presidency = getattr(politics, "presidency", None) or {}
+        general = getattr(politics, "general_election", None)
+        if junta:
+            note = f" ({len(junta.get('members', []))} officers, no elections)"
+        elif general:
+            note = f" (interim; elections {general[1]}/{general[0]})"
+        elif len(presidency.get("next") or []) == 2:
+            note = f" (until {presidency['next'][1]}/{presidency['next'][0]})"
+        else:
+            note = ""
+        self._text(self._person_name(head) + note, (area.left + 120, y), theme.PANEL_TEXT, width=area.width - 120)
         y += line_h
 
         # Tension meter with the revolt threshold.
@@ -230,6 +249,7 @@ class PoliticsWindow(LogisticsWindow):
         provinces = [p for p in self.game.map.provinceObjects
                      if manager.country_of(p.owner) == politics.tag and not p.iswater]
         provinces.sort(key=lambda p: -p.party_support.get(politics.right_party, 0))
+        season = hasattr(manager, "campaign_season") and manager.campaign_season(politics.tag)
         rows = []
         for province in provinces:
             control = manager.party(getattr(province, "political_control", 0))
@@ -240,10 +260,27 @@ class PoliticsWindow(LogisticsWindow):
             for party_id in politics.parties:
                 cells.append(f"{province.party_support.get(party_id, 0):.0f}%")
                 colors.append(manager.party(party_id).color)
-            rows.append((cells, colors, None))
+            if season:
+                key = manager.district_of(politics.tag, province.province_id)
+                names = [f"{person.familyName} ({manager.party(pid).short[:3]}.)"
+                         for pid, person in manager.campaigners_in(politics.tag, key)]
+                cells.append(", ".join(names) or "-")
+                colors.append(theme.PANEL_TEXT_DIM)
+
+                def hook(row_rect, cols, province_id=province.province_id):
+                    self._buttons.append((row_rect, lambda: self.campaign_in(province_id)))
+            else:
+                hook = None
+            rows.append((cells, colors, hook))
         headers = ["Province", "Held by"] + [manager.party_name(pid) for pid in politics.parties]
-        self._list(area, "politics_provinces", headers, widths[:len(headers)], rows,
-                   ["left", "left"] + ["right"] * len(politics.parties))
+        aligns = ["left", "left"] + ["right"] * len(politics.parties)
+        widths = widths[:len(headers)]
+        if season:
+            headers.append("Campaigners (click: you, 10 IP)")
+            aligns.append("left")
+            widths = [font_w * 12, font_w * 8] + [font_w * 6] * len(politics.parties)
+            widths.append(max(font_w * 10, area.width - sum(widths) - 14))
+        self._list(area, "politics_provinces", headers, widths, rows, aligns)
 
     def _draw_people(self, area, manager, politics):
         sim = self.game.simulation

@@ -36,6 +36,7 @@ Type DEBUG on first; the other commands only work in debug mode.
     SCHEMES [nation]   what commanders are up to (default: everyone): stalled, lost and
                    held orders, commanders off sick, glory attacks, truces, leaks, inflated
                    reports, hoarders and the last border incidents
+    COUP           the plot: phase, goal, exposure, forces, conspirators and past coups
     CLEAR          clear the console
 """
 from gamePaths import WRITE_DIR
@@ -99,6 +100,7 @@ class DebugConsole:
             "ELECTION": self.cmd_election,
             "RELATIONS": self.cmd_relations,
             "SCHEMES": self.cmd_schemes,
+            "COUP": self.cmd_coup,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -213,6 +215,23 @@ class DebugConsole:
 
     def cmd_help(self, args):
         self.write(__doc__.split("\n\n", 2)[2].rstrip(), INFO)
+
+    def cmd_coup(self, args):
+        sim = self.sim
+        state = sim.coup_state()
+        why = sim.coup_refusal()
+        if why:
+            self.write(f"  Can't plot: {why}", LOG_COLOR)
+        if not state:
+            self.write("  No plot.", LOG_COLOR)
+        else:
+            ours, total, share = sim.coup_forces()
+            self.write(f"  {state['phase']} {state['goal']} coup in {state['nation']}: exposure {state['exposure']:.0f}, "
+                       f"forces {ours:,}/{total:,} ({share:.0%})", LOG_COLOR)
+            for person in sim.coup_members():
+                self.write(f"    {person.name} {person.familyName}: promised {state['members'][str(person.id)]}", LOG_COLOR)
+        for row in sim.__dict__.get("coup_history", []):
+            self.write(f"  {row[0]} {row[1]} {row[2]} coup: {row[3]} ({row[4]} conspirators)", LOG_COLOR)
 
     def cmd_schemes(self, args):
         sim = self.sim

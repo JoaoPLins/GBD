@@ -2,7 +2,7 @@
 
 A list of what commanders can do on their own: the behaviours that are built, and the ones planned. Each entry says who does it, when, what it does, and its status.
 
-The code is in `GBD_Python_project/GBD_Python/`: `commanderSchemes.py` (orders, postings, provocations), `commanderInitiative.py` (glory, truces, political generals) and `commanderGraft.py` (hoarding, selling, leaks, reports, requisitioning), plus `combat.py`, `incursions.py`, `navalCombat.py` and `navyCommand.py` where noted. Every roll uses its own seed, so a saved game plays on the same way.
+The code is in `GBD_Python_project/GBD_Python/`: `commanderSchemes.py` (orders, postings, provocations), `commanderInitiative.py` (glory, truces, political generals) `commanderGraft.py` (hoarding, selling, leaks, reports, requisitioning) and `coups.py` (the player's coup), plus `combat.py`, `incursions.py`, `navalCombat.py` and `navyCommand.py` where noted. Every roll uses its own seed, so a saved game plays on the same way.
 
 Status:
 - **Built**: in the game, and tested.
@@ -58,6 +58,7 @@ The debug console's `SCHEMES [nation]` lists what commanders are up to now.
 | 16 | **Feigned illness** | A commander (not aggressive) the player appoints to a command they don't want: smaller than the one they hold, or more than 4 provinces from home, while their opinion of the player is under 20 | Half the time they report sick for 3 to 10 days: orders to the unit wait until they take it up. Under -30 opinion, half the time they ask to be excused and the appointment doesn't happen. | Built |
 | 17 | **Inflated reports** | An opportunist commanding one of the player's units in a battle | The report gives our losses at 60% and the enemy's at 150%, and the Diplomacy window's war score counts the reported numbers. Thirty days later the truth comes out: the player is told, and the war minister and the commanders of the player's faction think 15 less of the liar ("Lied in the reports", a year). | Built |
 | 18 | **Political general** | A commander with 60 influence or more who wins a battle | Campaigns for their party (+4% at the next election, like a party leader) and gains 2 influence. Every third victory their faction asks the president for the War ministry, at half the player's chance; on success it takes it, from the player too. | Built |
+| 19 | **Joining a coup** | Any commander the player approaches (HQ window, Coup tab; only without the War ministry), see `coups.py` | Joins by loyalty to the state (low helps), opinion of the player and of the president, the goal (loyal, hard-working officers want a short coup with elections after, disloyal or idle ones a long coup and a junta), a promise (a promotion; a ministry, in a long coup), temper, the president's faction and how many have joined. A refusal is remembered and exposes the plot; a loyal one may denounce it. On the strike their units go over, with the units under them whose commanders aren't loyal. | Built |
 | 20 | **War party** | An aggressive commander of the governing party, posted beside a neighbour their country claims land from | Stages incidents like behaviour 5 (20% a month). Regard falls both ways. After three in a year, against a neighbour that isn't a major and that their country outmatches 1.5 to 1, the government may (35%) press the claims (a war). Where the player holds diplomacy, the player is only told the war party calls for it. | Built |
 | 21 | **Fraternizing** | In a civil war, government commanders of the rising's party, or thinking 10 better of the rebel leader than of the president, in or beside rebel units | A local truce: orders to attack those rebels cost 20 trust, and the rebels' orders against them cost the same. Each month the truce holds while the rebels' war score is 10 or more, the unit may go over to them (25%). | Built |
 | 22 | **Requisitioning for themselves** | Aggressive commanders and opportunists under 60 loyalty, standing in their home province | 30% a month: they take up to 300 food from each estancia of an owner they dislike, unpaid, and spare their friends'. The owner loses its worth and holds it against the commander ("Requisitioned my goods", a year, not against the player). | Built |
@@ -68,7 +69,7 @@ The debug console's `SCHEMES [nation]` lists what commanders are up to now.
 
 | # | Behaviour | Who | What would happen |
 |---|---|---|---|
-| 19 | **Coup talk** | Generals with low loyalty to the state, when the bar is near parliament (+60 or more) and tension is high | To be built next as its own game mechanic (coups), not as a commander scheme. |
+| 19b | **Their own coup** | Generals with low loyalty to the state and high influence, when tension is high | They plot without the player, using the same plot as the player's (`coups.py`), and may sound the player out. |
 
 ## Ideas
 
@@ -80,5 +81,6 @@ The debug console's `SCHEMES [nation]` lists what commanders are up to now.
 
 ## Change log
 
+- 15 December 2026: coups (behaviour 19, the player's plot) built in `coups.py`; commanders' own coups planned (19b).
 - 15 December 2026: behaviours 11 to 18 and 20 to 24 built; 19 (coups) left for its own mechanic. Debug console `SCHEMES`.
 - 15 December 2026: trust; stalling, lost orders and refusal of the player's move orders; border provocations leading to a regime-change war; tracing provocateurs.

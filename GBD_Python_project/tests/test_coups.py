@@ -1,0 +1,224 @@
+"""Coups (coups.py) and elections (elections.py): plotting with commanders, short and long
+coups, a coup that becomes a revolt, a discovered plot, presidential elections and
+campaigning politicians."""
+import contextlib
+import io
+
+import savegame
+from test_simulation_logistics import sim  # noqa: F401  (fixture)
+
+
+def quiet(fn, *args, **kwargs):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return fn(*args, **kwargs)
+
+
+def lose_war_ministry(sim):
+    politics = sim.politics
+    quiet(politics.appoint_minister, "URU", "war", politics.best_minister("URU", "war", faction=1))
+    hq = quiet(sim.daily_player_posting)
+    assert not sim.holds_war_ministry() and hq is not None
+    return hq
+
+
+def win_over(sim, people, promise="none"):
+    """Everyone asked joins (a roll of 0)."""
+    sim.people_manager.get_player().action_points = 50
+    for person in people:
+        ok, text = quiet(sim.approach_conspirator, person.id, promise, roll=0.0)
+        assert ok, text
+
+
+def to_capital(sim):
+    led = sim.player_led_unit()
+    led.location = sim.capital_id("URU")
+    return led
+
+
+def main_hq_commander(sim):
+    main = sim.main_hq_for("URU")
+    return sim.people_manager.get_person(main.leader_id)
+
+
+def test_only_without_the_war_ministry(sim):
+    assert sim.holds_war_ministry()
+    assert "War ministry" in sim.coup_refusal()
+    ok, _ = sim.approach_conspirator(sim.coup_candidates()[0][0].id)
+    assert not ok
+    lose_war_ministry(sim)
+    assert sim.coup_refusal() == ""
+
+
+def test_the_chance_to_join_weighs_loyalty_work_ethic_and_promises(sim):
+    lose_war_ministry(sim)
+    person = sim.coup_candidates()[0][0]
+    person.loyalty, person.workethic = 30, 20
+    short, _ = sim.coup_join_chance(person, goal="short")
+    long_, _ = sim.coup_join_chance(person, goal="long")
+    assert long_ > short                                  # idle and disloyal: they want a junta
+    person.loyalty, person.workethic = 70, 90
+    assert sim.coup_join_chance(person, goal="short")[0] > sim.coup_join_chance(person, goal="long")[0]
+    plain = sim.coup_join_chance(person, "none", goal="long")[0]
+    assert sim.coup_join_chance(person, "promotion", goal="long")[0] > plain
+    assert sim.coup_join_chance(person, "ministry", goal="long")[0] > sim.coup_join_chance(person, "promotion", goal="long")[0]
+    assert sim.coup_join_chance(person, "ministry", goal="short")[0] == sim.coup_join_chance(person, "none", goal="short")[0]
+
+
+def test_a_refusal_is_remembered_and_exposes_the_plot(sim):
+    lose_war_ministry(sim)
+    player = sim.people_manager.get_player()
+    player.action_points = 5
+    person = sim.coup_candidates()[0][0]
+    ok, _ = quiet(sim.approach_conspirator, person.id, roll=0.99)
+    assert not ok and player.action_points == 4
+    assert sim.coup_state()["exposure"] > 0
+    ok, text = quiet(sim.approach_conspirator, person.id, roll=0.0)
+    assert not ok and "refused" in text
+    ok, text = quiet(sim.approach_conspirator, sim.coup_candidates()[1][0].id, "ministry")
+    assert not ok and "junta" in text                     # a short coup has no ministries to give
+
+
+def test_striking_needs_the_capital(sim):
+    led = lose_war_ministry(sim)
+    win_over(sim, [main_hq_commander(sim)])
+    led.location = next(p.province_id for p in sim.game_map.provinceObjects
+                        if not p.iswater and p.owner == "URU" and p.province_id != sim.capital_id("URU"))
+    assert "must be in" in sim.coup_fire_refusal()
+    ok, _ = quiet(sim.fire_coup)
+    assert not ok
+
+
+def test_a_short_coup_deposes_the_president_and_calls_elections(sim):
+    lose_war_ministry(sim)
+    state = sim.politics.nation_politics("URU")
+    old_head = state.head_of_state
+    win_over(sim, [main_hq_commander(sim)], "promotion")
+    ours, total, share = sim.coup_forces()
+    assert share > 0.6
+    to_capital(sim)
+    ok, text = quiet(sim.fire_coup)
+    assert ok, text
+    assert sim.player_nation == "URUC" and state.civil_war is not None
+    for _ in range(24):
+        quiet(sim._advance_one_tick)
+        if sim.coup_state() is None:
+            break
+    assert sim.coup_state() is None and state.civil_war is None and sim.player_nation == "URU"
+    assert state.head_of_state != old_head and state.junta is None and state.general_election
+    assert sim.holds_war_ministry()                      # the coup gives the army to the player's faction
+    assert all(u.nation != "URUC" for u in sim._all_units())
+    assert sim.main_hq_for("URU") is not None
+    # The promised election: every house and then the president.
+    sim.current_year, sim.current_month = state.general_election
+    quiet(sim.politics.government_month, "URU")
+    assert state.general_election is None
+    assert state.houses["deputies"]["last"] == [sim.current_year, sim.current_month]
+
+
+def test_a_long_coup_keeps_a_junta_with_no_elections(sim):
+    lose_war_ministry(sim)
+    state = sim.politics.nation_politics("URU")
+    quiet(sim.set_coup_goal, "long")
+    person = main_hq_commander(sim)
+    win_over(sim, [person], "ministry")
+    to_capital(sim)
+    quiet(sim.fire_coup)
+    for _ in range(24):
+        quiet(sim._advance_one_tick)
+        if sim.coup_state() is None:
+            break
+    assert state.junta and person.id in state.junta["members"]
+    assert person.id in state.ministries.values()       # the promised ministry
+    assert state.balance <= -90
+    nxt = list(state.houses["deputies"]["next"])
+    sim.current_year, sim.current_month = nxt
+    quiet(sim.politics.government_month, "URU")
+    assert state.houses["deputies"]["next"] == nxt       # no elections under a junta
+
+
+def test_a_coup_without_the_army_becomes_a_revolt(sim):
+    lose_war_ministry(sim)
+    to_capital(sim)
+    ok, _ = quiet(sim.fire_coup)
+    assert ok
+    for _ in range(25):
+        quiet(sim._advance_one_tick)
+    state = sim.coup_state()
+    assert state["phase"] == "revolt"
+    war = next(w for w in sim.wars if w.id == state["war"])
+    assert war.active and war.name.startswith("Revolt")
+    # Won later, the coup's goal is applied by the peace.
+    quiet(sim.diplomacy.make_peace, war, "URUC", ["enemy_surrenders"])
+    politics = sim.politics.nation_politics("URU")
+    assert sim.coup_state() is None and politics.civil_war is None and politics.general_election
+
+
+def test_a_discovered_plot_can_be_given_up(sim):
+    lose_war_ministry(sim)
+    person = main_hq_commander(sim)
+    win_over(sim, [person])
+    sim.coup_state()["exposure"] = 99
+    quiet(sim.monthly_coup)
+    assert sim.coup_state()["phase"] == "discovered"
+    event = sim.events.current()
+    assert event is not None and "discovered" in event.event.title
+    quiet(sim.events.choose, 1)                          # give it up
+    assert sim.coup_state() is None and person.prisoner_of == "URU"
+    assert "nobody will listen" in sim.coup_refusal()
+
+
+def test_a_coup_saves_and_loads(sim, tmp_path):
+    lose_war_ministry(sim)
+    win_over(sim, [main_hq_commander(sim)])
+    to_capital(sim)
+    quiet(sim.fire_coup)
+    path = tmp_path / "coup.gbs"
+    quiet(savegame.save_game, sim, path)
+    quiet(savegame.load_game, sim, path)
+    assert sim.coup_state()["phase"] == "striking"
+    war = next(w for w in sim.wars if w.id == sim.coup_state()["war"])
+    assert war.coup == "short"
+
+
+def test_the_assembly_elects_a_president_who_cannot_succeed_himself(sim):
+    politics = sim.politics
+    state = politics.nation_politics("ARG")
+    roca = state.head_of_state
+    assert state.presidency["next"] == [1904, 10]
+    sim.current_year, sim.current_month = 1904, 10
+    quiet(politics.government_month, "ARG")
+    assert state.head_of_state != roca and state.ruling_party == 3
+    assert state.presidency["next"] == [1910, 10]
+
+
+def test_parties_send_politicians_to_campaign_in_the_districts(sim):
+    politics = sim.politics
+    state = politics.nation_politics("URU")
+    sim.current_year, sim.current_month = 1904, 8          # five months before January 1905
+    assert politics.campaign_season("URU")
+    assert quiet(politics.assign_campaigners, "URU") > 0
+    key, party_id, person_id = state.campaigners[0]
+    assert politics.district_campaign("URU", key)[party_id] > 0
+    district = next(d for d in politics.districts("URU") if d["key"] == key)
+    assert politics.district_votes("URU", district)[party_id] > district["support"][party_id]
+    player = sim.people_manager.get_player()
+    player.influence_points = 50
+    ok, text = quiet(politics.campaign_here, player, sim.capital_id("URU"))
+    assert ok, text
+    assert any(row[2] == player.id for row in state.campaigners)
+    quiet(politics.assign_campaigners, "URU")
+    assert any(row[2] == player.id for row in state.campaigners)    # the AI leaves the player's choice
+
+
+def test_the_coup_console_command(sim):
+    from debugConsole import DebugConsole
+
+    class FakeGame:
+        simulation = sim
+
+    console = DebugConsole(FakeGame())
+    lose_war_ministry(sim)
+    win_over(sim, [main_hq_commander(sim)], "promotion")
+    console.cmd_coup([])
+    text = "\n".join(line for line, _ in console.lines)
+    assert "plotting short coup" in text and "promised promotion" in text

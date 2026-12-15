@@ -174,6 +174,7 @@ class GovernmentMixin:
                 }
                 self.hold_election(tag, house_key, first=True)
             self.form_cabinet(tag, start=True)
+            self.setup_presidency(tag)
             politics.last_target = self.balance_target(tag)
 
     def _year(self):
@@ -236,11 +237,13 @@ class GovernmentMixin:
     def district_votes(self, tag, district, rng=None):
         """{party: votes} in a district: support plus campaigns, noise; abstainers get nothing."""
         politics = self.nations[tag]
+        campaign = self.district_campaign(tag, district["key"]) if hasattr(self, "district_campaign") else {}
         votes = {}
         for pid in politics.parties:
             if self.abstains(pid):
                 continue
-            value = max(0.0, district["support"].get(pid, 0.0) + float(politics.campaign_boost.get(pid, 0)))
+            value = max(0.0, district["support"].get(pid, 0.0) + float(politics.campaign_boost.get(pid, 0))
+                        + campaign.get(pid, 0.0))
             if rng is not None:
                 value *= 1 + rng.uniform(-ELECTION_NOISE, ELECTION_NOISE)
             votes[pid] = value
@@ -297,12 +300,15 @@ class GovernmentMixin:
         return sum(shares) / len(shares) if shares else 0.0
 
     def _elections_due(self, tag, politics):
+        if getattr(politics, "junta", None):
+            return                       # a junta holds no elections
         now = (self._year(), self._month())
         for house_key in sorted(politics.houses):
             house = politics.houses[house_key]
             if tuple(_ym(house.get("next"), now)) <= now:
                 self.hold_election(tag, house_key)
                 politics.campaign_boost = {}
+                politics.campaigners = []
 
     # --- The bar ----------------------------------------------------------------------
 
@@ -507,6 +513,10 @@ class GovernmentMixin:
         if politics is None:
             return
         self._elections_due(tag, politics)
+        if hasattr(self, "elections_month"):
+            if not getattr(politics, "presidency", None):
+                self.setup_presidency(tag)
+            self.elections_month(tag)
         self.cabinet_month(tag)
         sim = self.simulation
         economy = getattr(sim, "economy", None) if sim is not None else None

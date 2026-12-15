@@ -27,6 +27,7 @@ from commandRights import CommandRightsMixin
 from commanderSchemes import CommanderSchemesMixin
 from commanderInitiative import CommanderInitiativeMixin
 from commanderGraft import CommanderGraftMixin
+from coups import CoupsMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -87,7 +88,7 @@ REBEL_SUPPORT_TO_FLIP = 60
 VOLUNTEER_RATE = 0.003
 
 class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, CommanderInitiativeMixin,
-				 CommanderGraftMixin, threading.Thread, Saveable):
+				 CommanderGraftMixin, CoupsMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -273,6 +274,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 					self.monthly_player_posting()
 					self.monthly_provocations()
 					self.monthly_commanders()             # truces, graft (commanderInitiative, commanderGraft)
+					self.monthly_coup()                   # a plot's exposure (coups)
 					self.events.monthly_tick()
 					self.prisons.monthly_tick()
 					self.incursions.monthly_tick()
@@ -318,6 +320,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			with self._state_lock:
 				economy.hourly_tick()
 		self.Unit_spotting()
+		self.hourly_coup()                        # a coup must win within a day (coups)
 		self.hourly_leaks()                       # commanders telling the enemy where we are
 		with self._state_lock:
 			self.combat.tick()

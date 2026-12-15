@@ -378,6 +378,14 @@
         "interior": 1,
         "economy": 3,
         "foreign": 1
+      },
+      "presidency": {
+        "term": 4,
+        "next": [
+          1907,
+          3
+        ],
+        "_comment": "The General Assembly elects the president (Batlle, March 1903)."
       }
     },
     {
@@ -653,7 +661,15 @@
           "tension": 4,
           "text": "The president can't govern without Congress; the army grows restless."
         }
-      ]
+      ],
+      "presidency": {
+        "term": 6,
+        "next": [
+          1904,
+          10
+        ],
+        "_comment": "Elected by the Congress here (the electoral college of 1904); Roca's term ends in October 1904."
+      }
     }
   ],
   "_comment_foreign": "Foreign influence in small nations: which major nation backs which factions, its starting influence (0-100), the base it drifts toward (plus the backed factions' share of power) and the intervention threshold: in a war, once the major's pressure (influence plus the crisis) reaches it, the major joins.",

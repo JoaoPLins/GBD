@@ -260,6 +260,8 @@ class EventManager(Saveable):
             war = next((w for w in self.simulation.wars if w.id == spec.get("war")), None)
             if war is not None:
                 diplomacy.answer_call(war, spec["defender"], spec["ally"], bool(spec.get("join")))
+        if effects.get("coup") and hasattr(self.simulation, "coup_event_choice"):
+            self.simulation.coup_event_choice(effects["coup"])
         spec = effects.get("arrest")
         prisons = getattr(self.simulation, "prisons", None)
         if spec and prisons is not None:

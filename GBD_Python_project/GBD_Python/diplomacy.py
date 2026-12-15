@@ -910,7 +910,14 @@ class DiplomacyManager(RegimeMixin, TreatyMixin, Saveable):
                     unit.name = f"{party_name} HQ"
                 sim.transfer_unit(unit, nation)
             old_head = sim.people_manager.get_person(state.head_of_state) if state is not None else None
-            if state is not None:
+            coup = getattr(war, "coup", None)
+            text = f"The government gives in: the {party_name} take power."
+            if coup and state is not None:            # a coup turned revolt wins: its goal now
+                coup_state = sim.coup_state() or {}
+                ids = [int(k) for k in sorted(coup_state.get("members", {}), key=int)]
+                text = sim.coup_takes_power(nation, coup, ids, coup_state.get("members", {}))
+                old_head = None
+            elif state is not None:
                 state.ruling_party = war.party_id
                 if party is not None and party.leader_id:
                     state.head_of_state = party.leader_id
@@ -925,7 +932,6 @@ class DiplomacyManager(RegimeMixin, TreatyMixin, Saveable):
                 old_head.influence = max(0, old_head.influence - 40)
                 if party is not None and party.leader_id:
                     politics.add_opinion_modifier(old_head, party.leader_id, "Overthrew my government", -40, months=60)
-            text = f"The government gives in: the {party_name} take power."
         else:
             government_won = winners is not None
             for person in self._people_on(rebel_ids):
@@ -965,6 +971,8 @@ class DiplomacyManager(RegimeMixin, TreatyMixin, Saveable):
         self._return_rebel_vehicles(rebels, nation)
         if state is not None:
             state.civil_war = None
+        if getattr(war, "coup", None) and hasattr(sim, "coup_ended"):
+            sim.coup_ended(war, winners is not None and rebels in winners)
         if sim.player_nation == rebels:
             sim.set_player_nation(nation, message="The rising is over: you serve the government again.")
         return text

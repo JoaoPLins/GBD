@@ -26,7 +26,7 @@ ACTION_ACCENT = (74, 98, 70)
 MOVE_ACCENT = (70, 84, 104)
 TAB_ACCENT = (70, 84, 104)
 TAB_ON = (126, 104, 52)
-TABS = (("oob", "Order of Battle"), ("officers", "Officers"), ("buildings", "Buildings"))
+TABS = (("oob", "Order of Battle"), ("officers", "Officers"), ("buildings", "Buildings"), ("coup", "Coup"))
 SOLDIER_COLOR = (51, 140, 237)     # validated categorical pair (same as the faction pie)
 OFFICER_COLOR = (231, 102, 36)
 EQUIPMENT_ROWS = 5               # weapons listed on a unit card
@@ -48,6 +48,8 @@ class HQWindow(LogisticsWindow):
         self.commissioning = False       # the officer list shows civilians to commission instead
         self.building_key = None         # (province id, building id) picked in the Buildings tab
         self.building_message = None
+        self.coup_pick = None            # commander picked in the Coup tab
+        self.coup_message = None
 
     def simulation(self):
         return getattr(self.game, "simulation", None)
@@ -1038,6 +1040,170 @@ class HQWindow(LogisticsWindow):
 
     # --- Entry points -------------------------------------------------------
 
+    # --- Coup tab ------------------------------------------------------------------
+
+    def coup_open(self):
+        """The Coup tab opens only for a player without the War ministry (or with a coup on)."""
+        sim = self.simulation()
+        if sim is None or not hasattr(sim, "coup_refusal"):
+            return False
+        state = sim.coup_state()
+        return bool(state) or not sim.holds_war_ministry()
+
+    def coup_approach(self, person_id, promise) -> None:
+        sim = self.simulation()
+        with sim.state_lock:
+            self.coup_message = sim.approach_conspirator(person_id, promise)
+
+    def coup_goal(self, goal) -> None:
+        sim = self.simulation()
+        with sim.state_lock:
+            self.coup_message = sim.set_coup_goal(goal)
+
+    def coup_fire(self) -> None:
+        self.coup_message = self.simulation().fire_coup()
+
+    def _draw_coup_tab(self, inner):
+        from coups import COUP_AP, COUP_HOURS, COUP_SHARE, GOALS, PROMISES
+        sim = self.simulation()
+        politics = sim.politics
+        player = self.player()
+        font = self.graphics.ui_font
+        line_h = font.get_linesize() + 4
+        pad = 12
+        state = sim.coup_state() or {}
+        striking = state.get("phase") in ("striking", "revolt")
+        members = {int(k): v for k, v in state.get("members", {}).items()}
+        refused = set(state.get("refused", []))
+        why = sim.coup_refusal()
+
+        list_rect = pygame.Rect(inner.left, inner.top, int(inner.width * 0.56), inner.height)
+        right = pygame.Rect(list_rect.right + pad, inner.top, inner.right - list_rect.right - pad, inner.height)
+        plot_rect = pygame.Rect(right.left, right.top, right.width, line_h * 11 + 40)
+        card_rect = pygame.Rect(right.left, plot_rect.bottom + pad, right.width, right.bottom - plot_rect.bottom - pad)
+
+        candidates = sim.coup_candidates()
+        if self.coup_pick not in {p.id for p, _ in candidates}:
+            self.coup_pick = candidates[0][0].id if candidates else None
+        font_w = font.size("0")[0]
+        widths = [font_w * 22, 0, font_w * 8, font_w * 6, font_w * 6, font_w * 6, font_w * 8]
+        list_box = self._box(list_rect, f"Commanders - {len(members)} with you")
+        widths[1] = list_box.width - sum(w for i, w in enumerate(widths) if i != 1) - 14
+        rows = []
+        for person, unit in candidates:
+            selected = person.id == self.coup_pick
+            opinion_text, opinion = self._op(person)
+            if person.id in members:
+                status, color = "With us", GOOD
+            elif person.id in refused:
+                status, color = "Refused", BAD
+            else:
+                chance, _ = sim.coup_join_chance(person)
+                status, color = f"{chance:.0%}", WARN
+
+            def hook(row_rect, cols, person=person, selected=selected):
+                if selected:
+                    pygame.draw.rect(self.graphics.screen, SELECTED_ROW, row_rect, 1)
+                self._buttons.append((row_rect, lambda: setattr(self, "coup_pick", person.id)))
+
+            rows.append(([self._name(person), unit.name, f"{int(unit.soldiers):,}",
+                          self._view(person, person.loyalty, "loyalty"),
+                          self._view(person, person.workethic, "work_ethic"), opinion_text, status],
+                         [theme.PANEL_HEADER if selected else theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
+                          theme.PANEL_TEXT, theme.PANEL_TEXT, GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT,
+                          color], hook))
+        self._list(list_box, "coup", ["Commander", "Unit", "Men", "Loyal", "Work", "You", "Joins"], widths, rows,
+                   ["left", "left", "right", "right", "right", "right", "right"])
+
+        # The plot.
+        area = self._box(plot_rect, "The plot")
+        y = area.top
+        if why:
+            self._text(why, (area.left, y), BAD, width=area.width)
+            y += line_h
+        goal = state.get("goal", "short")
+        x = area.left
+        for key in ("short", "long"):
+            label = "Short coup" if key == "short" else "Long coup"
+            w = font.size(label)[0] + 24
+            self._button(pygame.Rect(x, y, w, line_h), label, lambda k=key: self.coup_goal(k),
+                         accent=TAB_ON if goal == key else TAB_ACCENT, enabled=not why and not striking)
+            x += w + 6
+        y += line_h + 4
+        self._text(GOALS[goal] + ".", (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
+        y += line_h
+        self._text("Loyal, hard-working officers want a short coup; disloyal or idle ones a long one.",
+                   (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
+        y += line_h + 4
+        ours, total, share = sim.coup_forces()
+        self._text(f"Forces with us {ours:,} of {total:,} men ({share:.0%}; over {COUP_SHARE:.0%} needed)",
+                   (area.left, y), GOOD if share > COUP_SHARE else WARN, width=area.width)
+        y += line_h
+        exposure = float(state.get("exposure", 0))
+        self._text(f"Exposure {exposure:.0f}/100" + (" - the government is watching" if exposure >= 50 else ""),
+                   (area.left, y), BAD if exposure >= 50 else theme.PANEL_TEXT, width=area.width)
+        y += line_h
+        capital = sim.capital_id(state.get("nation") or politics.country_of(sim.player_nation))
+        if striking:
+            hours = max(0, COUP_HOURS - (sim.tick_count - (state.get("fired_tick") or 0)))
+            province = sim.game_map.get_province_object_by_id(capital) if capital is not None else None
+            held = province is not None and province.controller == state.get("rebel")
+            text = ("A revolt: the civil war decides." if state["phase"] == "revolt"
+                    else f"Striking: {hours} hours left. Capital {'held' if held else 'not held yet'}.")
+            self._text(text, (area.left, y), WARN, width=area.width)
+        else:
+            fire_why = sim.coup_fire_refusal()
+            label = "Strike!"
+            w = font.size(label)[0] + 30
+            self._button(pygame.Rect(area.left, y, w, line_h + 2), label, self.coup_fire, accent=CANCEL_ACCENT,
+                         enabled=not fire_why)
+            self._text(fire_why or f"Hold the capital and {COUP_SHARE:.0%} of the army within {COUP_HOURS} hours, "
+                                   f"or it becomes a revolt.", (area.left + w + 8, y + 2),
+                       theme.PANEL_TEXT_DIM, width=area.width - w - 8)
+        y += line_h + 8
+        if self.coup_message is not None:
+            self._text(self.coup_message[1], (area.left, y), GOOD if self.coup_message[0] else BAD, width=area.width)
+
+        # The commander picked.
+        area = self._box(card_rect, "Commander")
+        person = self._person(self.coup_pick)
+        if person is None:
+            self._text("No commanders to approach.", (area.left, area.top), theme.PANEL_TEXT_DIM)
+            return
+        self._text(PersonLink(self._name(person), person.id), (area.left, area.top), font=self.title_font)
+        y = area.top + self.title_font.get_linesize() + 4
+        fac_label, fac_color = self._fac(person)
+        self._text(f"{fac_label}, {self._personality(person)}", (area.left, y), fac_color, width=area.width)
+        y += line_h
+        if person.id in members:
+            promise = PROMISES.get(members[person.id], PROMISES["none"])[0]
+            self._text(f"With us. Promised: {promise.lower()}.", (area.left, y), GOOD, width=area.width)
+            return
+        if person.id in refused:
+            self._text("Refused to join.", (area.left, y), BAD, width=area.width)
+            return
+        chance, reasons = sim.coup_join_chance(person)
+        self._text(f"Would join: {chance:.0%}", (area.left, y), theme.PANEL_HEADER, width=area.width)
+        y += line_h
+        for label, value in reasons:
+            if y > area.bottom - 2 * line_h - 10:
+                break
+            self._text(label, (area.left + 10, y), theme.PANEL_TEXT_DIM, width=area.width - 80)
+            self._text(f"{value:+d}", (area.right - 60, y), GOOD if value > 0 else BAD if value < 0 else theme.PANEL_TEXT,
+                       width=56, align="right")
+            y += line_h
+        y = max(y + 4, area.bottom - line_h - 6)
+        x = area.left
+        for key in ("none", "promotion", "ministry"):
+            if key == "ministry" and goal != "long":
+                continue
+            label = "Approach" if key == "none" else f"Promise {PROMISES[key][0].lower()}"
+            label += f" ({COUP_AP} AP)"
+            w = font.size(label)[0] + 20
+            self._button(pygame.Rect(x, y, w, line_h + 2), label, lambda k=key: self.coup_approach(person.id, k),
+                         accent=ACTION_ACCENT, enabled=not why and not striking and player.action_points >= COUP_AP)
+            x += w + 6
+
     def draw_open_button(self) -> None:
         """"HQ" button beside the "People" one."""
         previous = getattr(self.graphics, "people_window", None)
@@ -1080,15 +1246,20 @@ class HQWindow(LogisticsWindow):
         screen.blit(title, (rect.left + 14, rect.top + 10))
         font = self.graphics.ui_font
         x = rect.left + 30 + title.get_width()
+        coup_open = self.coup_open()
+        if self.tab == "coup" and not coup_open:
+            self.tab = "oob"
         for key, label in TABS:
             w = font.size(label)[0] + 24
             self._button(pygame.Rect(x, rect.top + 10, w, title.get_height()), label,
-                         lambda k=key: self.set_tab(k), accent=TAB_ON if self.tab == key else TAB_ACCENT)
+                         lambda k=key: self.set_tab(k), accent=TAB_ON if self.tab == key else TAB_ACCENT,
+                         enabled=key != "coup" or coup_open)
             x += w + 6
         hint = (f"Action points {int(player.action_points)}, influence {int(player.influence_points)}.  "
                 + {"oob": "Pick a unit, then change who leads it, its officers or whom it answers to.",
                    "officers": "Click an officer to act on them.",
-                   "buildings": "Pick a quarters, fort or airbase and put an officer in command."}[self.tab])
+                   "buildings": "Pick a quarters, fort or airbase and put an officer in command.",
+                   "coup": "Win commanders over, then strike from the capital."}[self.tab])
         self._text(hint, (x + 10, rect.top + 14), theme.PANEL_TEXT_DIM, width=rect.right - 90 - x)
         quit_rect = pygame.Rect(rect.right - 74, rect.top + 8, 62, title.get_height() + 4)
         self._button(quit_rect, "Close", self.close, accent=CANCEL_ACCENT)
@@ -1101,6 +1272,9 @@ class HQWindow(LogisticsWindow):
             return
         if self.tab == "buildings":
             self._draw_buildings_tab(inner)
+            return
+        if self.tab == "coup":
+            self._draw_coup_tab(inner)
             return
         rows = sim.oob_tree(tag)
         ids = {u.id for u, _ in rows}
