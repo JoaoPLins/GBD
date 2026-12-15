@@ -13,6 +13,7 @@ from nations import Nation
 from politics import PoliticsManager, War
 from events import EventManager
 from combat import CombatManager
+from equipmentLogistics import EquipmentLogisticsMixin
 from diplomacy import DiplomacyManager
 from morale import MoraleManager
 from prisoners import PrisonManager
@@ -2932,7 +2933,7 @@ class Simulation(threading.Thread, Saveable):
 		for manager in self.logistic_man:
 			manager.routine()
 
-class logisticsManager(ShipLogisticsMixin, Saveable):
+class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 	SAVE_KIND = "logistics"
 
 	def save_key(self):
@@ -3738,9 +3739,10 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			"ship_assignments": ship_created,
 		}
 
-	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player", ammo=0):
+	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player", ammo=0, equipment=None):
 		"""Create a train supply transfer order. ammo: ammunition to carry as well (an order
-		may carry only ammo, with amount 0).
+		may carry only ammo, with amount 0); equipment: weapons by kind, {"arms": n, "guns": n}
+		(equipmentLogistics.py).
 
 		created_by is "player" or "planner". The planner may only use automatic,
 		idle trains. A player order may use any train: it replaces the train's
@@ -3758,7 +3760,8 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		destination = int(destination_province_id)
 		amount = max(0, int(amount or 0))
 		ammo = max(0, int(ammo or 0))
-		if amount <= 0 and ammo <= 0:
+		equipment = self._clean_equipment_request(equipment)
+		if amount <= 0 and ammo <= 0 and not equipment:
 			self._debug("Train assignment rejected: amount <= 0")
 			return None
 
@@ -3769,7 +3772,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		if ammo > 0:
 			ammo_room = max(0, int(getattr(train, "ammoCapacity", 0) or 0) - int(getattr(train, "ammo", 0) or 0))
 			ammo = min(ammo, ammo_room)
-		if amount <= 0 and ammo <= 0:
+		if amount <= 0 and ammo <= 0 and not equipment:
 			self._debug("Train assignment rejected: no available train capacity")
 			return None
 
@@ -3782,8 +3785,11 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		if amount > 0 and not self._source_is_train_eligible(source):
 			self._debug(f"Train assignment rejected: source {source} is not eligible")
 			return None
-		if amount <= 0 and self._province_ammo_value(self._get_province_object(source)) <= 0:
+		if amount <= 0 and ammo > 0 and self._province_ammo_value(self._get_province_object(source)) <= 0:
 			self._debug(f"Train assignment rejected: source {source} has no ammo")
+			return None
+		if amount <= 0 and ammo <= 0 and not self._source_has_equipment(source, equipment):
+			self._debug(f"Train assignment rejected: source {source} has no weapons")
 			return None
 		if not self._rail_path_exists(source, destination):
 			self._debug(f"Train assignment rejected: no rail path {source}->{destination}")
@@ -3802,6 +3808,9 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			"ammo_target": ammo,
 			"ammo_loaded": 0,
 			"ammo_delivered": 0,
+			"equipment_target": equipment,
+			"equipment_loaded": {},
+			"equipment_delivered": {},
 			"phase": "to_source",
 			"status": "planned",
 		}
@@ -3820,9 +3829,10 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		)
 		return assignment
 
-	def create_manual_logistics_supply_assignment(self, logistics_unit_id, source_hub_province_id, amount, destination_unit_id=None, destination_province_id=None, created_by="player", ammo=0):
+	def create_manual_logistics_supply_assignment(self, logistics_unit_id, source_hub_province_id, amount, destination_unit_id=None, destination_province_id=None, created_by="player", ammo=0, equipment=None):
 		"""Create a logistics-company supply order. ammo: ammunition to carry as well (an
-		order may carry only ammo, with amount 0).
+		order may carry only ammo, with amount 0); equipment: weapons by kind, handed to the
+		destination unit (equipmentLogistics.py).
 
 		created_by is "player" or "planner". The planner may only use automatic
 		companies. A player order may use any logistics company: it replaces the
@@ -3868,15 +3878,20 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 
 		amount = max(0, int(amount or 0))
 		ammo = max(0, int(ammo or 0))
-		if amount <= 0 and ammo <= 0:
+		equipment = self._clean_equipment_request(equipment)
+		if amount <= 0 and ammo <= 0 and not equipment:
 			self._debug("Logistics assignment rejected: amount <= 0")
 			return None
 		if amount > 0 and not self._source_is_logistics_eligible(source):
 			self._debug(f"Logistics assignment rejected: source hub {source} not eligible")
 			return None
-		if amount <= 0 and (source not in self.logistics_hubs
+		if amount <= 0 and ammo > 0 and (source not in self.logistics_hubs
 							or self._province_ammo_value(self._get_province_object(source)) <= 0):
 			self._debug(f"Logistics assignment rejected: source hub {source} has no ammo")
+			return None
+		if amount <= 0 and ammo <= 0 and (source not in self.logistics_hubs
+										  or not self._source_has_equipment(source, equipment)):
+			self._debug(f"Logistics assignment rejected: source hub {source} has no weapons")
 			return None
 
 		assignment = {
@@ -3895,6 +3910,9 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			"ammo_target": ammo,
 			"ammo_loaded": 0,
 			"ammo_delivered": 0,
+			"equipment_target": equipment,
+			"equipment_loaded": {},
+			"equipment_delivered": {},
 			"phase": "to_source",
 			"status": "planned",
 		}
@@ -3967,6 +3985,9 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 				self._debug(f"Train assignment {assignment.get('assignment_id')} failed: source province missing")
 				return
 			self._load_ammo(train, "ammo", int(getattr(train, "ammoCapacity", 0) or 0), province, assignment)
+			self._stow_leftover_equipment(train, province)
+			self._load_equipment(train, int(getattr(train, "ammoCapacity", 0) or 0) - int(getattr(train, "ammo", 0) or 0)
+								 - self._cargo_weight(train), province, assignment)
 
 			remaining_to_load = max(0, int(assignment["target_amount"] - assignment["loaded_amount"]))
 			if remaining_to_load <= 0:
@@ -4030,6 +4051,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 				self._debug(f"Train assignment {assignment.get('assignment_id')} failed: destination province missing")
 				return
 			self._unload_ammo(train, "ammo", province, assignment)
+			self._unload_equipment(train, province, assignment)
 
 			remaining_to_deliver = max(0, int(assignment["loaded_amount"] - assignment["delivered_amount"]))
 			train_suply = max(0, int(getattr(train, "suply", 0) or 0))
@@ -4138,7 +4160,8 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 				self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: source province missing")
 				return
 
-			if not self._source_is_logistics_eligible(source):
+			if assignment["target_amount"] > 0 and not self._source_is_logistics_eligible(source):
+				# (An order for ammo or weapons alone loads whatever the hub has of those.)
 				assignment["status"] = "failed"
 				assignment["reason"] = "source-not-eligible"
 				self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: source {source} not eligible")
@@ -4148,13 +4171,17 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			current_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			capacity = max(0, int(getattr(logistics_unit, "logistics_value", 0) or 0))
 			self._load_ammo(logistics_unit, "ammo_cargo", capacity, province, assignment)
-			free_capacity = max(0, capacity - current_suply)
+			self._stow_leftover_equipment(logistics_unit, province)
+			self._load_equipment(logistics_unit, capacity - current_suply - int(getattr(logistics_unit, "ammo_cargo", 0) or 0)
+								 - self._cargo_weight(logistics_unit), province, assignment)
+			free_capacity = max(0, capacity - current_suply - self._cargo_weight(logistics_unit))
 			remaining_to_load = max(0, int(assignment["target_amount"] + assignment.get("ration_amount", 0) - assignment["loaded_amount"]))
 			source_available = self._province_suply_value(province)
 
 			load_amount = min(1000, remaining_to_load, free_capacity, source_available)
 			if load_amount <= 0:
-				if assignment["loaded_amount"] <= 0 and assignment.get("ammo_loaded", 0) <= 0:
+				if (assignment["loaded_amount"] <= 0 and assignment.get("ammo_loaded", 0) <= 0
+						and not any((assignment.get("equipment_loaded") or {}).values())):
 					assignment["status"] = "failed"
 					assignment["reason"] = "nothing-loaded"
 					self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: nothing loaded")
@@ -4202,6 +4229,8 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			logistics_unit.status = 15  # Logistics work
 			# Ammo is dropped in the province: the unit there draws it once a day.
 			self._unload_ammo(logistics_unit, "ammo_cargo", self._get_province_object(destination), assignment)
+			# Weapons go straight to the unit they were asked for.
+			self._unload_equipment(logistics_unit, self._get_province_object(destination), assignment, unit=destination_unit)
 			remaining_to_deliver = max(0, int(min(assignment["target_amount"], assignment["loaded_amount"]) - assignment["delivered_amount"]))
 			carrier_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			unload_amount = min(1000, remaining_to_deliver, carrier_suply)
@@ -4638,6 +4667,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		self._generate_province_target_requests()
 		planner_result = self._run_daily_logistics_planner()
 		planner_result["ammo_assignments"] = self._plan_ammo()
+		planner_result["equipment_assignments"] = self._plan_equipment()
 		total_suply = sum(entry[1] for entry in self.provinces)
 		total_ammo = sum(entry[2] for entry in self.provinces)
 		factory_output = self._daily_factory_output()

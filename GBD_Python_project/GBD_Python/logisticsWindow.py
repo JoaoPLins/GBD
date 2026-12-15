@@ -449,6 +449,13 @@ class LogisticsWindow:
             if assignment.get("ammo_target"):
                 ammo = f"{assignment.get('ammo_delivered', 0):,}/{assignment.get('ammo_target', 0):,} ammo"
                 amount = ammo if not assignment.get("target_amount") else f"{amount} + {ammo}"
+            loaded = sum((assignment.get("equipment_loaded") or {}).values())
+            pieces = loaded or sum((assignment.get("equipment_target") or {}).values())
+            if pieces:
+                delivered = sum((assignment.get("equipment_delivered") or {}).values())
+                arms = f"{delivered:,}/{pieces:,} weapons"
+                amount = (arms if not assignment.get("target_amount") and not assignment.get("ammo_target")
+                          else f"{amount} + {arms}")
             phase = PHASE_NAMES.get(assignment.get("phase"), str(assignment.get("phase", "")))
             assignment_id = assignment.get("assignment_id")
 

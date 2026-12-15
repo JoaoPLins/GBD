@@ -2335,7 +2335,7 @@ class Graphics:
             if getattr(sim, "combat", None) is not None and getattr(unit, "type", None) in combat.ARMED_TYPES:
                 unarmed = int(getattr(unit, "soldiers", 0) or 0) - sim.combat.armed_men(unit)
                 if unarmed > 0:
-                    soldiers_text += f"  ({unarmed} UNARMED: send rifles where it stands)"
+                    soldiers_text += f"  ({unarmed} UNARMED: logistics bring rifles)"
             blit_fitted_text(soldiers_text, data_y + (line_h * 5))
             blit_fitted_text(f"Target Size: {getattr(unit, 'targetsize', getattr(unit, 'soldiers', 0))}", data_y + (line_h * 6))
             blit_fitted_text(f"Status: {self._get_status_label(getattr(unit, 'status', 1))}", data_y + (line_h * 7))

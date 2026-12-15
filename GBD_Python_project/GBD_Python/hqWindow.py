@@ -15,6 +15,7 @@ from politics import CHARACTER_ACTIONS, PERSONALITY_NAMES
 import ranks
 from simulation import COMMAND_CHANGE_AP, COMMISSION_IP, COMMISSION_OPINION, OFFICER_MEN, RANKS_RISE_IP
 from unitCreationWindow import UNIT_TYPES
+from combat import ARMED_TYPES, MEN_PER_GUN
 from ranks import RANK_FOR_MEN, RANKS, rank_name, rank_short
 
 UNIT_TYPE_NAMES = dict(UNIT_TYPES)
@@ -183,6 +184,35 @@ class HQWindow(LogisticsWindow):
         self._list(area, "oob_tree", ["Unit", "Type", "Men", "Needs", "Commander", "Location"], widths, table,
                    ["left", "left", "right", "left", "left", "left"])
 
+    def equipment_lines(self, unit):
+        """What the unit carries (weapons by name and count), the men without a weapon and
+        what the logistics are bringing: [(text, colour)]."""
+        sim = self.simulation()
+        types = getattr(sim, "equipment_types", None) or {}
+        carried = sorted(((count, types.get(eq_id)) for eq_id, count in (getattr(unit, "equipment", {}) or {}).items()
+                          if count > 0), key=lambda ct: (-ct[0], getattr(ct[1], "name", "")))
+        names = [f"{count:,} {eq.name if eq is not None else 'unknown'}" for count, eq in carried]
+        lines = [("Equipment: " + (", ".join(names) if names else "none"), theme.PANEL_TEXT)]
+        combat_manager = getattr(sim, "combat", None)
+        if combat_manager is None or getattr(unit, "type", None) not in ARMED_TYPES:
+            return lines
+        coming = {}
+        for manager in sim._get_logistics_managers_for_nation(unit.nation):
+            for kind, count in manager.equipment_coming_to(unit.id).items():
+                coming[kind] = coming.get(kind, 0) + count
+        wants = [("arms", int(unit.soldiers) - combat_manager.armed_men(unit), "men unarmed", "rifles")]
+        if unit.type == 3:
+            wants.append(("guns", int(unit.soldiers) // MEN_PER_GUN - combat_manager.guns(unit, types),
+                          "guns short", "guns"))
+        for kind, short, what, piece in wants:
+            if short <= 0:
+                continue
+            on_way = coming.get(kind, 0)
+            text = (f"{short:,} {what}: {on_way:,} {piece} on the way" if on_way
+                    else f"{short:,} {what}: logistics asked for {piece} (draws them where it stands)")
+            lines.append((text, WARN))
+        return lines
+
     def _draw_unit(self, area, unit):
         sim = self.simulation()
         politics = sim.politics
@@ -208,6 +238,9 @@ class HQWindow(LogisticsWindow):
                    + (f" / {sim.officer_cap(unit)}" if sim.officer_cap(unit) is not None else " (staff)"),
                    (area.left, y), theme.PANEL_TEXT, width=area.width)
         y += line_h
+        for text, color in self.equipment_lines(unit):
+            self._text(text, (area.left, y), color, width=area.width)
+            y += line_h
         above = sim.hq_commanders_over(unit)
         boss = above[0] if above else None
         boss_text = ""
