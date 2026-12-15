@@ -82,6 +82,7 @@ The debug console's `SCHEMES [nation]` lists what commanders are up to now.
 ## Change log
 
 - 15 December 2026: in a coup, units under an HQ that goes over follow it by a chance instead of all at once.
+- 15 December 2026: coups: the capital first, then the player sends units against its places; flipped ships form a task force.
 - 15 December 2026: coup objectives, captains in the plot, leaderless HQs, giving a plot up.
 - 15 December 2026: coup v2: coup points, the navy and the capital's places (`coupStrike.py`).
 - 15 December 2026: coups (behaviour 19, the player's plot) built in `coups.py`; commanders' own coups planned (19b).

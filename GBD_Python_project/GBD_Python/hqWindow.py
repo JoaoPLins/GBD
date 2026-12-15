@@ -51,6 +51,7 @@ class HQWindow(LogisticsWindow):
         self.coup_pick = None            # commander picked in the Coup tab
         self.coup_message = None
         self.coup_filter = "all"         # Coup tab list: all, army or navy
+        self.coup_unit_pick = None       # during the strike: our unit in the capital picked
 
     def simulation(self):
         return getattr(self.game, "simulation", None)
@@ -1074,6 +1075,76 @@ class HQWindow(LogisticsWindow):
         with sim.state_lock:
             self.coup_message = sim.give_up_plot()
 
+    def coup_send(self, unit_id, site_name) -> None:
+        sim = self.simulation()
+        with sim.state_lock:
+            self.coup_message = sim.assign_coup_unit(unit_id, site_name)
+
+    def _draw_coup_street_list(self, list_rect):
+        """During the strike: our units in the capital and the place each goes for."""
+        sim = self.simulation()
+        font = self.graphics.ui_font
+        units = sim.coup_street_units()
+        held = sim.coup_capital_held()
+        plan = sim.coup_street_plan() if held else {}
+        if self.coup_unit_pick not in {u.id for u in units}:
+            self.coup_unit_pick = units[0].id if units else None
+        font_w = font.size("0")[0]
+        widths = [0, font_w * 8, font_w * 30]
+        box = self._box(list_rect, f"Our units in the capital - {sum(int(u.soldiers) for u in units):,} men")
+        widths[0] = box.width - widths[1] - widths[2] - 14
+        rows = []
+        for unit in units:
+            selected = unit.id == self.coup_unit_pick
+            target, by_player = plan.get(unit.id, (None, False))
+            if not held:
+                order, color = "fighting for the capital", WARN
+            elif target is None:
+                order, color = "nothing left to take", theme.PANEL_TEXT_DIM
+            else:
+                order = f"{target}" + ("" if by_player else " (own choice)")
+                color = theme.PANEL_HEADER if by_player else theme.PANEL_TEXT
+
+            def hook(row_rect, cols, unit=unit, selected=selected):
+                if selected:
+                    pygame.draw.rect(self.graphics.screen, SELECTED_ROW, row_rect, 1)
+                self._buttons.append((row_rect, lambda: setattr(self, "coup_unit_pick", unit.id)))
+
+            rows.append(([unit.name, f"{int(unit.soldiers):,}", order],
+                         [theme.PANEL_HEADER if selected else theme.PANEL_TEXT, theme.PANEL_TEXT, color], hook))
+        self._list(box, "coup_street", ["Unit", "Men", "Goes for"], widths, rows, ["left", "right", "left"])
+
+    def _draw_coup_street_card(self, card_rect, plan, held):
+        sim = self.simulation()
+        font = self.graphics.ui_font
+        line_h = font.get_linesize() + 4
+        area = self._box(card_rect, "Unit")
+        unit = next((u for u in sim.coup_street_units() if u.id == self.coup_unit_pick), None)
+        if unit is None:
+            self._text("None of our units is in the capital.", (area.left, area.top), theme.PANEL_TEXT_DIM)
+            return
+        self._text(unit.name, (area.left, area.top), font=self.title_font)
+        y = area.top + self.title_font.get_linesize() + 4
+        leader = self._person(getattr(unit, "leader_id", 0) or 0)
+        if leader is not None:
+            self._text(PersonLink(self._name(leader), leader.id), (area.left, y))
+            y += line_h
+        self._text(f"{int(unit.soldiers):,} men", (area.left, y), theme.PANEL_TEXT, width=area.width)
+        y += line_h
+        if not held:
+            self._text("The garrison still holds the capital: this unit fights in the battle there.",
+                       (area.left, y), WARN, width=area.width)
+            return
+        target, by_player = plan.get(unit.id, (None, False))
+        text = (f"Goes for the {target}" + (" (your order)." if by_player else " (its commander's choice).")
+                if target else "Nothing left to take.")
+        self._text(text, (area.left, y), theme.PANEL_TEXT, width=area.width)
+        y += line_h + 6
+        label = "Let the commander choose"
+        w = font.size(label)[0] + 24
+        self._button(pygame.Rect(area.left, y, w, line_h + 2), label, lambda: self.coup_send(unit.id, None),
+                     accent=TAB_ACCENT, enabled=by_player)
+
     def _draw_coup_tab(self, inner):
         from coups import COUP_AP, COUP_HOURS, COUP_WIN, GOALS, OBJECTIVE_ORDER, OBJECTIVES, PROMISES
         sim = self.simulation()
@@ -1091,54 +1162,57 @@ class HQWindow(LogisticsWindow):
 
         list_rect = pygame.Rect(inner.left, inner.top, int(inner.width * 0.56), inner.height)
         right = pygame.Rect(list_rect.right + pad, inner.top, inner.right - list_rect.right - pad, inner.height)
-        plot_rect = pygame.Rect(right.left, right.top, right.width, line_h * 20 + 48)
+        plot_rect = pygame.Rect(right.left, right.top, right.width, line_h * 21 + 48)
         card_rect = pygame.Rect(right.left, plot_rect.bottom + pad, right.width, right.bottom - plot_rect.bottom - pad)
 
-        everyone = sim.coup_candidates()
-        is_navy = lambda post: not hasattr(post, "soldiers") or bool(getattr(post, "naval_hq", None))
-        candidates = [(p, post) for p, post in everyone
-                      if self.coup_filter == "all" or (self.coup_filter == "navy") == is_navy(post)]
-        x = list_rect.left
-        for key, label in (("all", "All"), ("army", "Army"), ("navy", "Navy")):
-            count = sum(1 for _, post in everyone if key == "all" or (key == "navy") == is_navy(post))
-            text = f"{label} ({count})"
-            w = font.size(text)[0] + 20
-            self._button(pygame.Rect(x, list_rect.top, w, line_h), text, lambda k=key: setattr(self, "coup_filter", k),
-                         accent=TAB_ON if self.coup_filter == key else TAB_ACCENT)
-            x += w + 6
-        list_rect = pygame.Rect(list_rect.left, list_rect.top + line_h + 6, list_rect.width, list_rect.height - line_h - 6)
-        if self.coup_pick not in {p.id for p, _ in candidates}:
-            self.coup_pick = candidates[0][0].id if candidates else None
-        font_w = font.size("0")[0]
-        widths = [font_w * 22, 0, font_w * 8, font_w * 6, font_w * 6, font_w * 6, font_w * 8]
-        list_box = self._box(list_rect, f"Commanders - {len(members)} with you")
-        widths[1] = list_box.width - sum(w for i, w in enumerate(widths) if i != 1) - 14
-        rows = []
-        for person, unit in candidates:
-            selected = person.id == self.coup_pick
-            opinion_text, opinion = self._op(person)
-            if person.id in members:
-                status, color = "With us", GOOD
-            elif person.id in refused:
-                status, color = "Refused", BAD
-            else:
-                chance, _ = sim.coup_join_chance(person)
-                status, color = f"{chance:.0%}", WARN
+        if striking:
+            self._draw_coup_street_list(list_rect)
+        else:
+            everyone = sim.coup_candidates()
+            is_navy = lambda post: not hasattr(post, "soldiers") or bool(getattr(post, "naval_hq", None))
+            candidates = [(p, post) for p, post in everyone
+                          if self.coup_filter == "all" or (self.coup_filter == "navy") == is_navy(post)]
+            x = list_rect.left
+            for key, label in (("all", "All"), ("army", "Army"), ("navy", "Navy")):
+                count = sum(1 for _, post in everyone if key == "all" or (key == "navy") == is_navy(post))
+                text = f"{label} ({count})"
+                w = font.size(text)[0] + 20
+                self._button(pygame.Rect(x, list_rect.top, w, line_h), text, lambda k=key: setattr(self, "coup_filter", k),
+                             accent=TAB_ON if self.coup_filter == key else TAB_ACCENT)
+                x += w + 6
+            list_rect = pygame.Rect(list_rect.left, list_rect.top + line_h + 6, list_rect.width, list_rect.height - line_h - 6)
+            if self.coup_pick not in {p.id for p, _ in candidates}:
+                self.coup_pick = candidates[0][0].id if candidates else None
+            font_w = font.size("0")[0]
+            widths = [font_w * 22, 0, font_w * 8, font_w * 6, font_w * 6, font_w * 6, font_w * 8]
+            list_box = self._box(list_rect, f"Commanders - {len(members)} with you")
+            widths[1] = list_box.width - sum(w for i, w in enumerate(widths) if i != 1) - 14
+            rows = []
+            for person, unit in candidates:
+                selected = person.id == self.coup_pick
+                opinion_text, opinion = self._op(person)
+                if person.id in members:
+                    status, color = "With us", GOOD
+                elif person.id in refused:
+                    status, color = "Refused", BAD
+                else:
+                    chance, _ = sim.coup_join_chance(person)
+                    status, color = f"{chance:.0%}", WARN
 
-            def hook(row_rect, cols, person=person, selected=selected):
-                if selected:
-                    pygame.draw.rect(self.graphics.screen, SELECTED_ROW, row_rect, 1)
-                self._buttons.append((row_rect, lambda: setattr(self, "coup_pick", person.id)))
+                def hook(row_rect, cols, person=person, selected=selected):
+                    if selected:
+                        pygame.draw.rect(self.graphics.screen, SELECTED_ROW, row_rect, 1)
+                    self._buttons.append((row_rect, lambda: setattr(self, "coup_pick", person.id)))
 
-            post_name = unit.name if hasattr(unit, "soldiers") else f"Ship: {unit.name}"
-            rows.append(([self._name(person), post_name, f"{sim.coup_candidate_men(unit):,}",
-                          self._view(person, person.loyalty, "loyalty"),
-                          self._view(person, person.workethic, "work_ethic"), opinion_text, status],
-                         [theme.PANEL_HEADER if selected else theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
-                          theme.PANEL_TEXT, theme.PANEL_TEXT, GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT,
-                          color], hook))
-        self._list(list_box, "coup", ["Commander", "Unit", "Men", "Loyal", "Work", "You", "Joins"], widths, rows,
-                   ["left", "left", "right", "right", "right", "right", "right"])
+                post_name = unit.name if hasattr(unit, "soldiers") else f"Ship: {unit.name}"
+                rows.append(([self._name(person), post_name, f"{sim.coup_candidate_men(unit):,}",
+                              self._view(person, person.loyalty, "loyalty"),
+                              self._view(person, person.workethic, "work_ethic"), opinion_text, status],
+                             [theme.PANEL_HEADER if selected else theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT,
+                              theme.PANEL_TEXT, theme.PANEL_TEXT, GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT,
+                              color], hook))
+            self._list(list_box, "coup", ["Commander", "Unit", "Men", "Loyal", "Work", "You", "Joins"], widths, rows,
+                       ["left", "left", "right", "right", "right", "right", "right"])
 
         # The plot.
         area = self._box(plot_rect, "The plot")
@@ -1181,12 +1255,19 @@ class HQWindow(LogisticsWindow):
         navy_text = f", navy {points['navy']:.0f}" if points["coastal"] else ""
         if striking:
             self._text(f"Coup points {points['total']:.0f} of {COUP_WIN}: army {points['army']:.0f} "
-                       f"({ours:,} of {total:,} men){navy_text}, places {points['sites']:.0f}",
-                       (area.left, y), win_color, width=area.width)
+                       f"({ours:,} of {total:,} men){navy_text}, capital {points['capital']:.0f}, "
+                       f"places {points['sites']:.0f}", (area.left, y), win_color, width=area.width)
         else:
             sure, expected, _ = sim.coup_odds_summary()
-            self._text(f"Expected coup points {points['total']:.0f} of {COUP_WIN} before the places: "
-                       f"army {points['army']:.0f}{navy_text}", (area.left, y), win_color, width=area.width)
+            ours_cap, loyal_cap = sim.coup_capital_odds()
+            self._text(f"Expected coup points {points['total']:.0f} of {COUP_WIN}: army {points['army']:.0f}"
+                       f"{navy_text}, capital {points['capital']:.0f}, places {points['sites']:.0f}",
+                       (area.left, y), win_color, width=area.width)
+            y += line_h
+            self._text(f"In the capital about {ours_cap:,.0f} of our men against {loyal_cap:,.0f} loyal: "
+                       + ("we should take it, then its places." if ours_cap > loyal_cap
+                          else "its garrison would hold it, and the places with it."),
+                       (area.left, y), GOOD if ours_cap > loyal_cap else BAD, width=area.width)
             y += line_h
             self._text(f"Men: {sure:,} sure, about {expected:,} expected of {total:,} ({share:.0%}). "
                        f"Units under a unit that goes over follow it by chance"
@@ -1199,12 +1280,36 @@ class HQWindow(LogisticsWindow):
         self._text("Places in the capital (points):", (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
         y += line_h
         col_w = area.width // 2
+        held_capital = striking and sim.coup_capital_held()
+        plan = sim.coup_street_plan() if held_capital else {}
+        sent = {}
+        for unit in sim.coup_street_units() if held_capital else []:
+            if unit.id in plan:
+                sent[plan[unit.id][0]] = sent.get(plan[unit.id][0], 0) + int(unit.soldiers)
+        picked = self.coup_unit_pick if held_capital else None
         for i, site in enumerate(sites):
             ours_site = site["name"] in held_sites
             color = GOOD if ours_site else theme.PANEL_TEXT if striking else theme.PANEL_TEXT_DIM
-            self._text(f"{site['name']} {site['value']:.0f}" + (" - ours" if ours_site else f", guard {site['guard']}"),
-                       (area.left + (i % 2) * col_w, y + (i // 2) * line_h), color, width=col_w - 6)
+            text = f"{site['name']} {site['value']:.0f}" + (" - ours" if ours_site else f", guard {site['guard']}")
+            if sent.get(site["name"]):
+                text = f"{site['name']} {site['value']:.0f}: {sent[site['name']]:,} vs {site['guard']}" + (
+                    " - ours" if ours_site else "")
+            pos = pygame.Rect(area.left + (i % 2) * col_w, y + (i // 2) * line_h, col_w - 6, line_h - 2)
+            if picked is not None:
+                text = self.graphics._fit_text_with_font(font, text, pos.width - 14)
+                self._button(pos, text, lambda n=site["name"], u=picked: self.coup_send(u, n),
+                             accent=ACTION_ACCENT if ours_site else TAB_ACCENT)
+            else:
+                self._text(text, (pos.left, pos.top), color, width=pos.width)
         y += ((len(sites) + 1) // 2) * line_h + 4
+        if striking and not held_capital and state.get("phase") == "striking":
+            self._text("Take the capital first: once its garrison is beaten, send our units against the places.",
+                       (area.left, y), WARN, width=area.width)
+            y += line_h
+        elif picked is not None:
+            self._text("Click a place to send the unit picked on the left against it (or to hold it).",
+                       (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
+            y += line_h
         exposure = float(state.get("exposure", 0))
         self._text(f"Exposure {exposure:.0f}/100" + (" - the government is watching" if exposure >= 50 else ""),
                    (area.left, y), BAD if exposure >= 50 else theme.PANEL_TEXT, width=area.width)
@@ -1232,6 +1337,10 @@ class HQWindow(LogisticsWindow):
         y += line_h + 8
         if self.coup_message is not None:
             self._text(self.coup_message[1], (area.left, y), GOOD if self.coup_message[0] else BAD, width=area.width)
+
+        if striking:
+            self._draw_coup_street_card(card_rect, plan, held_capital)
+            return
 
         # The commander picked.
         area = self._box(card_rect, "Commander")

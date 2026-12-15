@@ -10,11 +10,13 @@ it becomes a revolt. The points come from three things:
   commander; a captain in the plot brings their ship, and when a naval HQ goes over each of
   its ships follows by its captain's chance (follow_chance), and its marines like any unit
   under it. Inland, the army's weight takes the navy's.
+* The capital province itself: CAPITAL_POINTS while the coup controls it (the battle there won).
 * Places held in the capital (QgizFiles/coups.json): the government's buildings, the police,
   the telegraph and the newspapers, and the harbour master where there is a port, worth
-  SITES_WEIGHT together. Every hour the coup's men in the capital try to take each place
-  still held (against its guard and the loyal troops there) and the loyal troops try to win
-  back what the coup holds.
+  SITES_WEIGHT together, and taken only once the capital province is ours. The player sends
+  each unit there against a place (assign_coup_unit); the rest go where they help most
+  (coup_street_plan). Every hour each place with men sent against it may fall (against its
+  guard), and loyal troops who outnumber ours try to win back what the coup holds.
 
 Momentum: past MOMENTUM_FROM points, wavering units still loyal may go over each hour, in
 and next to the capital first; holding the telegraph and the papers spreads the news to the
@@ -36,12 +38,14 @@ NAVY_WEIGHT = 20
 SITES_WEIGHT = 35
 INLAND_ARMY_WEIGHT = 60       # no navy: the army weighs more, the sites the rest
 INLAND_SITES_WEIGHT = 40
-TAKE_RATE = 0.5               # an hour's chance to take a place, times our share of the men there
+TAKE_RATE = 0.6               # an hour's chance to take a place: x men sent / (men + guard) x our share in the capital
 RETAKE_RATE = 0.25            # the loyal troops' hourly chance to win back a place, times their share,
                               # only while they outnumber the coup's men there
 MOMENTUM_FROM = 30            # points past which wavering units start to go over
 MOMENTUM_RATE = 0.12          # per hour, x (points - MOMENTUM_FROM) / 100 x the unit's follow chance
 FAR_REACH = 0.2               # elsewhere than in and next to the capital, without the telegraph and papers
+CAPITAL_POINTS = 10           # holding the capital province itself
+STREET_SKIP = (4, 5)          # supply columns and HQs don't storm buildings
 
 _SITES = None
 
@@ -159,20 +163,31 @@ class CoupStrikeMixin:
 		for tf in sorted(navy.task_forces.values(), key=lambda t: t.number):
 			if any(s.nation == rebel for s in navy.tf_ships(tf)):
 				tf.nation = rebel
+		self._group_coup_ships(rebel)
+
+	def _group_coup_ships(self, rebel):
+		"""Flipped ships out of any task force form one where they lie (one per port or water),
+		under the coup's flag."""
+		navy = self.navy
+		loose = {}
+		for ship in sorted(navy.ships.values(), key=lambda s: str(s.id)):
+			if ship.nation == rebel and not ship.tf_id:
+				loose.setdefault(ship.location, []).append(ship)
+		formed = []
+		for location, ships in sorted(loose.items(), key=lambda kv: str(kv[0])):
+			group = navy._new_tf(rebel, ships, location, navy._mission_for(ships))
+			group.status = AT_SEA if navy.is_water(location) else DOCKED
+			for ship in ships:
+				ship.status = group.status
+			formed.append(group)
+		return formed
 
 	def _ships_to_sea(self, rebel):
 		"""A coup turned revolt: its ships slip out of the government's harbours."""
 		navy = getattr(self, "navy", None)
 		if navy is None:
 			return
-		loose = {}
-		for ship in sorted(navy.ships.values(), key=lambda s: str(s.id)):
-			if ship.nation == rebel and not ship.tf_id:
-				loose.setdefault(ship.location, []).append(ship)
-		for location, ships in sorted(loose.items()):
-			group = navy._new_tf(rebel, ships, location, navy._mission_for(ships))
-			group.status = AT_SEA if navy.is_water(location) else DOCKED
-			navy._put_to_sea(group)
+		self._group_coup_ships(rebel)
 		for tf in sorted(navy.task_forces.values(), key=lambda t: t.number):
 			if tf.nation == rebel and not navy.is_water(tf.location):
 				navy._put_to_sea(tf)
@@ -201,16 +216,26 @@ class CoupStrikeMixin:
 		if striking:
 			held = set(state.get("sites_held", []))
 			sites = sum(s["value"] for s in self.coup_sites(tag) if s["name"] in held)
+			capital = CAPITAL_POINTS if self.coup_capital_held() else 0.0
 		else:
-			sites = self._expected_sites(tag)
-		return {"army": army, "navy": navy, "sites": sites, "total": army + navy + sites, "coastal": coastal}
+			ours, loyal = self._expected_in_capital(tag)
+			weight = SITES_WEIGHT if coastal else INLAND_SITES_WEIGHT
+			takes = ours > loyal                  # the streets are ours only if the garrison is beaten
+			sites = weight * ours / (ours + loyal) if takes else 0.0
+			capital = CAPITAL_POINTS if takes else 0.0
+		return {"army": army, "navy": navy, "sites": sites, "capital": capital,
+				"total": army + navy + sites + capital, "coastal": coastal}
 
-	def _expected_sites(self, tag):
-		"""Before the strike: the places' points by the share of the men in the capital
-		expected to be ours."""
+	def coup_capital_odds(self):
+		"""Before the strike: (our men expected in the capital, loyal men expected there)."""
+		state = self.coup_state() or {}
+		return self._expected_in_capital(state.get("nation") or self.politics.country_of(self.player_nation))
+
+	def _expected_in_capital(self, tag):
+		"""(men in the capital expected to be ours, expected to stay loyal)."""
 		capital = self.capital_id(tag)
 		if capital is None:
-			return 0.0
+			return 0.0, 0.0
 		coastal = self.coastal_capital(tag)
 		odds = self.coup_follow_odds()
 		led = self.player_led_unit()
@@ -224,8 +249,7 @@ class CoupStrikeMixin:
 			chance = odds.get(unit.id, 0.0)
 			ours += int(unit.soldiers) * chance
 			loyal += int(unit.soldiers) * (1 - chance)
-		weight = SITES_WEIGHT if coastal else INLAND_SITES_WEIGHT
-		return weight * ours / (ours + loyal) if ours + loyal else 0.0
+		return ours, loyal
 
 	# --- The hours of the strike -----------------------------------------------------------
 
@@ -241,21 +265,109 @@ class CoupStrikeMixin:
 				loyal += int(unit.soldiers)
 		return ours, loyal
 
+	def coup_capital_held(self):
+		"""The coup controls the capital province (its loyal troops beaten or gone)."""
+		state = self.coup_state() or {}
+		if state.get("phase") not in ("striking", "revolt"):
+			return False
+		capital = self.capital_id(state["nation"])
+		province = self.game_map.get_province_object_by_id(capital) if capital is not None else None
+		return province is not None and province.controller == state.get("rebel")
+
+	def coup_street_units(self):
+		"""The coup's fighting units in the capital (HQs and supply columns don't storm buildings)."""
+		state = self.coup_state() or {}
+		capital = self.capital_id(state.get("nation")) if state.get("nation") else None
+		if capital is None or not state.get("rebel"):
+			return []
+		units = [u for u in self.get_unit_by_location(capital)
+				 if u.nation == state["rebel"] and int(u.soldiers) > 0 and getattr(u, "type", None) not in STREET_SKIP]
+		return sorted(units, key=lambda u: (-int(u.soldiers), str(u.id)))
+
+	def assign_coup_unit(self, unit_id, site_name=None):
+		"""The player sends a unit in the capital against a place (or to hold one we have);
+		None gives it back to its commander's judgement. (ok, text)"""
+		state = self.coup_state()
+		if not state or state["phase"] != "striking":
+			return False, "There is no coup in the streets."
+		if not self.coup_capital_held():
+			return False, "Take the capital first: the loyal troops still hold it."
+		unit = next((u for u in self.coup_street_units() if u.id == unit_id), None)
+		if unit is None:
+			return False, "That unit isn't one of ours in the capital."
+		orders = state.setdefault("street_orders", {})
+		if site_name is None:
+			orders.pop(str(unit.id), None)
+			return True, f"{unit.name} picks its own target."
+		if site_name not in {s["name"] for s in self.coup_sites(state["nation"])}:
+			return False, "No such place."
+		orders[str(unit.id)] = site_name
+		verb = "holds" if site_name in state.get("sites_held", []) else "goes for"
+		return True, f"{unit.name} {verb} the {site_name}."
+
+	def coup_street_plan(self):
+		"""{unit id: (place, by the player?)}: where each of our units in the capital fights. The
+		player's orders first; the others, biggest first, go where their men add the most: the
+		place's worth x how much they raise men / (men + guard), to the places still to take."""
+		state = self.coup_state() or {}
+		if not self.coup_capital_held():
+			return {}
+		sites = {s["name"]: s for s in self.coup_sites(state["nation"])}
+		held = set(state.get("sites_held", []))
+		orders = state.get("street_orders", {})
+		plan, sent = {}, {name: 0 for name in sites}
+		free = []
+		for unit in self.coup_street_units():
+			target = orders.get(str(unit.id))
+			if target in sites:
+				plan[unit.id] = (target, True)
+				sent[target] += int(unit.soldiers)
+			else:
+				free.append(unit)
+		open_sites = [name for name in sites if name not in held]
+
+		def gain(name, men):              # what sending these men adds to the place's odds, by its worth
+			guard, already = sites[name]["guard"], sent[name]
+			before = already / (already + guard) if already + guard else 1.0
+			return sites[name]["value"] * ((already + men) / (already + men + guard) - before)
+
+		for unit in free:
+			if not open_sites:
+				break
+			men = int(unit.soldiers)
+			target = max(open_sites, key=lambda n: (gain(n, men), n))
+			plan[unit.id] = (target, False)
+			sent[target] += men
+		return plan
+
 	def street_fighting(self):
-		"""An hour in the capital: the coup takes places, the loyal troops take them back."""
+		"""An hour in the capital. Once the coup holds the capital province, each place still to
+		take falls with TAKE_RATE x the men sent against it / (them + its guard), times our share of
+		the men in the capital; loyal troops who outnumber ours win a place back (RETAKE_RATE x
+		their share; half that where our men hold it)."""
 		state = self.coup_state()
 		tag, rebel = state["nation"], state["rebel"]
 		capital = self.capital_id(tag)
 		ours, loyal = self._men_in_capital(tag, rebel, capital)
 		held = list(state.setdefault("sites_held", []))
+		plan = self.coup_street_plan()
+		sent = {}
+		for unit in self.coup_street_units():
+			if unit.id in plan:
+				sent[plan[unit.id][0]] = sent.get(plan[unit.id][0], 0) + int(unit.soldiers)
+		share = ours / (ours + loyal) if ours + loyal else 0.0
 		news = []
 		for site in self.coup_sites(tag):
 			rng = random.Random(f"coup-site-{site['name']}-{self.tick_count}")
+			men = sent.get(site["name"], 0)
 			if site["name"] in held:
-				if loyal > ours and rng.random() < RETAKE_RATE * loyal / (loyal + ours):
+				chance = RETAKE_RATE * loyal / (loyal + ours) if loyal > ours else 0.0
+				if men:
+					chance /= 2
+				if chance and rng.random() < chance:
 					held.remove(site["name"])
 					news.append(f"loyal troops retake the {site['name']}")
-			elif ours > 0 and rng.random() < TAKE_RATE * ours / (ours + loyal + site["guard"]):
+			elif men and rng.random() < TAKE_RATE * men / (men + site["guard"]) * share:
 				held.append(site["name"])
 				news.append(f"we take the {site['name']}")
 		state["sites_held"] = held

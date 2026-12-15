@@ -336,29 +336,56 @@ def test_coup_points_come_from_men_ships_and_places(sim):
         if sim.coup_state() is None:
             break
         points = sim.coup_points()
-        assert abs(points["total"] - points["army"] - points["navy"] - points["sites"]) < 0.01
+        assert abs(points["total"] - points["army"] - points["navy"] - points["sites"] - points["capital"]) < 0.01
         quiet(sim._advance_one_tick)
     assert sim.coup_state() is None and sim.player_nation == "URU"       # won
     assert all(s.nation == "URU" for s in ships)                          # the ships come home
 
 
-def test_places_are_taken_by_the_coups_men_in_the_capital(sim):
+def test_places_are_taken_once_the_capital_is_ours_by_the_units_sent(sim):
     lose_war_ministry(sim)
     to_capital(sim)
     quiet(sim.fire_coup)
     state = sim.coup_state()
+    capital = sim.capital_id("URU")
+    unit = sim.coup_street_units()[0]
+    ok, text = sim.assign_coup_unit(unit.id, "Casa de Gobierno")
+    assert not ok and "capital first" in text              # the garrison still holds the capital
+    for _ in range(6):
+        sim.tick_count += 1
+        quiet(sim.street_fighting)
+    assert not state["sites_held"]                          # no places before the capital
+    sim.game_map.set_province_controller(capital, "URUC")
+    assert sim.coup_capital_held() and sim.coup_points()["capital"] == 10
+    ok, text = sim.assign_coup_unit(unit.id, "Casa de Gobierno")
+    assert ok, text
+    plan = sim.coup_street_plan()
+    assert plan[unit.id] == ("Casa de Gobierno", True)
+    assert all(target for target, _ in plan.values())       # the others pick a place of their own
     sim._men_in_capital = lambda tag, rebel, cap: (5000, 0)
-    for _ in range(12):
+    for _ in range(40):
         sim.tick_count += 1
         quiet(sim.street_fighting)
-    assert len(state["sites_held"]) == len(sim.coup_sites("URU"))
-    held = sim.coup_points()["sites"]
-    assert abs(held - 35) < 0.01
+    assert "Casa de Gobierno" in state["sites_held"]
+    ok, _ = sim.assign_coup_unit(unit.id, None)              # back to its commander's choice
+    assert ok and str(unit.id) not in state["street_orders"]
     sim._men_in_capital = lambda tag, rebel, cap: (0, 5000)
-    for _ in range(30):
+    for _ in range(40):
         sim.tick_count += 1
         quiet(sim.street_fighting)
-    assert not state["sites_held"]                                        # the loyal troops win them back
+    assert not state["sites_held"]                          # the loyal troops win them back
+
+
+def test_flipped_ships_form_a_task_force(sim):
+    lose_war_ministry(sim)
+    all_follow(sim)
+    win_over(sim, admirals(sim))
+    to_capital(sim)
+    quiet(sim.fire_coup)
+    ships = [sim.navy.ships[s] for s in sim.coup_state()["ships"]]
+    assert ships and all(s.tf_id for s in ships)
+    tfs = {s.tf_id for s in ships}
+    assert all(sim.navy.task_forces[t].nation == "URUC" for t in tfs)
 
 
 def test_an_inland_capital_has_no_navy_in_the_coup(sim):

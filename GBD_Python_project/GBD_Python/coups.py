@@ -733,7 +733,8 @@ class CoupsMixin:
 			ours, loyal = self._men_in_capital(state["nation"], state["rebel"], capital)
 			if ours and not loyal:
 				self.game_map.set_province_controller(capital, state["rebel"])
-		parts = f"army {points['army']:.0f}, " + (f"navy {points['navy']:.0f}, " if points["coastal"] else "")
+		parts = (f"army {points['army']:.0f}, " + (f"navy {points['navy']:.0f}, " if points["coastal"] else "")
+				 + f"capital {points['capital']:.0f}, ")
 		text = (f"The coup has failed to win in a day ({points['total']:.0f} of {COUP_WIN} coup points: "
 				f"{parts}places {points['sites']:.0f}): it is a revolt now.")
 		self.politics.add_log(state["nation"], text)
