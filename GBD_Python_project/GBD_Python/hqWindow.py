@@ -15,7 +15,7 @@ from politics import CHARACTER_ACTIONS, PERSONALITY_NAMES
 import ranks
 from simulation import COMMAND_CHANGE_AP, COMMISSION_IP, COMMISSION_OPINION, OFFICER_MEN, RANKS_RISE_IP
 from unitCreationWindow import UNIT_TYPES
-from combat import ARMED_TYPES, MEN_PER_GUN
+from combat import preferred_weapon, weapon_kind, weapons_needed
 from ranks import RANK_FOR_MEN, RANKS, rank_name, rank_short
 
 UNIT_TYPE_NAMES = dict(UNIT_TYPES)
@@ -29,6 +29,7 @@ TAB_ON = (126, 104, 52)
 TABS = (("oob", "Order of Battle"), ("officers", "Officers"), ("buildings", "Buildings"))
 SOLDIER_COLOR = (51, 140, 237)     # validated categorical pair (same as the faction pie)
 OFFICER_COLOR = (231, 102, 36)
+EQUIPMENT_ROWS = 5               # weapons listed on a unit card
 
 
 class HQWindow(LogisticsWindow):
@@ -184,34 +185,150 @@ class HQWindow(LogisticsWindow):
         self._list(area, "oob_tree", ["Unit", "Type", "Men", "Needs", "Commander", "Location"], widths, table,
                    ["left", "left", "right", "left", "left", "left"])
 
-    def equipment_lines(self, unit):
-        """What the unit carries (weapons by name and count), the men without a weapon and
-        what the logistics are bringing: [(text, colour)]."""
+    def _planner(self, unit):
+        """The logistics manager that plans for the unit's nation (a state's parent's)."""
+        sim = self.simulation()
+        managers = sim._get_logistics_managers_for_nation(unit.nation)
+        for manager in managers:
+            if not manager.defers_to_root():
+                return manager
+        return managers[0] if managers else None
+
+    def equipment_rows(self, unit):
+        """The weapons of the unit's equipment section: what it carries, and the weapons of the
+        kinds it uses that our stores hold. [(EquipmentType, kind, carried, here, stores, chosen)]."""
         sim = self.simulation()
         types = getattr(sim, "equipment_types", None) or {}
-        carried = sorted(((count, types.get(eq_id)) for eq_id, count in (getattr(unit, "equipment", {}) or {}).items()
-                          if count > 0), key=lambda ct: (-ct[0], getattr(ct[1], "name", "")))
-        names = [f"{count:,} {eq.name if eq is not None else 'unknown'}" for count, eq in carried]
-        lines = [("Equipment: " + (", ".join(names) if names else "none"), theme.PANEL_TEXT)]
-        combat_manager = getattr(sim, "combat", None)
-        if combat_manager is None or getattr(unit, "type", None) not in ARMED_TYPES:
-            return lines
-        coming = {}
-        for manager in sim._get_logistics_managers_for_nation(unit.nation):
-            for kind, count in manager.equipment_coming_to(unit.id).items():
-                coming[kind] = coming.get(kind, 0) + count
-        wants = [("arms", int(unit.soldiers) - combat_manager.armed_men(unit), "men unarmed", "rifles")]
-        if unit.type == 3:
-            wants.append(("guns", int(unit.soldiers) // MEN_PER_GUN - combat_manager.guns(unit, types),
-                          "guns short", "guns"))
-        for kind, short, what, piece in wants:
-            if short <= 0:
+        manager = self._planner(unit)
+        needed = weapons_needed(unit)
+        province = sim.game_map.get_province_object_by_id(unit.location)
+        own = (province is not None and sim._get_root_nation_tag(getattr(province, "controller", None))
+               == sim._get_root_nation_tag(unit.nation))
+        here_stock = province.equipment if own and hasattr(province, "equipment") else {}
+        ids = {e for e, n in (unit.equipment or {}).items() if n > 0}
+        if manager is not None:
+            for eq_id, eq in types.items():
+                if weapon_kind(eq) in needed and manager._our_stock(str(eq_id)) > 0:
+                    ids.add(eq_id)
+        rows = []
+        for eq_id in ids:
+            eq = types.get(eq_id)
+            if eq is None:
                 continue
-            on_way = coming.get(kind, 0)
-            text = (f"{short:,} {what}: {on_way:,} {piece} on the way" if on_way
-                    else f"{short:,} {what}: logistics asked for {piece} (draws them where it stands)")
-            lines.append((text, WARN))
+            kind = weapon_kind(eq)
+            stores = manager._our_stock(str(eq_id)) if manager is not None else 0
+            rows.append((eq, kind, int(unit.equipment.get(eq_id, 0) or 0), int(here_stock.get(eq_id, 0) or 0),
+                         stores, preferred_weapon(unit, kind) == eq_id))
+        rows.sort(key=lambda r: (not r[5], -r[2], -(r[0].dd + r[0].ad), r[0].id))
+        return rows
+
+    def equipment_summary(self, unit):
+        """[(text, colour)]: how armed the unit is, by kind, and what is on the way."""
+        sim = self.simulation()
+        combat_manager = getattr(sim, "combat", None)
+        types = getattr(sim, "equipment_types", None) or {}
+        lines = []
+        if combat_manager is None:
+            return lines
+        manager = self._planner(unit)
+        coming = manager.equipment_coming_by_kind(unit.id) if manager is not None else {}
+        for kind, need in sorted(weapons_needed(unit).items()):
+            have = sum(n for e, n in unit.equipment.items() if n > 0 and weapon_kind(types.get(e)) == kind)
+            label = "Rifles" if kind == "arms" else "Guns"
+            text = f"{label}: {min(have, need):,} of {need:,}" + (" men armed" if kind == "arms" else " needed")
+            short = need - have
+            if short > 0:
+                text += f" ({short:,} {'unarmed' if kind == 'arms' else 'short'})"
+            if coming.get(kind):
+                text += f", {coming[kind]:,} on the way"
+            elif short > 0:
+                text += ", waiting for a column"
+            chosen = preferred_weapon(unit, kind)
+            if chosen is not None and chosen in types:
+                text += f"; chosen: {types[chosen].name}"
+            lines.append((text, WARN if short > 0 else theme.PANEL_TEXT))
+        load = combat_manager.ammo_load(unit) if hasattr(combat_manager, "ammo_load") else 0
+        if load:
+            ammo = int(getattr(unit, "ammo", 0) or 0)
+            lines.append((f"Ammo: {ammo:,} of {load:,}", WARN if ammo < load // 2 else theme.PANEL_TEXT))
         return lines
+
+    def choose_weapon(self, unit_id, equipment_id) -> None:
+        sim = self.simulation()
+        unit = sim._find_unit_by_id(unit_id)
+        if unit is not None:
+            with sim._state_lock:
+                self.message = sim.combat.choose_weapon(unit, equipment_id)
+
+    def send_weapons(self, unit_id, key) -> None:
+        sim = self.simulation()
+        unit = sim._find_unit_by_id(unit_id)
+        manager = self._planner(unit) if unit is not None else None
+        if manager is not None:
+            with sim._state_lock:
+                self.message = manager.order_weapons(unit.id, key)
+
+    def _draw_equipment(self, area, y, unit):
+        """The Equipment section of the unit card. Returns the y below it."""
+        screen = self.graphics.screen
+        font = self.graphics.ui_font
+        line_h = font.get_linesize() + 4
+        theme.draw_header_bar(screen, pygame.Rect(area.left, y, area.width, line_h + 2), "Equipment", font)
+        y += line_h + 8
+        commands = self.simulation().player_commands(unit)
+        for text, color in self.equipment_summary(unit):
+            self._text(text, (area.left, y), color, width=area.width)
+            y += line_h
+        rows = self.equipment_rows(unit)
+        if not rows:
+            self._text("Carries no weapons, and our stores hold none it could use.", (area.left, y),
+                       theme.PANEL_TEXT_DIM, width=area.width)
+            return y + line_h + 4
+        w = area.width
+        widths = [int(w * 0.29), int(w * 0.10), int(w * 0.08), int(w * 0.10), int(w * 0.08), int(w * 0.10)]
+        widths.append(w - sum(widths))
+        cols = []
+        x = area.left
+        for width in widths:
+            cols.append((x, width))
+            x += width
+        headers = ["Weapon", "Type", "Dmg", "Has", "Here", "Stores", ""]
+        aligns = ["left", "left", "right", "right", "right", "right", "left"]
+        for (cx, cw), label, align in zip(cols, headers, aligns):
+            self._text(label, (cx + 2, y), theme.PANEL_HEADER, width=cw - 4, align=align)
+        y += line_h
+        uses = weapons_needed(unit)
+        for eq, kind, carried, here, stores, chosen in rows[:EQUIPMENT_ROWS]:
+            damage = f"{eq.dd}" + (f"/{eq.ad}" if eq.ad else "")
+            color = GOOD if chosen else theme.PANEL_TEXT
+            cells = [eq.name + (" (chosen)" if chosen else ""), eq.type_name, damage, f"{carried:,}",
+                     f"{here:,}" if here else "-", f"{stores:,}" if stores else "-"]
+            for (cx, cw), cell, align in zip(cols, cells, aligns):
+                self._text(cell, (cx + 2, y), color, width=cw - 4, align=align)
+            bx, bw = cols[-1]
+            usable = kind in uses and commands
+            half = (bw - 6) // 2
+            self._button(pygame.Rect(bx + 2, y - 1, half, line_h), "Default" if chosen else "Use",
+                         lambda e=eq.id: self.choose_weapon(unit.id, e), accent=ACTION_ACCENT, enabled=usable)
+            self._button(pygame.Rect(bx + 4 + half, y - 1, half, line_h), "Send",
+                         lambda e=eq.id: self.send_weapons(unit.id, str(e)), accent=MOVE_ACCENT,
+                         enabled=usable and stores > 0)
+            y += line_h + 2
+        if len(rows) > EQUIPMENT_ROWS:
+            self._text(f"... and {len(rows) - EQUIPMENT_ROWS} more", (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
+            y += line_h
+        bx = area.left
+        for kind in sorted(uses):
+            label = f"Send the best {'rifles' if kind == 'arms' else 'guns'} we have"
+            bw = font.size(label)[0] + 20
+            self._button(pygame.Rect(bx, y + 2, bw, line_h + 2), label, lambda k=kind: self.send_weapons(unit.id, k),
+                         accent=MOVE_ACCENT, enabled=commands)
+            bx += bw + 6
+        if uses:
+            y += line_h + 8
+        self._text("Use: carry it, leaving the old ones in the store.  Send: a column brings it.",
+                   (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
+        return y + line_h + 6
 
     def _draw_unit(self, area, unit):
         sim = self.simulation()
@@ -238,9 +355,6 @@ class HQWindow(LogisticsWindow):
                    + (f" / {sim.officer_cap(unit)}" if sim.officer_cap(unit) is not None else " (staff)"),
                    (area.left, y), theme.PANEL_TEXT, width=area.width)
         y += line_h
-        for text, color in self.equipment_lines(unit):
-            self._text(text, (area.left, y), color, width=area.width)
-            y += line_h
         above = sim.hq_commanders_over(unit)
         boss = above[0] if above else None
         boss_text = ""
@@ -347,6 +461,7 @@ class HQWindow(LogisticsWindow):
             y += line_h
         y += 4
 
+        y = self._draw_equipment(area, y, unit)
         bottom = pygame.Rect(area.left, y, area.width, area.bottom - y)
         if self.choosing_commander:
             self._draw_candidates(bottom, unit)

@@ -106,3 +106,66 @@ def test_weapons_take_room_on_a_column(sim):
     assert got == 10 and column.equipment_cargo == {6: 10}
     assert uru._cargo_weight(column) == 1000
     assert province(sim, 1).equipment.get(6) == 40
+
+
+def test_a_unit_takes_up_its_chosen_weapon_and_leaves_the_old_ones_in_the_store(sim):
+    empty_stores(sim, 1)
+    store = province(sim, 1)
+    store.add_equipment(REMINGTON, 600)
+    unit = unarmed(sim, "URU", 1)
+    sim.combat.arm_unit(unit)
+    assert unit.equipment == {REMINGTON: 600}
+    store.add_equipment(MAUSER, 400)
+    ok, _ = sim.combat.choose_weapon(unit, MAUSER)
+    assert ok
+    assert unit.equipment == {MAUSER: 400, REMINGTON: 200}     # all the store had
+    assert store.equipment.get(REMINGTON) == 400              # the replaced rifles are left there
+    assert sim.combat.armed_men(unit) == 600
+    ok, _ = sim.combat.choose_weapon(unit, 6)                 # infantry doesn't use guns
+    assert not ok
+    ok, _ = sim.combat.choose_weapon(unit, MAUSER)            # again: back to the best there is
+    assert ok and not unit.preferred_equipment
+
+
+def test_a_unit_asks_for_its_chosen_weapon_only_while_we_have_some(sim):
+    empty_stores(sim, 1, 3)
+    stock_hub(sim, "URU", 1, 20000)
+    unit = unarmed(sim, "URU", 3)
+    unit.equipment[REMINGTON] = 600
+    unit.preferred_equipment = {"arms": MAUSER}
+    uru = manager(sim, "URU")
+    assert all(r["unit_id"] != unit.id for r in uru._generate_equipment_requests())   # no Mausers anywhere
+    province(sim, 1).add_equipment(MAUSER, 1000)
+    mine = [r for r in uru._generate_equipment_requests() if r["unit_id"] == unit.id]
+    assert mine == [{"unit_id": unit.id, "location": 3, "kind": str(MAUSER), "requested": 600}]
+
+
+def test_the_player_sends_a_chosen_weapon_by_column_and_the_unit_swaps(sim):
+    empty_stores(sim, 1, 3)
+    stock_hub(sim, "URU", 1, 20000)
+    province(sim, 1).add_equipment(MAUSER, 1000)
+    unit = unarmed(sim, "URU", 3)
+    unit.equipment[REMINGTON] = 600
+    column = make_logistics_unit(sim, "URU", 1)
+    uru = manager(sim, "URU")
+    with contextlib.redirect_stdout(io.StringIO()):
+        ok, text = uru.order_weapons(unit.id, str(MAUSER))
+    assert ok, text
+    order = uru.manual_logistics_assignments[-1]
+    assert order["created_by"] == "player" and order["logistics_unit_id"] == str(column.id)
+    assert order["equipment_target"] == {str(MAUSER): 600}
+    unit.preferred_equipment = {"arms": MAUSER}
+    run_days(sim, 8)
+    assert unit.equipment.get(MAUSER) == 600
+    # The Remingtons it replaced are left in the province, if it has a store, else carried.
+    left = province(sim, 3).equipment.get(REMINGTON, 0) + unit.equipment.get(REMINGTON, 0)
+    assert left == 600
+
+
+def test_the_player_is_told_when_nothing_can_be_sent(sim):
+    empty_stores(sim, 1, 3)
+    stock_hub(sim, "URU", 1, 20000)
+    unit = unarmed(sim, "URU", 3)
+    with contextlib.redirect_stdout(io.StringIO()):
+        ok, text = manager(sim, "URU").order_weapons(unit.id, str(MAUSER))
+    assert not ok and "Mauser" in text

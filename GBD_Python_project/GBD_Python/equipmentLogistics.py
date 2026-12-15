@@ -9,21 +9,25 @@ does for supply and ammo:
 - what no hub holds, trains bring to the hub nearest the unit from the richest store the rails
   reach (an army base, warehouse, fort or arms works: where weapons are bought or made).
 
-Weapons are asked for by kind (KINDS): "arms" (rifles and pistols, one a man) and "guns"
-(artillery, one for every combat.MEN_PER_GUN gunners). Loading takes the best of the kind
-the source holds. An order (a train or column assignment dict) carries:
+Weapons are asked for by key: a kind (combat.WEAPON_KINDS: "arms", rifles and pistols, one a
+man; "guns", artillery, one for every combat.MEN_PER_GUN gunners), loading the best of the kind
+the source holds, or one weapon by its equipment id as a string ("14"), for a unit whose
+player chose it (unit.preferred_equipment; the unit then leaves what it replaces in the store
+where it stands). The player can also order weapons for a unit (order_weapons). An order (a
+train or column assignment dict) carries:
 
-    equipment_target     {kind: pieces still to load}
+    equipment_target     {key: pieces still to load}
     equipment_loaded     {equipment id (str): pieces loaded}
     equipment_delivered  {equipment id (str): pieces handed over or stored}
 
 and the carrier holds them in equipment_cargo {equipment id: pieces}. They share the room of
 ammo (a train's ammoCapacity) or of everything (a column's logistics_value), by WEIGHT.
 """
-from combat import ARMED_TYPES, SMALL_ARMS_TYPES, ARTILLERY_TYPE, MEN_PER_GUN
+from combat import ARMED_TYPES, MEN_PER_GUN, WEAPON_KINDS, preferred_weapon, weapon_kind, weapons_needed
 from equipment import add_stock, remove_stock
 
-KINDS = {"arms": SMALL_ARMS_TYPES, "guns": (ARTILLERY_TYPE,)}
+KINDS = WEAPON_KINDS
+KIND_NAMES = {"arms": "rifles", "guns": "guns"}
 # Room a piece takes on a carrier, in supply/ammo points.
 WEIGHT = {1: 1, 2: 20, 3: 100, 4: 1, 5: 1}
 
@@ -37,11 +41,23 @@ class EquipmentLogisticsMixin:
 		return getattr(self.simulation, "equipment_types", None) or {}
 
 	def _kind_of(self, equipment_id):
-		eq = self._equipment_types().get(int(equipment_id))
-		for kind, types in KINDS.items():
-			if eq is not None and eq.type in types:
-				return kind
-		return None
+		return weapon_kind(self._equipment_types().get(int(equipment_id)))
+
+	def _key_kind(self, key):
+		"""The kind a request key is for: the key itself, or the kind of the weapon it names."""
+		return key if key in KINDS else self._kind_of(key)
+
+	def _matches(self, equipment_id, key):
+		if key in KINDS:
+			return self._kind_of(equipment_id) == key
+		return int(equipment_id) == int(key)
+
+	def key_name(self, key):
+		"""'rifles', 'guns' or the weapon's name."""
+		if key in KINDS:
+			return KIND_NAMES[key]
+		eq = self._equipment_types().get(int(key))
+		return eq.name if eq is not None else f"weapon {key}"
 
 	def _piece_weight(self, equipment_id):
 		eq = self._equipment_types().get(int(equipment_id))
@@ -50,36 +66,80 @@ class EquipmentLogisticsMixin:
 	def _cargo_weight(self, carrier):
 		return sum(self._piece_weight(e) * n for e, n in (getattr(carrier, "equipment_cargo", None) or {}).items())
 
-	def _province_kind_stock(self, province, kind):
-		"""Pieces of a kind stored in the province's buildings."""
+	def _province_kind_stock(self, province, key):
+		"""Pieces of a kind (or of one weapon) stored in the province's buildings."""
 		if province is None:
 			return 0
-		return sum(n for e, n in province.equipment.items() if n > 0 and self._kind_of(e) == kind)
+		return sum(n for e, n in province.equipment.items() if n > 0 and self._matches(e, key))
+
+	def _our_stock(self, key):
+		"""Pieces of a key stored anywhere in the land we plan for."""
+		served = self.served_nation_tags()
+		total = 0
+		for province_id, _, _ in self.provinces:
+			province = self._get_province_object(province_id)
+			if province is not None and getattr(province, "controller", None) in served:
+				total += self._province_kind_stock(province, key)
+		return total
+
+	def _unit_wants(self, unit):
+		"""[(key, pieces)] the unit wants brought: its chosen weapon until every man (or gun)
+		has it, else whatever of the kind it lacks. With its chosen weapon nowhere in our
+		stores, the unarmed men ask for any rifle."""
+		short = self._unit_shortfall(unit)
+		if not short and not getattr(unit, "preferred_equipment", None):
+			return []
+		wants = []
+		for kind, need in sorted(weapons_needed(unit).items()):
+			preferred = preferred_weapon(unit, kind)
+			lacking = short.get(kind, 0)
+			if preferred is not None and preferred in self._equipment_types():
+				missing = need - int(unit.equipment.get(preferred, 0) or 0)
+				if missing > 0 and self._our_stock(str(preferred)) + self._equipment_on_the_way(
+						self.manual_logistics_assignments, "destination_unit_id", str(unit.id), str(preferred)) > 0:
+					wants.append((str(preferred), missing))
+					continue
+			if lacking > 0:
+				wants.append((kind, lacking))
+		return wants
 
 	def _unit_shortfall(self, unit):
 		"""{kind: pieces the unit lacks} for infantry, cavalry and artillery."""
 		combat = getattr(self.simulation, "combat", None)
 		if combat is None or getattr(unit, "type", None) not in ARMED_TYPES or not combat.can_fight(unit):
 			return {}
-		short = {"arms": int(unit.soldiers) - combat.armed_men(unit)}
-		if unit.type == 3:
-			short["guns"] = int(unit.soldiers) // MEN_PER_GUN - combat.guns(unit, self._equipment_types())
-		return {k: v for k, v in short.items() if v > 0}
+		types = self._equipment_types()
+		short = {}
+		for kind, need in weapons_needed(unit).items():
+			carried = sum(n for e, n in unit.equipment.items() if n > 0 and weapon_kind(types.get(e)) == kind)
+			if need - carried > 0:
+				short[kind] = need - carried
+		return short
 
-	def _equipment_on_the_way(self, assignments, key, value, kind):
-		"""Pieces of a kind open orders are still bringing to a unit or hub."""
+	def _equipment_on_the_way(self, assignments, field, value, key):
+		"""Pieces of a key open orders are still bringing to a unit or hub (asking for a kind
+		counts the weapons of that kind ordered by name too)."""
 		total = 0
 		for a in assignments:
-			if not self._assignment_is_open(a) or a.get(key) != value:
+			if not self._assignment_is_open(a) or a.get(field) != value:
 				continue
-			total += int((a.get("equipment_target") or {}).get(kind, 0) or 0)
+			for target, n in (a.get("equipment_target") or {}).items():
+				if target == key or (key in KINDS and target not in KINDS and self._kind_of(target) == key):
+					total += int(n or 0)
 			delivered = a.get("equipment_delivered") or {}
 			total += sum(n - int(delivered.get(e, 0) or 0) for e, n in (a.get("equipment_loaded") or {}).items()
-						 if self._kind_of(e) == kind)
+						 if self._matches(e, key))
 		return max(0, total)
 
-	def equipment_coming_to(self, unit_id):
+	def equipment_coming_to(self, unit_id, key=None):
+		"""Pieces of one key open column orders are bringing to a unit."""
+		if key is not None:
+			return self._equipment_on_the_way(self.manual_logistics_assignments, "destination_unit_id", str(unit_id), key)
+		return self.equipment_coming_by_kind(unit_id)
+
+	def equipment_coming_by_kind(self, unit_id):
 		"""{kind: pieces} open column orders are bringing to a unit (for the HQ window)."""
+		unit_id = str(unit_id)
 		return {kind: n for kind in KINDS
 				if (n := self._equipment_on_the_way(self.manual_logistics_assignments, "destination_unit_id", str(unit_id), kind))}
 
@@ -98,7 +158,7 @@ class EquipmentLogisticsMixin:
 		got = 0
 		for kind in sorted(wanted):
 			need = int(wanted.get(kind, 0) or 0)
-			best = sorted((e for e, n in province.equipment.items() if n > 0 and self._kind_of(e) == kind),
+			best = sorted((e for e, n in province.equipment.items() if n > 0 and self._matches(e, kind)),
 						  key=lambda e: (-types[e].dd - types[e].ad, e))
 			for eq_id in best:
 				if need <= 0:
@@ -154,6 +214,9 @@ class EquipmentLogisticsMixin:
 				delivered[key] = delivered.get(key, 0) + moved
 		if handed:
 			self._debug(f"Assignment {assignment.get('assignment_id')} delivered {handed} weapons")
+			combat = getattr(self.simulation, "combat", None)
+			if unit is not None and combat is not None:
+				combat.arm_unit(unit)          # a chosen weapon replaces the old ones at once
 		return handed
 
 	def _hand_to_unit(self, carrier, unit, eq_id, count, cap=False):
@@ -186,11 +249,27 @@ class EquipmentLogisticsMixin:
 		return stowed
 
 	def _clean_equipment_request(self, equipment):
-		return {k: max(0, int(v or 0)) for k, v in (equipment or {}).items() if k in KINDS and int(v or 0) > 0}
+		clean = {}
+		for key, count in (equipment or {}).items():
+			key = str(key)
+			if (key in KINDS or (key.isdigit() and self._kind_of(key) is not None)) and int(count or 0) > 0:
+				clean[key] = clean.get(key, 0) + int(count)
+		return clean
 
 	def _source_has_equipment(self, source, equipment):
 		province = self._get_province_object(source)
+		if province is None or getattr(province, "controller", None) not in self.served_nation_tags():
+			return False
 		return any(self._province_kind_stock(province, kind) > 0 for kind in equipment)
+
+	def _weapon_sources(self, key):
+		"""Provinces a column can load a key at: our hubs and every province of ours whose
+		buildings store it (less what our units there still lack)."""
+		sources = set(self.logistics_hubs)
+		for province_id, _, _ in self.provinces:
+			if self._province_spare_equipment(province_id, key) > 0:
+				sources.add(province_id)
+		return sorted(sources)
 
 	# --- Planning ----------------------------------------------------------------------------
 
@@ -230,32 +309,33 @@ class EquipmentLogisticsMixin:
 		return float("inf")
 
 	def _generate_equipment_requests(self):
-		"""Armed units short of weapons that can't draw them where they stand."""
+		"""Armed units short of weapons (or of their chosen one) that can't draw them where they stand."""
 		root = self.simulation._get_root_nation_tag(self.nation)
 		requests = []
 		for unit in self._iter_nation_units() or []:
-			short = self._unit_shortfall(unit)
-			if not short:
+			wants = self._unit_wants(unit)
+			if not wants:
 				continue
 			province = self._get_province_object(unit.location)
 			own = province is not None and self.simulation._get_root_nation_tag(getattr(province, "controller", None)) == root
-			for kind in sorted(short):
-				need = short[kind]
+			for key, need in wants:
 				if own:
-					need -= self._province_kind_stock(province, kind)      # it draws from there
-				need -= self._equipment_on_the_way(self.manual_logistics_assignments, "destination_unit_id", str(unit.id), kind)
+					need -= self._province_kind_stock(province, key)      # it draws from there
+				need -= self._equipment_on_the_way(self.manual_logistics_assignments, "destination_unit_id", str(unit.id), key)
 				if need > 0:
-					requests.append({"unit_id": unit.id, "location": unit.location, "kind": kind, "requested": need})
+					requests.append({"unit_id": unit.id, "location": unit.location, "kind": key, "requested": need})
 		return sorted(requests, key=lambda r: (self.priority_rank("unit", r["unit_id"]), -r["requested"], str(r["unit_id"])))
 
 	def _plan_equipment(self):
 		"""Daily: columns take weapons from hubs to units short of them; trains bring weapons
 		to the hubs that can't cover what their units ask for."""
-		requests = self._generate_equipment_requests() if self.logistics_hubs else []
+		requests = self._generate_equipment_requests()
 		if not requests:
 			return 0
 		hubs = sorted(self.logistics_hubs)
-		stock = {(h, k): self._province_kind_stock(self._get_province_object(h), k) for h in hubs for k in KINDS}
+		keys = sorted({r["kind"] for r in requests})
+		sources = {k: self._weapon_sources(k) for k in keys}
+		stock = {(h, k): self._province_kind_stock(self._get_province_object(h), k) for k in keys for h in sources[k]}
 		for a in self.manual_logistics_assignments:
 			if self._assignment_is_open(a) and a.get("phase") == "to_source":
 				for kind, n in (a.get("equipment_target") or {}).items():
@@ -281,7 +361,7 @@ class EquipmentLogisticsMixin:
 			if need > 0 and columns:
 				best = None
 				for idx, column in enumerate(columns):
-					for hub_id in hubs:
+					for hub_id in sources[kind]:
 						if stock.get((hub_id, kind), 0) <= 0:
 							continue
 						trip = (self._column_hops(column.location, hub_id, column.nation)
@@ -299,7 +379,7 @@ class EquipmentLogisticsMixin:
 						stock[(hub_id, kind)] -= take
 						need -= take
 						created += 1
-			if need > 0:
+			if need > 0 and hubs:
 				hub_id, _ = self._nearest_hub(request["location"], hubs)
 				if hub_id is not None:
 					hub_short[(hub_id, kind)] = hub_short.get((hub_id, kind), 0) + need
@@ -319,7 +399,8 @@ class EquipmentLogisticsMixin:
 		held = self._province_kind_stock(province, kind)
 		if held <= 0:
 			return 0
-		lacking = sum(self._unit_shortfall(u).get(kind, 0) for u in self._units_short_at(province_id, kind))
+		lacking = sum(self._unit_shortfall(u).get(self._key_kind(kind), 0)
+					  for u in self._units_short_at(province_id, self._key_kind(kind)))
 		return max(0, held - lacking)
 
 	def _plan_hub_equipment(self, hub_short):
@@ -358,3 +439,83 @@ class EquipmentLogisticsMixin:
 					need -= assignment["equipment_target"].get(kind, 0)
 					created += 1
 		return created
+
+	# --- The player's orders -----------------------------------------------------------------
+
+	def weapons_wanted(self, unit, key):
+		"""Pieces of a key the unit still lacks: of its kind, or of one weapon until every man
+		(or gun) has it."""
+		kind = self._key_kind(key)
+		need = weapons_needed(unit).get(kind, 0)
+		if key in KINDS:
+			return self._unit_shortfall(unit).get(kind, 0)
+		return max(0, need - int(unit.equipment.get(int(key), 0) or 0))
+
+	def order_weapons(self, unit_id, key, count=None):
+		"""The player sends weapons to a unit: a column from the hub holding them (the nearest
+		trip, a free one first), else a train from the richest store the rails reach to the
+		hub nearest the unit. Returns (ok, text)."""
+		unit = self._get_unit(unit_id)
+		key = str(key)
+		if unit is None or self._key_kind(key) is None:
+			return False, "Nothing to send."
+		name = self.key_name(key)
+		want = self.weapons_wanted(unit, key) if count is None else int(count)
+		want -= self._equipment_on_the_way(self.manual_logistics_assignments, "destination_unit_id", str(unit.id), key)
+		if want <= 0:
+			return False, f"{unit.name} has (or is getting) all the {name} it needs."
+		hubs = sorted(self.logistics_hubs)
+		sources = self._weapon_sources(key)
+		columns = sorted((u for u in self._iter_nation_units() or [] if getattr(u, "type", None) == 4),
+						 key=lambda c: (self._logistics_unit_busy(c.id), not self._is_logistics_unit_automatic(c), str(c.id)))
+		best = None
+		for column in columns:
+			busy = self._logistics_unit_busy(column.id)
+			for hub_id in sources:
+				held = self._province_kind_stock(self._get_province_object(hub_id), key)
+				if held <= 0:
+					continue
+				trip = (self._column_hops(column.location, hub_id, column.nation)
+						+ self._column_hops(hub_id, unit.location, column.nation))
+				if trip != float("inf") and (best is None or (busy, trip) < best[0]):
+					best = ((busy, trip), column, hub_id, held)
+		if best is not None:
+			_, column, hub_id, held = best
+			take = min(want, held)
+			order = self.create_manual_logistics_supply_assignment(
+				column.id, hub_id, 0, destination_unit_id=unit.id, created_by="player", equipment={key: take})
+			if order is not None:
+				return True, (f"{column.name} takes {take:,} {name} from {self._place(hub_id)} to {unit.name}.")
+		# No hub has them within a march: a train brings them to the hub nearest the unit.
+		hub_id, _ = self._nearest_hub(unit.location, hubs)
+		if hub_id is None:
+			if not columns:
+				return False, f"We have no supply column to carry {name}, and no logistics hub for a train to bring them to."
+			return False, (f"No column can march to {unit.name} from where we store {name}, and we have no "
+						   "logistics hub for a train to bring them to.")
+		trains = [self._get_train(t) for t in sorted(self.trains)]
+		trains = sorted((t for t in trains if t is not None),
+						key=lambda t: (self._train_busy(t.id), getattr(t, "status", 0) != 0, str(t.id)))
+		sources = sorted(((self._province_spare_equipment(p, key), p) for p, _, _ in self.provinces if p != hub_id),
+						 key=lambda sp: (-sp[0], sp[1]))
+		for spare, source in sources:
+			if spare <= 0:
+				break
+			if not self._rail_path_exists(source, hub_id):
+				continue
+			for train in trains:
+				location = getattr(train, "location", None)
+				if location != source and not self._rail_path_exists(location, source):
+					continue
+				order = self.create_manual_train_supply_assignment(
+					train.id, source, hub_id, 0, created_by="player", equipment={key: min(want, spare)})
+				if order is not None:
+					return True, (f"Train {train.id} brings {min(want, spare):,} {name} from {self._place(source)} "
+								  f"to the hub at {self._place(hub_id)}; a column takes them on from there.")
+		if not columns:
+			return False, f"We have no supply column to take {name} to {unit.name}."
+		return False, f"No store we hold has {name} that a column or a train can bring to {unit.name}."
+
+	def _place(self, province_id):
+		province = self._get_province_object(province_id)
+		return getattr(province, "name", None) or str(province_id)

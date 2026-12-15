@@ -34,6 +34,7 @@ import random
 from collections import defaultdict
 
 import lifecycle
+from equipment import remove_stock
 from savegame import Saveable, save_factory
 
 ATTACK, DEFEND, GUERRILLA, SECURE = 10, 5, 9, 7
@@ -53,6 +54,34 @@ ARMED_TYPES = (1, 2, 3)
 SMALL_ARMS_TYPES = (1, 4)  # rifles and pistols: one a man (machine guns are crewed)
 MEN_PER_GUN = 80           # an artillery unit wants a gun for this many men
 ARTILLERY_TYPE = 3        # equipment type of guns (equipment.csv)
+# The kinds of weapon a unit is armed with, by equipment type: rifles and pistols for every
+# man, guns for artillery. A unit may prefer one weapon of a kind (unit.preferred_equipment).
+WEAPON_KINDS = {"arms": SMALL_ARMS_TYPES, "guns": (ARTILLERY_TYPE,)}
+
+
+def weapon_kind(equipment_type):
+    """'arms', 'guns' or None for an EquipmentType (or None)."""
+    for kind, types in WEAPON_KINDS.items():
+        if getattr(equipment_type, "type", None) in types:
+            return kind
+    return None
+
+
+def weapons_needed(unit):
+    """{kind: pieces the unit is armed with when complete}: a rifle a man, a gun for every
+    MEN_PER_GUN men of artillery. Empty for units that don't draw weapons."""
+    if getattr(unit, "type", None) not in ARMED_TYPES:
+        return {}
+    men = max(0, int(getattr(unit, "soldiers", 0) or 0))
+    needed = {"arms": men}
+    if unit.type == 3:
+        needed["guns"] = men // MEN_PER_GUN
+    return needed
+
+
+def preferred_weapon(unit, kind):
+    """The equipment id the unit wants for a kind, or None (the best there is)."""
+    return (getattr(unit, "preferred_equipment", None) or {}).get(kind)
 
 # Distances, in rough tens of metres.
 DIRECT_RANGE = 100        # rifles reach under this
@@ -361,34 +390,68 @@ class CombatManager(Saveable):
         """Once a day infantry, cavalry and artillery draw what they lack from the stores of the
         own province they stand in: the best rifles first (a private works bills the army), and
         for artillery a gun for every MEN_PER_GUN men. A raised unit is armed this way, at home
-        or wherever the weapons are (bought abroad, made, or left in a depot)."""
-        types = self.sim.equipment_types
-        game_map = self.sim.game_map
+        or wherever the weapons are (bought abroad, made, or left in a depot). A unit with a
+        chosen weapon (unit.preferred_equipment) takes it up where it is stored and leaves the
+        weapons it replaces in the store."""
         for unit in self.sim._all_units():
-            if not self.can_fight(unit) or getattr(unit, "type", None) not in ARMED_TYPES:
-                continue
-            province = game_map.get_province_object_by_id(unit.location)
-            if province is None or getattr(province, "iswater", 0) or not hasattr(province, "remove_equipment"):
-                continue
-            if self._root(getattr(province, "controller", None)) != self._root(unit.nation):
-                continue
+            self.arm_unit(unit)
+
+    def choose_weapon(self, unit, equipment_id):
+        """The player picks the weapon a unit should carry (None: the best there is). Where
+        it is stored the unit takes it up at once and leaves the old ones there; elsewhere the
+        logistics bring it. Returns (ok, text)."""
+        types = self.sim.equipment_types
+        if equipment_id is None:
+            return False, "Pick a weapon."
+        eq = types.get(int(equipment_id))
+        kind = weapon_kind(eq)
+        if kind is None or kind not in weapons_needed(unit):
+            return False, f"{unit.name} doesn't use {getattr(eq, 'name', 'that')}."
+        chosen = unit.__dict__.setdefault("preferred_equipment", {})
+        if chosen.get(kind) == eq.id:
+            chosen.pop(kind)
+            return True, f"{unit.name} takes the best {('rifles' if kind == 'arms' else 'guns')} there are again."
+        chosen[kind] = eq.id
+        self.arm_unit(unit)
+        return True, f"{unit.name} will carry the {eq.name}."
+
+    def arm_unit(self, unit):
+        if not self.can_fight(unit) or getattr(unit, "type", None) not in ARMED_TYPES:
+            return
+        province = self.sim.game_map.get_province_object_by_id(unit.location)
+        if province is None or getattr(province, "iswater", 0) or not hasattr(province, "remove_equipment"):
+            return
+        if self._root(getattr(province, "controller", None)) != self._root(unit.nation):
+            return
+        types = self.sim.equipment_types
+        for kind, need in sorted(weapons_needed(unit).items()):
+            carried = lambda: {e: n for e, n in unit.equipment.items() if n > 0 and weapon_kind(types.get(e)) == kind}
+            preferred = preferred_weapon(unit, kind)
             stock = province.equipment
-            if not stock:
-                continue
-            wants = [(SMALL_ARMS_TYPES, int(unit.soldiers) - self.armed_men(unit))]
-            if unit.type == 3:
-                wants.append(((ARTILLERY_TYPE,), int(unit.soldiers) // MEN_PER_GUN - self.guns(unit, types)))
-            for kinds, short in wants:
-                if short <= 0:
-                    continue
-                best = sorted((eq_id for eq_id, count in stock.items()
-                               if count > 0 and getattr(types.get(eq_id), "type", None) in kinds),
+            if preferred is not None and preferred in types:
+                missing = need - carried().get(preferred, 0)
+                if missing > 0 and stock.get(preferred, 0) > 0:
+                    unit.take_equipment_from(province, preferred, missing)
+            short = need - sum(carried().values())
+            if short > 0:
+                stock = province.equipment
+                best = sorted((e for e, n in stock.items() if n > 0 and weapon_kind(types.get(e)) == kind),
                               key=lambda e: (-types[e].dd - types[e].ad, e))
                 for eq_id in best:
-                    got = unit.take_equipment_from(province, eq_id, short)
-                    short -= got
+                    short -= unit.take_equipment_from(province, eq_id, short)
                     if short <= 0:
                         break
+            extra = sum(carried().values()) - need
+            if preferred is not None and extra > 0:
+                # The weapons the chosen one replaced go into the store (the worst first).
+                old = sorted((e for e in carried() if e != preferred),
+                             key=lambda e: (types[e].dd + types[e].ad, e))
+                for eq_id in old:
+                    if extra <= 0:
+                        break
+                    stored = province.add_equipment(eq_id, min(extra, unit.equipment.get(eq_id, 0)))
+                    remove_stock(unit.equipment, eq_id, stored)
+                    extra -= stored
 
     # --- Organization -------------------------------------------------------
 

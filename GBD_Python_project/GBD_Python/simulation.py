@@ -3889,9 +3889,9 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 							or self._province_ammo_value(self._get_province_object(source)) <= 0):
 			self._debug(f"Logistics assignment rejected: source hub {source} has no ammo")
 			return None
-		if amount <= 0 and ammo <= 0 and (source not in self.logistics_hubs
-										  or not self._source_has_equipment(source, equipment)):
-			self._debug(f"Logistics assignment rejected: source hub {source} has no weapons")
+		if amount <= 0 and ammo <= 0 and not self._source_has_equipment(source, equipment):
+			# Weapons alone load wherever our buildings store them, a hub or not.
+			self._debug(f"Logistics assignment rejected: source {source} has no weapons")
 			return None
 
 		assignment = {

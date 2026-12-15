@@ -55,6 +55,7 @@ class LogisticsWindow:
         self._panel_cache: dict = {}
         self.open_button_rect: Optional[pygame.Rect] = None
         self.title_font = pygame.font.Font(None, max(26, graphics.ui_font.get_linesize() + 8))
+        self.message = None              # (ok, text) of the last order given here
 
     # --- State --------------------------------------------------------------
 
@@ -378,17 +379,54 @@ class LogisticsWindow:
             else:
                 color = theme.PANEL_TEXT
             incoming = "+" if manager._has_open_delivery_for_unit(unit.id) else ""
+            armed, men, short = self._armed(manager, unit)
             rows.append((
                 [None, str(rank + 1), getattr(unit, "name", unit.id), self._province_name(unit.location),
-                 f"{supply:,}/{carry:,}", f"{need:,}", ("-" if days is None else f"{days}d") + incoming],
-                [None, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, color, theme.PANEL_TEXT, color],
-                self._arrow_hook(manager, "unit", unit.id, ids, rank, len(units)),
+                 f"{supply:,}/{carry:,}", ("-" if days is None else f"{days}d") + incoming,
+                 "-" if men is None or armed >= men else f"{men - armed:,}", None],
+                [None, theme.PANEL_TEXT_DIM, theme.PANEL_TEXT, theme.PANEL_TEXT_DIM, color, color,
+                 WARN if short else theme.PANEL_TEXT, None],
+                self._unit_row_hook(manager, unit, ids, rank, len(units), short),
             ))
         w = area.width - 10
-        widths = [44, 24, int((w - 68) * 0.30), int((w - 68) * 0.22), int((w - 68) * 0.22), int((w - 68) * 0.12)]
+        widths = [44, 24, int((w - 68) * 0.25), int((w - 68) * 0.11), int((w - 68) * 0.20), int((w - 68) * 0.10),
+                  int((w - 68) * 0.18)]
         widths.append(w - sum(widths))
-        self._list(area, "units", ["", "#", "Unit", "Location", "Supply", "Need", "Lasts"], widths, rows,
-                   ["left", "right", "left", "left", "right", "right", "right"])
+        self._list(area, "units", ["", "#", "Unit", "Location", "Supply", "Days", "Unarmed", ""], widths, rows,
+                   ["left", "right", "left", "left", "right", "right", "right", "left"])
+
+    def _armed(self, manager, unit):
+        """(men armed, men, short of rifles or guns) for a unit that draws weapons, else (0, None, False)."""
+        combat = getattr(self.game.simulation, "combat", None)
+        if combat is None or not hasattr(manager, "_unit_shortfall"):
+            return 0, None, False
+        from combat import ARMED_TYPES
+        if getattr(unit, "type", None) not in ARMED_TYPES:
+            return 0, None, False
+        men = int(getattr(unit, "soldiers", 0) or 0)
+        return combat.armed_men(unit), men, bool(manager._unit_shortfall(unit))
+
+    def _unit_row_hook(self, manager, unit, ids, rank, total, short):
+        arrows = self._arrow_hook(manager, "unit", unit.id, ids, rank, total)
+
+        def hook(row_rect, cols):
+            arrows(row_rect, cols)
+            if short:
+                x, w = cols[-1]
+                self._button(pygame.Rect(x + 2, row_rect.top + 1, w - 4, row_rect.height - 2), "Arm",
+                             lambda: self.send_weapons(manager, unit), accent=ROW_ACCENT_UP)
+        return hook
+
+    def send_weapons(self, manager, unit) -> None:
+        """Order the best weapons we have for what the unit lacks (rifles first, then guns)."""
+        sim = self.game.simulation
+        with sim._state_lock:
+            result = (False, f"{unit.name} lacks nothing.")
+            for kind in sorted(manager._unit_shortfall(unit)):
+                result = manager.order_weapons(unit.id, kind)
+                if result[0]:
+                    break
+        self.message = result
 
     def _draw_provinces(self, area, manager):
         ids = self._player_provinces(manager)
@@ -516,7 +554,10 @@ class LogisticsWindow:
         title = self.title_font.render("Logistics", True, theme.PANEL_HEADER)
         screen.blit(title, (rect.left + 14, rect.top + 10))
         hint = "Higher in a list = served first when transport or stock runs short.  Wheel scrolls a list."
-        self._text(hint, (rect.left + 30 + title.get_width(), rect.top + 14), theme.PANEL_TEXT_DIM,
+        hint_color = theme.PANEL_TEXT_DIM
+        if self.message is not None:
+            hint, hint_color = self.message[1], (GOOD if self.message[0] else BAD)
+        self._text(hint, (rect.left + 30 + title.get_width(), rect.top + 14), hint_color,
                    width=rect.width - title.get_width() - 140)
         quit_rect = pygame.Rect(rect.right - 74, rect.top + 8, 62, title.get_height() + 4)
         self._button(quit_rect, "Close", self.close, accent=CANCEL_ACCENT)
