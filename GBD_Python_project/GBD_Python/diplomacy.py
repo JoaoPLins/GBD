@@ -22,7 +22,8 @@
 * A small nation at war can ask the major backing its side for arms. If the major's pressure
   is high enough it sends rifles and ammo, landed in a province on their shared border (or,
   with no border, by ship once shipping exists).
-* Treaties (access, basing rights, alliances, claims) are in treaties.py, mixed in here.
+* Treaties (access, basing rights, alliances, claims) are in treaties.py, regime change in
+  regimes.py, both mixed in here.
 * Every attempt (talks, offers, deals, interventions, arms requests) goes into history;
   the debug console's DIPLOLOG shows it.
 """
@@ -33,6 +34,7 @@ from events import Event, EventOption
 from politics import DEFAULT_POLITICS_JSON
 from savegame import Saveable
 from treaties import TreatyMixin
+from regimes import RegimeMixin
 
 MAJOR, MINOR = "major", "minor"
 
@@ -101,7 +103,7 @@ def _clip(value, low, high):
     return max(low, min(high, value))
 
 
-class DiplomacyManager(TreatyMixin, Saveable):
+class DiplomacyManager(RegimeMixin, TreatyMixin, Saveable):
     SAVE_KIND = "diplomacy"
 
     def save_key(self):
@@ -120,12 +122,14 @@ class DiplomacyManager(TreatyMixin, Saveable):
         self.shipments = []          # arms waiting for ships: (date, major, to, rifles, ammo)
         self.refusals = {}           # (war id, tag) -> times in a row the AI sued and found no deal
         self._treaty_state()         # pacts, claims, regard (treaties.py)
+        self._regime_state()         # regime change wars and the regimes they install (regimes.py)
 
     NOT_SAVED = {"base_relations": "static starting relations from diplomacy.json, read by every game"}
 
     def after_load(self, ctx=None):
         """A save from before treaties gets empty pacts and claims, and the starting claims."""
         self.load_treaties(start=not hasattr(self, "pacts"))
+        self._regime_state()
 
     def load(self, json_path=DEFAULT_POLITICS_JSON):
         self.load_treaties()
@@ -238,6 +242,7 @@ class DiplomacyManager(TreatyMixin, Saveable):
 
     def monthly_tick(self):
         self.treaties_month()
+        self.regimes_month()
         for entry in self.influence:
             entry["influence"] += (self.target_influence(entry) - entry["influence"]) * INFLUENCE_DRIFT
             entry["influence"] = _clip(entry["influence"], 0, 100)
@@ -797,7 +802,9 @@ class DiplomacyManager(TreatyMixin, Saveable):
             if war.kind == "civil":
                 text = self._civil_peace(war, winners, "amnesty" in terms, "power_sharing" in terms)
             else:
-                text = self._war_peace(war, winners, losers)
+                text = (self.regime_peace(war, winners) if war.kind == "regime" else None) \
+                    or self._war_peace(war, winners, losers)
+                self.regime_aims.pop(str(war.id), None)
             self._revert_occupations(war)
             war.active = False
             war.ended = self._date()

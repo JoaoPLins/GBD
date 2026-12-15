@@ -21,7 +21,7 @@ Type DEBUG on first; the other commands only work in debug mode.
     MINISTRY <key>   your faction takes a ministry now (war, navy, interior, economy, foreign)
     ELECTION [nation]   elect every house of a nation now
     RELATIONS [nation]   how each government regards that one (default: yours) and why, its
-                   pacts and claims, and what it would answer to each request
+                   pacts, claims and regimes, and what it would answer to each request
     MORALE [nation] [value]   a nation's morale; with a value, set all its units to it
     AIPEACE        every AI at war weighs peace now (it does so weekly)
     DIPLOLOG [n] [nation]   the last n diplomacy attempts (default 20): talks, offers,
@@ -358,6 +358,9 @@ class DebugConsole:
             self.write(f"    if {tag} asked: " + ", ".join(asks), DIM)
         for pact in d.pacts_of(tag):
             self.write(f"  pact: {pact['kind']} {pact['a']} from {pact['b']} since {pact['since'] or 'start'}")
+        for regime in d.regimes:
+            if tag in (regime["by"], regime["nation"]):
+                self.write(f"  regime in {regime['nation']}: " + d.regime_text(regime), DIM)
         for claim in d.claims:
             if tag in (claim["by"], d._root(getattr(self.sim.game_map.get_province_object_by_id(claim["province"]), "owner", None))):
                 self.write(f"  claim: {claim['by']} on {claim['province']} {claim.get('note', '')}")

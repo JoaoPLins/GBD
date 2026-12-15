@@ -12,12 +12,15 @@ propose it. A counter-offer to an AI's peace offer opens the talks with their te
 Picking another government shows Relations in place of the influence index (Influence tab to go
 back): how they regard us and why, the pacts between us, requests for military access, naval
 basing rights and an alliance (with the score they weigh against what each needs), the claims on
-their border provinces, and declaring war over our claims (treaties.py).
+their border provinces, declaring war over our claims (treaties.py), and a war for regime change:
+pick a faction of theirs to put in power (regimes.py); the regime it installs is shown with its
+stability and the garrison it needs.
 """
 import pygame
 
 import uiTheme as theme
 import diplomacy
+import regimes
 import treaties
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, BAD, WARN
 
@@ -47,6 +50,7 @@ class DiplomacyWindow(LogisticsWindow):
         self.aid_message = ""
         self.view = "relations"      # the top right box for another government: relations or influence
         self.treaty_message = ""
+        self.regime_pick = {}        # nation -> faction id picked for a regime change
 
     def simulation(self):
         return getattr(self.game, "simulation", None)
@@ -117,6 +121,24 @@ class DiplomacyWindow(LogisticsWindow):
 
     def press_claims(self, other):
         self._act(self.manager().press_claims, self.player_root(), other)
+
+    def regime_faction(self, other):
+        """The faction picked for a regime change in other (the first one until the player picks)."""
+        factions = self.manager().regime_factions(self.player_root(), other)
+        ids = [f.id for f in factions]
+        if self.regime_pick.get(other) not in ids:
+            self.regime_pick[other] = ids[0] if ids else None
+        return self.regime_pick[other], factions
+
+    def next_regime_faction(self, other, step=1):
+        picked, factions = self.regime_faction(other)
+        ids = [f.id for f in factions]
+        if ids:
+            self.regime_pick[other] = ids[(ids.index(picked) + step) % len(ids)]
+
+    def declare_regime_change(self, other):
+        picked, _ = self.regime_faction(other)
+        self._act(self.manager().declare_regime_change, self.player_root(), other, picked)
 
     def pick_war(self, war_id):
         self.war_id = war_id
@@ -367,6 +389,16 @@ class DiplomacyWindow(LogisticsWindow):
                          lambda k=kind, a=pact["a"], b=pact["b"]: self.end_pact(k, a, b), accent=CANCEL_ACCENT,
                          enabled=controls)
             y += line_h + 8
+        for regime in (manager.regime_of(other), manager.regime_of(mine)):
+            if regime is not None:
+                y += 6
+                self._text(manager.regime_text(regime) + ("" if regime["nation"] == other else " (in our country)"),
+                           (left.left, y), WARN, width=left.width)
+                y += line_h + 4
+
+        if self.simulation().politics.nation_politics(other) is not None:
+            self._draw_regime_row(pygame.Rect(left.left, left.bottom - 2 * line_h - 30, left.width, 2 * line_h + 30),
+                                  manager, mine, other)
 
         # Right: requests, claims and war.
         y = right.top
@@ -421,7 +453,7 @@ class DiplomacyWindow(LogisticsWindow):
         list_area = pygame.Rect(right.left, y, right.width, max(line_h * 2, right.bottom - y - war_h))
         self._list(list_area, "claims", ["Province", ""], widths, rows)
         label = "Declare war over our claims"
-        button = pygame.Rect(right.left, right.bottom - war_h + 6, font.size(label)[0] + 28, line_h + 6)
+        button = pygame.Rect(right.left, right.bottom - line_h - 6, font.size(label)[0] + 28, line_h + 6)
         self._button(button, label, lambda: self.press_claims(other), accent=CANCEL_ACCENT, enabled=war_ok)
         if not war_ok:
             self._text(war_why, (button.right + 10, button.top + 3), theme.PANEL_TEXT_DIM,
@@ -429,6 +461,32 @@ class DiplomacyWindow(LogisticsWindow):
         else:
             self._text(f"{treaties.WAR_AP} AP, {treaties.WAR_IP} IP", (button.right + 10, button.top + 3), BAD,
                        width=right.right - button.right - 10)
+
+    def _draw_regime_row(self, box, manager, mine, other):
+        """Regime change: < faction >, then the war button with why it can't be declared."""
+        font = self.graphics.ui_font
+        line_h = font.get_linesize()
+        politics = self.simulation().politics
+        picked, factions = self.regime_faction(other)
+        self._text("Regime change: put a faction of theirs in power", (box.left, box.top), theme.PANEL_HEADER,
+                   width=box.width)
+        row = pygame.Rect(box.left, box.top + line_h + 4, box.width, line_h + 6)
+        self._button(pygame.Rect(row.left, row.top, 26, row.height), "<", lambda: self.next_regime_faction(other, -1),
+                     accent=TAB_ACCENT, enabled=len(factions) > 1)
+        faction = politics.faction(picked) if picked is not None else None
+        name = f"{faction.name} ({politics.party_name(faction.party)})" if faction is not None else "Nobody to back"
+        width = min(260, row.width - 64)
+        self._text(name, (row.left + 30, row.top + 3), theme.PANEL_TEXT, width=width, align="center")
+        self._button(pygame.Rect(row.left + 34 + width, row.top, 26, row.height), ">",
+                     lambda: self.next_regime_faction(other, 1), accent=TAB_ACCENT, enabled=len(factions) > 1)
+        row = row.move(0, row.height + 6)
+        label = "War for regime change"
+        ok, why = manager.can_regime_change(mine, other, picked) if picked is not None else (False, "")
+        button = pygame.Rect(row.left, row.top, font.size(label)[0] + 28, row.height)
+        self._button(button, label, lambda: self.declare_regime_change(other), accent=CANCEL_ACCENT, enabled=ok)
+        note = why if not ok else f"{regimes.REGIME_AP} AP, {regimes.REGIME_IP} IP; then a garrison to hold it"
+        self._text(note, (button.right + 10, row.top + 3), theme.PANEL_TEXT_DIM if not ok else BAD,
+                   width=max(0, row.right - button.right - 10))
 
     @staticmethod
     def _regard_color(value):

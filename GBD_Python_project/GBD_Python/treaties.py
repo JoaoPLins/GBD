@@ -623,8 +623,8 @@ class TreatyMixin:
                 kept.append([mod[0], mod[1], mod[2], mod[3], mod[4] - 1])
         self.relation_mods = kept
         for pact in list(self.pacts):
-            if pact["kind"] == "alliance":
-                continue
+            if pact["kind"] == "alliance" or pact.get("regime"):
+                continue                    # a regime's garrison rights last as long as it does
             grantor = pact["b"]
             if self._root(self.sim.player_nation) == grantor and self.player_controls()[0]:
                 continue                    # the player decides for their own nation
