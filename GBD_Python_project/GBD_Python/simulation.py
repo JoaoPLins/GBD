@@ -29,6 +29,8 @@ from commanderInitiative import CommanderInitiativeMixin
 from commanderGraft import CommanderGraftMixin
 from coups import CoupsMixin
 from coupStrike import CoupStrikeMixin
+from junta import JuntaMixin
+from aiCoups import AiCoupsMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -89,7 +91,7 @@ REBEL_SUPPORT_TO_FLIP = 60
 VOLUNTEER_RATE = 0.003
 
 class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, CommanderInitiativeMixin,
-				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, threading.Thread, Saveable):
+				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, JuntaMixin, AiCoupsMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -277,6 +279,8 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 					self.monthly_provocations()
 					self.monthly_commanders()             # truces, graft (commanderInitiative, commanderGraft)
 					self.monthly_coup()                   # a plot's exposure (coups)
+					self.monthly_junta()                  # a coup government's support (junta)
+					self.monthly_ai_coups()               # the officers' own plots (aiCoups)
 					self.events.monthly_tick()
 					self.prisons.monthly_tick()
 					self.incursions.monthly_tick()
@@ -1755,6 +1759,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self._relieved_to_staff(unit, current)
 				self.politics.add_opinion_modifier(current, leader.id, "Relieved me of command", RELIEVED_OPINION, months=12)
 			self._hq_appoint(hq, leader, unit, pick)
+			self.commander_removed(current, by=leader)                  # a plotter may strike (aiCoups)
 			tag = self._get_root_nation_tag(hq.nation)
 			if players_man:
 				self.politics.add_log(tag, f"{self._person_name(leader)} defies you: your appointee {self._person_name(current)} "
@@ -2066,6 +2071,8 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self.politics.add_opinion_modifier(person, by.id, "Gave me a command", APPOINTED_OPINION, months=12)
 			angry = self._meddled(unit, by)
 		sick = self.report_sick(person, unit, sick_days, unwanted) if answer == "sick" else ""
+		if current is not None:
+			self.commander_removed(current, by=by)
 		if himself:
 			return True, f"You take command of {unit.name}.{self._meddle_note(angry)}"
 		return True, f"{person.name} {person.familyName} takes command of {unit.name}.{self._meddle_note(angry)}{sick}"
@@ -2094,6 +2101,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
 				self.politics.dismissal_backlash(current, by)
 			angry = self._meddled(unit, by)
+		self.commander_removed(current, by=by)
 		return True, f"{current.name} {current.familyName} is relieved of command.{self._meddle_note(angry)}"
 
 	def _relieved_to_staff(self, unit, person):

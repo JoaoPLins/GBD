@@ -322,6 +322,7 @@ class ElectionsMixin:
             self.hold_election(tag, house_key)
         politics.campaign_boost = {}
         politics.general_election = None
+        politics.interim = None              # the interim government hands over (junta.py)
         president = self.elect_president(tag)
         politics.campaigners = []
         return president

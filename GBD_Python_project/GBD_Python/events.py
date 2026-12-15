@@ -262,6 +262,10 @@ class EventManager(Saveable):
                 diplomacy.answer_call(war, spec["defender"], spec["ally"], bool(spec.get("join")))
         if effects.get("coup") and hasattr(self.simulation, "coup_event_choice"):
             self.simulation.coup_event_choice(effects["coup"])
+        spec = effects.get("ai_coup")
+        if spec and hasattr(self.simulation, "ai_coup_event_choice"):
+            ok, text = self.simulation.ai_coup_event_choice(spec[0], spec[1])
+            self.simulation.__dict__.setdefault("player_messages", []).append(text)
         spec = effects.get("arrest")
         prisons = getattr(self.simulation, "prisons", None)
         if spec and prisons is not None:

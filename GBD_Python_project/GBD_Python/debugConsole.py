@@ -237,6 +237,13 @@ class DebugConsole:
                 self.write(f"    {person.name} {person.familyName}: promised {state['members'][str(person.id)]}", LOG_COLOR)
         for row in sim.__dict__.get("coup_history", []):
             self.write(f"  {row[0]} {row[1]} {row[2]} coup: {row[3]} ({row[4]} conspirators)", LOG_COLOR)
+        for tag in sorted(sim.politics.nations):
+            kind, regime = sim.coup_regime(tag)
+            if kind is not None:
+                self.write(f"  {tag}: {kind} ({'yours' if regime.get('by_player') else 'not yours'}), "
+                           f"support {regime.get('support', 0):.0f}", LOG_COLOR)
+        for line in sim.ai_coups_summary():
+            self.write(f"  Officers' plot, {line}", LOG_COLOR)
 
     def cmd_schemes(self, args):
         sim = self.sim

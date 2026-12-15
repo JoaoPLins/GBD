@@ -219,9 +219,10 @@ class NationPolitics(Saveable):
     presidency: dict = field(default_factory=dict)      # term, next and last presidential election (elections.py)
     junta: object = None                                # {leader, members, since} after a long coup (coups.py)
     general_election: object = None                     # [year, month] of the election a short coup promised
+    interim: object = None                              # {leader, since, support, ...} until a short coup's election (junta.py)
 
     def after_load(self, ctx=None):
-        for name in ("junta", "general_election"):
+        for name in ("junta", "general_election", "interim"):
             if not hasattr(self, name):
                 setattr(self, name, None)
         for name, default in (("own_rolls", False), ("houses", {}), ("ministries", {}),

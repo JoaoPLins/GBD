@@ -2,7 +2,7 @@
 
 A list of what commanders can do on their own: the behaviours that are built, and the ones planned. Each entry says who does it, when, what it does, and its status.
 
-The code is in `GBD_Python_project/GBD_Python/`: `commanderSchemes.py` (orders, postings, provocations), `commanderInitiative.py` (glory, truces, political generals) `commanderGraft.py` (hoarding, selling, leaks, reports, requisitioning) and `coups.py` (the player's coup), plus `combat.py`, `incursions.py`, `navalCombat.py` and `navyCommand.py` where noted. Every roll uses its own seed, so a saved game plays on the same way.
+The code is in `GBD_Python_project/GBD_Python/`: `commanderSchemes.py` (orders, postings, provocations), `commanderInitiative.py` (glory, truces, political generals) `commanderGraft.py` (hoarding, selling, leaks, reports, requisitioning) `coups.py` (the player's coup), `aiCoups.py` (the officers' own coups) and `junta.py` (the coup government), plus `combat.py`, `incursions.py`, `navalCombat.py` and `navyCommand.py` where noted. Every roll uses its own seed, so a saved game plays on the same way.
 
 Status:
 - **Built**: in the game, and tested.
@@ -59,6 +59,8 @@ The debug console's `SCHEMES [nation]` lists what commanders are up to now.
 | 17 | **Inflated reports** | An opportunist commanding one of the player's units in a battle | The report gives our losses at 60% and the enemy's at 150%, and the Diplomacy window's war score counts the reported numbers. Thirty days later the truth comes out: the player is told, and the war minister and the commanders of the player's faction think 15 less of the liar ("Lied in the reports", a year). | Built |
 | 18 | **Political general** | A commander with 60 influence or more who wins a battle | Campaigns for their party (+4% at the next election, like a party leader) and gains 2 influence. Every third victory their faction asks the president for the War ministry, at half the player's chance; on success it takes it, from the player too. | Built |
 | 19 | **Joining a coup** | Any commander the player approaches (HQ window, Coup tab; only without the War ministry), see `coups.py` | Joins by loyalty to the state (low helps), opinion of the player and of the president, the goal (loyal, hard-working officers want a short coup with elections after, disloyal or idle ones a long coup and a junta), a promise (a promotion; a ministry, in a long coup), temper, the president's faction and how many have joined. A refusal is remembered and exposes the plot; a loyal one may denounce it. On the strike their units go over, and each unit under a unit that went over follows it by a chance (75% with no commander, else from the commander's loyalty, opinions, party and temper); a unit that stays loyal keeps the units under it. Where the capital is a port admirals and captains can join, and ships follow by their captains' chances. The coup's objectives (close the congress, money for the army, a purge, an amnesty, muzzling the press) weigh in each commander's chance. An HQ with no commander goes over whole, so the government keeps its HQs staffed. The coup wins on coup points (men, warship tons, places held in the capital; `coupStrike.py`), and past 30 points wavering commanders go over by themselves. | Built |
+| 19b | **Their own coup** | A commander under 40 loyalty (not of the president's faction) once tension, plus what a junta's support lacks of 35, passes 45; see `aiCoups.py` | Plots, recruits up to two commanders a month (under 55 loyalty) and grows exposed; strikes at 50 expected coup points or once desperate (70 exposure). Won (55 points), the leader heads a junta; failed, the plotters are arrested. A player in power is warned once it is known and may arrest them, relieve the ringleader or compromise; arrests and reliefs may make them strike at once. | Built |
+| 19c | **Moving against the player's plot** | The government, by the plot's exposure | Relieves and demotes the most suspect conspirator; the player may strike at once. | Built |
 | 20 | **War party** | An aggressive commander of the governing party, posted beside a neighbour their country claims land from | Stages incidents like behaviour 5 (20% a month). Regard falls both ways. After three in a year, against a neighbour that isn't a major and that their country outmatches 1.5 to 1, the government may (35%) press the claims (a war). Where the player holds diplomacy, the player is only told the war party calls for it. | Built |
 | 21 | **Fraternizing** | In a civil war, government commanders of the rising's party, or thinking 10 better of the rebel leader than of the president, in or beside rebel units | A local truce: orders to attack those rebels cost 20 trust, and the rebels' orders against them cost the same. Each month the truce holds while the rebels' war score is 10 or more, the unit may go over to them (25%). | Built |
 | 22 | **Requisitioning for themselves** | Aggressive commanders and opportunists under 60 loyalty, standing in their home province | 30% a month: they take up to 300 food from each estancia of an owner they dislike, unpaid, and spare their friends'. The owner loses its worth and holds it against the commander ("Requisitioned my goods", a year, not against the player). | Built |
@@ -69,7 +71,7 @@ The debug console's `SCHEMES [nation]` lists what commanders are up to now.
 
 | # | Behaviour | Who | What would happen |
 |---|---|---|---|
-| 19b | **Their own coup** | Generals with low loyalty to the state and high influence, when tension is high | They plot without the player, using the same plot as the player's (`coups.py`), and may sound the player out. |
+| 19d | **A coup that turns revolt** | The officers' failed coup with many men behind it | It becomes a civil war, as the player's does, instead of ending in arrests. |
 
 ## Ideas
 
@@ -81,6 +83,7 @@ The debug console's `SCHEMES [nation]` lists what commanders are up to now.
 
 ## Change log
 
+- 15 December 2026: the officers' own coups (19b) and the government moving against the player's plot (19c); the junta and its decisions (`junta.py`).
 - 15 December 2026: in a coup, units under an HQ that goes over follow it by a chance instead of all at once.
 - 15 December 2026: coups: the capital first, then the player sends units against its places; flipped ships form a task force.
 - 15 December 2026: coup objectives, captains in the plot, leaderless HQs, giving a plot up.

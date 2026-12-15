@@ -43,6 +43,7 @@ from coupStrike import COUP_HOURS, COUP_WIN
 COUP_AP = 1
 SHORT_ELECTION_MONTHS = 3
 COOLDOWN_MONTHS = 12
+JUNTA_SUPPORT = 60           # the officers' support for a new coup government (junta.py)
 PROMISES = {"none": ("No promise", 0), "promotion": ("A promotion", 15), "ministry": ("A ministry", 25)}
 GOALS = {"short": "Short coup: depose the government, then elections",
          "long": "Long coup: the coup group rules as a junta"}
@@ -786,7 +787,9 @@ class CoupsMixin:
 		if goal == "long":
 			leader = senior[0] if senior else self._faction_head(player)
 			state.junta = {"leader": leader.id if leader else 0, "members": [p.id for p in members],
-						   "since": [self.current_year, self.current_month]}
+						   "since": [self.current_year, self.current_month], "support": JUNTA_SUPPORT,
+						   "by_player": True, "used": {}}
+			state.interim = None
 			state.general_election = None
 			state.campaigners = []
 			state.balance = -90.0
@@ -795,6 +798,9 @@ class CoupsMixin:
 			leader = self._faction_head(player, exclude=old_head) or (senior[0] if senior else None)
 			state.junta = None
 			state.general_election = _date_after(self.current_year, self.current_month, SHORT_ELECTION_MONTHS)
+			state.interim = {"leader": leader.id if leader else 0, "members": [p.id for p in members],
+							 "since": [self.current_year, self.current_month], "support": JUNTA_SUPPORT,
+							 "by_player": True, "used": {}}
 			state.balance = -50.0
 			state.tension = min(100.0, state.tension + 15)
 		if leader is not None:
@@ -965,6 +971,12 @@ class CoupsMixin:
 	def coup_event_choice(self, choice):
 		state = self.coup_state()
 		if not state:
+			return
+		if choice == "wait":
+			return
+		if choice == "strike_early":
+			if state.get("phase") == "plotting":
+				self.fire_coup(force=True)
 			return
 		if choice == "strike":
 			state["phase"] = "plotting"
