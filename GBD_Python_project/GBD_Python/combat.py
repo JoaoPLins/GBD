@@ -1756,10 +1756,14 @@ class CombatManager(Saveable):
             if holders:
                 self.capture(battle.province_id, max(holders, key=lambda u: u.soldiers))
         lost_a, lost_b = battle.side_losses["a"], battle.side_losses["b"]
+        inflation = getattr(sim, "battle_report_inflation", None)       # commanderGraft: inflated reports
+        inflated = inflation(battle) if inflation is not None else {}
         for side in ("a", "b"):
             tag = battle.tags[side]
             enemy = battle.tags[battle.other(side)]
             ours, theirs = battle.side_losses[side], battle.side_losses[battle.other(side)]
+            if side in inflated:
+                ours, theirs = int(ours * inflated[side][0]), int(theirs * inflated[side][1])
             if battle.winner == side:
                 result = "won"
             elif battle.winner is None:
@@ -1770,4 +1774,7 @@ class CombatManager(Saveable):
                              f"we lost {ours}, they lost {theirs}.", public=True)
         self.finished.append(battle)
         del self.finished[:-50]
+        after = getattr(sim, "after_battle", None)           # commanders: glory, political generals
+        if after is not None:
+            after(battle)
         return lost_a, lost_b

@@ -2,7 +2,7 @@
 
 A list of what commanders can do on their own: the behaviours that are built, and the ones planned. Each entry says who does it, when, what it does, and its status.
 
-The code is in `GBD_Python_project/GBD_Python/commanderSchemes.py`, plus `combat.py`, `incursions.py`, `navalCombat.py` and `navyCommand.py` where noted. Every roll uses its own seed, so a saved game plays on the same way.
+The code is in `GBD_Python_project/GBD_Python/`: `commanderSchemes.py` (orders, postings, provocations), `commanderInitiative.py` (glory, truces, political generals) and `commanderGraft.py` (hoarding, selling, leaks, reports, requisitioning), plus `combat.py`, `incursions.py`, `navalCombat.py` and `navyCommand.py` where noted. Every roll uses its own seed, so a saved game plays on the same way.
 
 Status:
 - **Built**: in the game, and tested.
@@ -21,16 +21,20 @@ Trust decides how a commander answers the player's orders:
 | An attack (into enemy units or enemy land) | +15 | -15 | 0 | -5 |
 | Falling back (out of a province with enemies) | -15 | +10 | 0 | -5 |
 
-Two more modifiers apply to everyone:
+More modifiers apply to everyone:
 - Sent to attack men of their own party: -25.
 - Of another party than the player's: -10.
+- Sent to a fight where a commander they dislike (opinion under -30) is fighting: -30 (behaviour 12).
+- An order that would break a local truce with the rebels: -20 (behaviour 21).
 
 What each trust level means:
 - **50 or more:** obeys at once.
 - **20 to 50:** may stall.
 - **Under 20:** may lose the order or refuse it.
 
-The player's own unit, and a unit with no commander, always obey.
+The player's own unit, and a unit with no commander, always obey. The war AI's orders go through the same trust, against the war minister (behaviour 24).
+
+The debug console's `SCHEMES [nation]` lists what commanders are up to now.
 
 ## Built
 
@@ -46,25 +50,25 @@ The player's own unit, and a unit with no commander, always obey.
 | 8 | **Refusing internment** | A commander on neutral land who is asked to lay down arms | Decides by personality, morale and the odds. A refusal starts a border clash (`incursions.py`). | Built (earlier) |
 | 9 | **Disobeying at sea** | Naval captains | Aggressive captains fight on when told to break off. Defensive ones hang back, and opportunists run, when told to engage. The player is offered a court-martial afterwards (`navalCombat.py`). | Built (earlier) |
 | 10 | **Choosing a side in a rising** | Commanders and captains | They choose by opinion and loyalty. Ships go over only with the chief's cover, otherwise their crews mutiny (`politics.py`, `navyCommand.py`). | Built (earlier) |
+| 11 | **Glory hunting** | At war, an aggressive commander with ambition 60 or more (a seeded roll of their own, 0 to 100), whose unit stands ready beside an enemy force of half its men or fewer | Attacks it without orders (5% a day); the player is told. Winning there: +5 influence and the war minister's opinion +10 ("Won glory at X", a year). Losing: the minister's opinion -15 ("A reckless attack at X"). | Built |
+| 12 | **Leaving a rival to their fate** | A commander sent to a fight where a commander they dislike (opinion under -30) is fighting | -30 trust. When they stall, the reason is "in no hurry to help" the rival; setting out once the battle is over, the player hears they "will arrive after the battle". The war AI's orders stall the same way. | Built |
+| 13 | **Hoarding** | Defensive commanders, and opportunists under 50 loyalty | Their unit asks for supply with four days' worth left instead of two, and for six days' worth instead of three; and for ammo once a tenth of the load is spent instead of a quarter. The planner sends columns and trains to them first, so others can go short. | Built |
+| 14 | **Selling army goods** | Opportunists under 40 loyalty, in one of our provinces with a warehouse, army base or fort | 15% a month: up to 5% of the stored rifles (100 at most) and 10% of the province's supply (500 at most) vanish; half their worth goes to the commander's wealth. The player hears the stores came up short. Traced a quarter of the time: with the War ministry the player gets an event (arrest them or let it pass); otherwise the government arrests them. | Built |
+| 15 | **Leaking positions** | At war, a commander of the enemy's party (a rising's), or under 50 loyalty and thinking 20 better of the enemy's leader than of their own head of state | Every hour the enemy units in and beside their province see their unit and every friendly unit with it. Traced 15% a month ("the enemy always seems to know"), dealt with as for selling goods. | Built |
+| 16 | **Feigned illness** | A commander (not aggressive) the player appoints to a command they don't want: smaller than the one they hold, or more than 4 provinces from home, while their opinion of the player is under 20 | Half the time they report sick for 3 to 10 days: orders to the unit wait until they take it up. Under -30 opinion, half the time they ask to be excused and the appointment doesn't happen. | Built |
+| 17 | **Inflated reports** | An opportunist commanding one of the player's units in a battle | The report gives our losses at 60% and the enemy's at 150%, and the Diplomacy window's war score counts the reported numbers. Thirty days later the truth comes out: the player is told, and the war minister and the commanders of the player's faction think 15 less of the liar ("Lied in the reports", a year). | Built |
+| 18 | **Political general** | A commander with 60 influence or more who wins a battle | Campaigns for their party (+4% at the next election, like a party leader) and gains 2 influence. Every third victory their faction asks the president for the War ministry, at half the player's chance; on success it takes it, from the player too. | Built |
+| 20 | **War party** | An aggressive commander of the governing party, posted beside a neighbour their country claims land from | Stages incidents like behaviour 5 (20% a month). Regard falls both ways. After three in a year, against a neighbour that isn't a major and that their country outmatches 1.5 to 1, the government may (35%) press the claims (a war). Where the player holds diplomacy, the player is only told the war party calls for it. | Built |
+| 21 | **Fraternizing** | In a civil war, government commanders of the rising's party, or thinking 10 better of the rebel leader than of the president, in or beside rebel units | A local truce: orders to attack those rebels cost 20 trust, and the rebels' orders against them cost the same. Each month the truce holds while the rebels' war score is 10 or more, the unit may go over to them (25%). | Built |
+| 22 | **Requisitioning for themselves** | Aggressive commanders and opportunists under 60 loyalty, standing in their home province | 30% a month: they take up to 300 food from each estancia of an owner they dislike, unpaid, and spare their friends'. The owner loses its worth and holds it against the commander ("Requisitioned my goods", a year, not against the player). | Built |
+| 23 | **Ignoring a demobilization** | Aggressive commanders, and those of the faction that claims the War ministry (the army faction), with trust under 70 | 60% of the time they keep the men in the field for 7 to 21 days ("the men aren't paid yet"), then stand down. | Built |
+| 24 | **Stalling for the AI** | Every nation's commanders | The war AI's moves go through the same trust, against the war minister (or the Main HQ's commander; for rebels, party loyalty in place of loyalty). Under 40 the unit may sit the day out, and the AI asks again the next day. | Built |
 
 ## Planned
 
 | # | Behaviour | Who | What would happen |
 |---|---|---|---|
-| 11 | **Glory hunting** | Aggressive commanders with high ambition at war | Attacks a weak enemy next to them without orders, to win a promotion. A win gains influence, a loss costs opinion with the minister. |
-| 12 | **Leaving a rival to their fate** | A commander whose opinion of the commander of a unit fighting nearby is under -30 | Stalls any order to march to that rival's help, and helps late if at all ("arrived after the battle"). |
-| 13 | **Hoarding** | Defensive commanders, and opportunists with a private interest | Keeps more supply and ammo than they need and doesn't hand it on to columns. They ask for extra, and logistics see a false shortage. |
-| 14 | **Selling army goods** | Opportunists with low loyalty and wealth to gain | Supply or rifles "lost" from the stores turn up in the wealth of the commander or a merchant friend. A scandal if traced (lost opinion, an arrest). |
-| 15 | **Leaking positions** | A commander who sympathizes with the enemy's party | The enemy sees our units next to theirs for free (shared spotting). Traced by noticing that the enemy always knows. |
-| 16 | **Feigned illness** | A commander given a posting they don't want (a smaller command, or far from their home province) | Doesn't take it up for some days, or asks to be relieved. |
-| 17 | **Inflated reports** | Opportunists | Reports more enemy losses and fewer of their own. The player's war score display is off until the truth comes out, and then they lose opinion. |
-| 18 | **Political general** | A commander with high influence | Uses victories to campaign for their party (election support) or to ask for a ministry. The army becomes a path to the presidency. |
-| 19 | **Coup talk** | Generals with low loyalty to the state, when the bar is near parliament (+60 or more) and tension is high | Sound out other commanders. Enough of them, and a coup: the executive takes over, with the bar to -100. |
-| 20 | **Provoking a war that helps their own party** | Aggressive commanders whose party governs, with a claim on the neighbour | Provokes incidents so their government presses the claims. A war moves the bar toward the executive (25 at war) and so strengthens the government. |
-| 21 | **Fraternizing** | Commanders of a party that has a rising, posted near the rebels | Local truces: neither side attacks. They may lead their units over when the odds turn. |
-| 22 | **Requisitioning for themselves** | Commanders in their home province | Take supply from rival owners' estancias ("Requisitioned my goods" against the commander, not the player) and spare their friends'. |
-| 23 | **Ignoring a demobilization** | Aggressive commanders, or those whose faction gains from a standing army | Stall a demobilize order. "The men aren't paid yet" keeps them in the field. |
-| 24 | **Stalling and refusing for the AI** | Every nation's commanders | The war AI's orders go through the same trust (loyalty and opinion of the minister), so AI armies stall too. |
+| 19 | **Coup talk** | Generals with low loyalty to the state, when the bar is near parliament (+60 or more) and tension is high | To be built next as its own game mechanic (coups), not as a commander scheme. |
 
 ## Ideas
 
@@ -76,4 +80,5 @@ The player's own unit, and a unit with no commander, always obey.
 
 ## Change log
 
+- 15 December 2026: behaviours 11 to 18 and 20 to 24 built; 19 (coups) left for its own mechanic. Debug console `SCHEMES`.
 - 15 December 2026: trust; stalling, lost orders and refusal of the player's move orders; border provocations leading to a regime-change war; tracing provocateurs.

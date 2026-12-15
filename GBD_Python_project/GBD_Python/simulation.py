@@ -25,6 +25,8 @@ from troopMoves import TroopMovesMixin
 from startingOOB import build_starting_oob
 from commandRights import CommandRightsMixin
 from commanderSchemes import CommanderSchemesMixin
+from commanderInitiative import CommanderInitiativeMixin
+from commanderGraft import CommanderGraftMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -84,7 +86,8 @@ REBEL_SUPPORT_TO_FLIP = 60
 # Every month a rising holds a province, this share of the party's supporters there volunteers.
 VOLUNTEER_RATE = 0.003
 
-class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, threading.Thread, Saveable):
+class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, CommanderInitiativeMixin,
+				 CommanderGraftMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -256,6 +259,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, thr
 				self.current_day += 1
 				run_daily_province_tick = True
 				self.daily_player_posting()           # the Main HQ answers to the War ministry
+				self.daily_commanders()               # glory, truces, leaks, reports (commanderInitiative)
 				if self.current_day % 7 == 0:
 					self._weekly_hq_logistics()
 				if self.current_day > 30:
@@ -268,6 +272,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, thr
 					self._monthly_hq_commanders()
 					self.monthly_player_posting()
 					self.monthly_provocations()
+					self.monthly_commanders()             # truces, graft (commanderInitiative, commanderGraft)
 					self.events.monthly_tick()
 					self.prisons.monthly_tick()
 					self.incursions.monthly_tick()
@@ -313,6 +318,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, thr
 			with self._state_lock:
 				economy.hourly_tick()
 		self.Unit_spotting()
+		self.hourly_leaks()                       # commanders telling the enemy where we are
 		with self._state_lock:
 			self.combat.tick()
 		self.Unit_tick()
@@ -2015,6 +2021,9 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, thr
 		ok, why = self.can_command(person, unit)
 		if not ok:
 			return False, why
+		answer, sick_days, unwanted = self.posting_reluctance(person, unit, by)     # commanderSchemes
+		if answer == "excused":
+			return False, f"{person.name} {person.familyName} asks to be excused from {unit.name} ({unwanted})."
 		with self._state_lock:
 			ok, why = self._pay_for_command_change(by, self.dismissal_cost(unit) if current is not None else 0)
 			if not ok:
@@ -2033,7 +2042,8 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, thr
 			if by is not None:
 				self.politics.add_opinion_modifier(person, by.id, "Gave me a command", APPOINTED_OPINION, months=12)
 			angry = self._meddled(unit, by)
-		return True, f"{person.name} {person.familyName} takes command of {unit.name}.{self._meddle_note(angry)}"
+		sick = self.report_sick(person, unit, sick_days, unwanted) if answer == "sick" else ""
+		return True, f"{person.name} {person.familyName} takes command of {unit.name}.{self._meddle_note(angry)}{sick}"
 
 	def relieve_commander(self, unit_id, by=None):
 		unit = self._find_unit_by_id(unit_id)
@@ -2131,7 +2141,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, thr
 			by_home = {}
 			for unit in units:
 				by_home.setdefault(unit.home, []).append(unit)
-			marching = quartered = reserve = 0
+			marching = quartered = reserve = held = 0
 			for home, group in by_home.items():
 				staying = [u for u in self._all_units() if u.location == home and u.status == 2
 						   and u not in group]
@@ -2149,17 +2159,31 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, thr
 					else:
 						status = 0
 						reserve += 1
-					if unit.location == home:
-						self.demobilizing[unit.id] = status
-						self._demobilized_home(unit)
-					elif self.pathing(unit.id, home):
-						self.demobilizing[unit.id] = status
+					balk = self.demobilization_balk(unit)       # commanderSchemes: keeps the men in the field
+					if balk:
+						self.hold_demobilization(unit, status, balk)
+						held += 1
+						continue
+					if self._demobilize_one(unit, status):
 						marching += 1
 			militia = sum(1 for u in units if u.type == 6)
 			text = (f"{hq.name} stands down {len(units)} units ({militia} militia): {marching} march home, "
-					f"{quartered} quartered, {reserve} to reserve.")
+					f"{quartered} quartered, {reserve} to reserve."
+					+ (f" {held} commanders keep their men in the field for now." if held else ""))
 			self.politics.add_log(hq.nation, text)
 			return True, text
+
+	def _demobilize_one(self, unit, status):
+		"""The unit goes home to stand down with that status. True if it marches there."""
+		home = unit.home
+		if unit.location == home:
+			self.demobilizing[unit.id] = status
+			self._demobilized_home(unit)
+			return False
+		if self.pathing(unit.id, home):
+			self.demobilizing[unit.id] = status
+			return True
+		return False
 
 	def _demobilized_home(self, unit):
 		"""A demobilizing unit that reached home takes its peace-time status."""
@@ -4373,7 +4397,9 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 				continue
 			load = combat.ammo_load(unit)
 			short = load - int(getattr(unit, "ammo", 0) or 0)
-			if load <= 0 or short < load * self.AMMO_REQUEST_SHARE:
+			hoards = getattr(self.simulation, "hoards", None)
+			share = 0.1 if hoards is not None and hoards(unit) else self.AMMO_REQUEST_SHARE
+			if load <= 0 or short < load * share:
 				continue
 			province = self._get_province_object(unit.location)
 			if province is not None and self.simulation._get_root_nation_tag(getattr(province, "controller", None)) == root:
@@ -4615,13 +4641,19 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 			daily_consumption = max(0, int(entry[3] or 0))
 			projected_after_daily = max(0, int(entry[4] or 0))
 
-			if not self._is_low_supply(current_suply, daily_consumption, projected_after_daily):
-				continue
 			requesting_unit = self._get_unit(unit_id)
+			hoards = getattr(self.simulation, "hoards", None)
+			hoarding = bool(hoards(requesting_unit)) if hoards is not None and requesting_unit is not None else False
+			if hoarding:
+				# A hoarding commander asks sooner and for more (commanderGraft).
+				if not (daily_consumption > 0 and projected_after_daily < daily_consumption * 4):
+					continue
+			elif not self._is_low_supply(current_suply, daily_consumption, projected_after_daily):
+				continue
 			if requesting_unit is not None and getattr(requesting_unit, "type", None) == 4:
 				continue  # logistics units feed themselves at the hubs they load from
 
-			target_buffer = daily_consumption * 3
+			target_buffer = daily_consumption * (6 if hoarding else 3)
 			requested_amount = max(0, target_buffer - projected_after_daily)
 			if requested_amount <= 0:
 				continue

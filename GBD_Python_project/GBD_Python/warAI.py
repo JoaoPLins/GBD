@@ -353,6 +353,9 @@ class WarPlanner(Saveable):
     def _order(self, unit, want, avoid_enemy=False):
         if unit.location == want or self.destination(unit) == want:
             return False
+        heeded = getattr(self.sim, "ai_order_heeded", None)      # commanderSchemes: commanders may stall
+        if heeded is not None and not heeded(unit, want):
+            return False
         return bool(self.sim.pathing(unit.id, want, avoid_enemy=avoid_enemy))
 
     def raid_target(self, unit, enemies, claimed, reach, border):

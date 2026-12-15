@@ -529,7 +529,8 @@ class DiplomacyWindow(LogisticsWindow):
         war = next(w for w in wars if w.id == self.war_id)
         root = self.player_root()
         ours, theirs = war.sides_of(root)
-        score, parts = manager.war_score(war, ours)
+        reported = getattr(manager.sim, "reported_war_score", None)    # as the player's reports have it
+        score, parts = reported(war, ours) if reported is not None else manager.war_score(war, ours)
         y = area.top + line_h + 14
         self._text(f"{', '.join(ours)} against {', '.join(theirs)}  -  {manager.months_at_war(war)} months",
                    (area.left, y), theme.PANEL_TEXT)

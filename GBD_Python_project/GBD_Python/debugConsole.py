@@ -33,6 +33,9 @@ Type DEBUG on first; the other commands only work in debug mode.
     SHIPS [nation]  task forces and ships (default: yours): where, mission, crew, voyage, log
     INCURSIONS [n] [nation]   troops on neutral land now, border clashes, border guards,
                    pressure, interned men, and the last n incursions (default 20)
+    SCHEMES [nation]   what commanders are up to (default: everyone): stalled, lost and
+                   held orders, commanders off sick, glory attacks, truces, leaks, inflated
+                   reports, hoarders and the last border incidents
     CLEAR          clear the console
 """
 from gamePaths import WRITE_DIR
@@ -95,6 +98,7 @@ class DebugConsole:
             "MINISTRY": self.cmd_ministry,
             "ELECTION": self.cmd_election,
             "RELATIONS": self.cmd_relations,
+            "SCHEMES": self.cmd_schemes,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -209,6 +213,47 @@ class DebugConsole:
 
     def cmd_help(self, args):
         self.write(__doc__.split("\n\n", 2)[2].rstrip(), INFO)
+
+    def cmd_schemes(self, args):
+        sim = self.sim
+        tag = args[0].upper() if args else None
+        sim._schemes_state()
+        sim._initiative_state()
+        sim._graft_state()
+        person = lambda pid: sim.people_manager.get_person(pid)
+        name = lambda pid: (f"{person(pid).name} {person(pid).familyName}" if person(pid) is not None else "?")
+        unit_of = lambda uid: sim._find_unit_by_id(uid)
+        mine = lambda uid: unit_of(uid) is not None and (tag is None or sim._get_root_nation_tag(unit_of(uid).nation) == tag)
+        label = lambda uid: unit_of(uid).name if unit_of(uid) is not None else uid
+        hours = lambda tick: max(0, tick - sim.tick_count)
+        for uid, order in sorted(sim.stalled_orders.items()):
+            if mine(uid):
+                kind = "demobilization held" if order.get("kind") == "demobilize" else "stalled"
+                self.write(f"  {label(uid)}: {kind} by {name(order['commander'])}, {order['reason']} "
+                           f"({hours(order['due'])} h left)", LOG_COLOR)
+        for uid, order in sorted(sim.lost_orders.items()):
+            if mine(uid):
+                self.write(f"  {label(uid)}: order 'lost' by {name(order['commander'])}", LOG_COLOR)
+        for uid, absent in sorted(sim.absent_commanders.items()):
+            if mine(uid):
+                self.write(f"  {label(uid)}: {name(absent['person'])} {absent['why']} ({hours(absent['until'])} h)", LOG_COLOR)
+        for uid, glory in sorted(sim.glory_attacks.items()):
+            if mine(uid):
+                self.write(f"  {label(uid)}: {name(glory['person'])} attacks province {glory['target']} without orders", LOG_COLOR)
+        for uid, truce in sorted(sim.truces.items()):
+            if mine(uid):
+                self.write(f"  {label(uid)}: local truce with {truce['rebels']}", LOG_COLOR)
+        for uid, enemy in sorted(sim.leakers.items()):
+            if mine(uid):
+                self.write(f"  {label(uid)}: {name(unit_of(uid).leader_id)} leaks our positions to {enemy}", BAD)
+        for report in sim.inflated_reports:
+            self.write(f"  {report['battle']}: {name(report['person'])} reported {report['reported']} enemy losses "
+                       f"(really {report['real']})", LOG_COLOR)
+        hoarders = [u for u in sim._all_units() if mine(u.id) and sim.hoards(u)]
+        self.write(f"  Hoarders: {len(hoarders)}" + (": " + ", ".join(u.name for u in hoarders[:8]) if hoarders else ""), DIM)
+        for incident in sim.provocations[-8:]:
+            if tag is None or incident["nation"] == tag:
+                self.write(f"  Incident ({incident['kind']}) by {name(incident['by'])}: {incident['text']}", LOG_COLOR)
 
     def cmd_clear(self, args):
         self.lines = []
