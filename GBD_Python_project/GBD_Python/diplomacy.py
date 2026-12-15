@@ -22,6 +22,7 @@
 * A small nation at war can ask the major backing its side for arms. If the major's pressure
   is high enough it sends rifles and ammo, landed in a province on their shared border (or,
   with no border, by ship once shipping exists).
+* Treaties (access, basing rights, alliances, claims) are in treaties.py, mixed in here.
 * Every attempt (talks, offers, deals, interventions, arms requests) goes into history;
   the debug console's DIPLOLOG shows it.
 """
@@ -31,6 +32,7 @@ from pathlib import Path
 from events import Event, EventOption
 from politics import DEFAULT_POLITICS_JSON
 from savegame import Saveable
+from treaties import TreatyMixin
 
 MAJOR, MINOR = "major", "minor"
 
@@ -99,7 +101,7 @@ def _clip(value, low, high):
     return max(low, min(high, value))
 
 
-class DiplomacyManager(Saveable):
+class DiplomacyManager(TreatyMixin, Saveable):
     SAVE_KIND = "diplomacy"
 
     def save_key(self):
@@ -117,8 +119,16 @@ class DiplomacyManager(Saveable):
         self.aid_cooldown = {}       # root tag -> day it may ask for arms again
         self.shipments = []          # arms waiting for ships: (date, major, to, rifles, ammo)
         self.refusals = {}           # (war id, tag) -> times in a row the AI sued and found no deal
+        self._treaty_state()         # pacts, claims, regard (treaties.py)
+
+    NOT_SAVED = {"base_relations": "static starting relations from diplomacy.json, read by every game"}
+
+    def after_load(self, ctx=None):
+        """A save from before treaties gets empty pacts and claims, and the starting claims."""
+        self.load_treaties(start=not hasattr(self, "pacts"))
 
     def load(self, json_path=DEFAULT_POLITICS_JSON):
+        self.load_treaties()
         path = Path(json_path)
         if not path.exists():
             return self
@@ -227,6 +237,7 @@ class DiplomacyManager(Saveable):
         return sum(v for _, v in parts), parts
 
     def monthly_tick(self):
+        self.treaties_month()
         for entry in self.influence:
             entry["influence"] += (self.target_influence(entry) - entry["influence"]) * INFLUENCE_DRIFT
             entry["influence"] = _clip(entry["influence"], 0, 100)
@@ -241,6 +252,7 @@ class DiplomacyManager(Saveable):
             value, _ = self.pressure(entry)
             if value >= entry["threshold"]:
                 self.intervene(entry, war)
+        self.check_calls()
         if getattr(self.sim, "current_day", 1) % 7 == 0:
             self.weekly_tick()
 
@@ -972,6 +984,9 @@ class DiplomacyManager(Saveable):
             return "Everyone goes home: occupied provinces are handed back."
         win_roots = {self._root(t) for t in winners}
         lose_roots = {self._root(t) for t in losers}
+        if any(self.claims_by(w, on=l) for w in sorted(win_roots) for l in sorted(lose_roots)):
+            ceded = self.settle_claims(winners, losers)      # a war over claims: only the claims change hands
+            return f"{losers[0]} surrenders and cedes the {ceded} provinces claimed."
         ceded = 0
         for province in self.sim.game_map.provinceObjects:
             if province.iswater:

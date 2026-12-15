@@ -20,6 +20,8 @@ Type DEBUG on first; the other commands only work in debug mode.
     GOV [nation]   the legislature (seats by house, next elections) and the cabinet
     MINISTRY <key>   your faction takes a ministry now (war, navy, interior, economy, foreign)
     ELECTION [nation]   elect every house of a nation now
+    RELATIONS [nation]   how each government regards that one (default: yours) and why, its
+                   pacts and claims, and what it would answer to each request
     MORALE [nation] [value]   a nation's morale; with a value, set all its units to it
     AIPEACE        every AI at war weighs peace now (it does so weekly)
     DIPLOLOG [n] [nation]   the last n diplomacy attempts (default 20): talks, offers,
@@ -92,6 +94,7 @@ class DebugConsole:
             "GOV": self.cmd_gov,
             "MINISTRY": self.cmd_ministry,
             "ELECTION": self.cmd_election,
+            "RELATIONS": self.cmd_relations,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -335,6 +338,29 @@ class DebugConsole:
                 if minister is not None else "vacant"
             mine = " - yours" if politics.player_holds(spec["key"], tag) and politics.country_of(self.sim.player_nation) == tag else ""
             self.write(f"  {spec['name']}: {who}{mine}")
+
+    def cmd_relations(self, args):
+        d = self.sim.diplomacy
+        tag = d._root(args[0].upper()) if args else d._root(self.sim.player_nation)
+        if not d.can_deal_with(tag):
+            self.write("Not a government on the map.", BAD)
+            return
+        others = sorted(n.tag for n in self.sim.nation_manager.get_all_nations()
+                        if d.can_deal_with(n.tag) and n.tag != tag and n.type != "rebel")
+        self.write(f"{tag}: power {d.power(tag):.0f} (navy {d.naval_power(tag)} t)", GOOD)
+        for other in others:
+            why = ", ".join(f"{r} {v:+.0f}" for r, v in d.relation_breakdown(other, tag))
+            self.write(f"  {other} regards {tag} {d.relation(other, tag):+.0f}: {why or 'nothing'}")
+            asks = []
+            for kind in ("access", "basing", "alliance"):
+                score, need, _ = d.request_score(kind, tag, other)
+                asks.append(f"{kind} {score:+.0f}/{need}")
+            self.write(f"    if {tag} asked: " + ", ".join(asks), DIM)
+        for pact in d.pacts_of(tag):
+            self.write(f"  pact: {pact['kind']} {pact['a']} from {pact['b']} since {pact['since'] or 'start'}")
+        for claim in d.claims:
+            if tag in (claim["by"], d._root(getattr(self.sim.game_map.get_province_object_by_id(claim["province"]), "owner", None))):
+                self.write(f"  claim: {claim['by']} on {claim['province']} {claim.get('note', '')}")
 
     def cmd_ministry(self, args):
         if not args:

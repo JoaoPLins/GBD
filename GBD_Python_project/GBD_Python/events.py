@@ -78,6 +78,10 @@ def describe_effects(effects, faction_name=None):
                                 "starts a border clash",
                       "shelter": "Let them stay and leave in their own time"}.get(
             spec.get("choice"), "A border clash: our units fight them on our land, no land changes hands"))
+    spec = effects.get("ally_call")
+    if spec:
+        parts.append("Join the war on our ally's side" if spec.get("join")
+                     else "The alliance ends; our ally won't forget it")
     spec = effects.get("peace")
     if spec:
         parts.append("Peace: " + (spec.get("label") or ", ".join(t.replace("_", " ") for t in spec.get("terms", ()))
@@ -251,6 +255,11 @@ class EventManager(Saveable):
         incursions = getattr(self.simulation, "incursions", None)
         if spec and incursions is not None:
             incursions.resolve(spec["host"], spec["intruder"], spec["province"], spec["choice"])
+        spec = effects.get("ally_call")
+        if spec and diplomacy is not None and hasattr(diplomacy, "answer_call"):
+            war = next((w for w in self.simulation.wars if w.id == spec.get("war")), None)
+            if war is not None:
+                diplomacy.answer_call(war, spec["defender"], spec["ally"], bool(spec.get("join")))
         spec = effects.get("arrest")
         prisons = getattr(self.simulation, "prisons", None)
         if spec and prisons is not None:

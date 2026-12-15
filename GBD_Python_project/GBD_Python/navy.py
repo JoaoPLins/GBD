@@ -771,6 +771,11 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
                     return True
         return False
 
+    def _basing(self, nation, owner):
+        """Naval basing rights (or an alliance, treaties.py) in the owner's ports."""
+        diplomacy = getattr(self.sim, "diplomacy", None)
+        return diplomacy is not None and hasattr(diplomacy, "has_basing") and diplomacy.has_basing(nation, owner)
+
     def port_standing(self, nation, port):
         """What the port is to the nation's ships: HOME, ALLIED, FOREIGN (a visit in peace),
         NEUTRAL (a neutral port while the nation is at war) or ENEMY."""
@@ -779,7 +784,7 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
             return HOME
         if self.sim.at_war(nation, owner):
             return ENEMY
-        if self._allied(nation, owner):
+        if self._allied(nation, owner) or self._basing(nation, owner):
             return ALLIED
         return NEUTRAL if self._war_of(nation) is not None else FOREIGN
 

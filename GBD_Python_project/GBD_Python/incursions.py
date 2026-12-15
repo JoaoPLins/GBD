@@ -118,9 +118,14 @@ class IncursionManager(Saveable):
         host, root = self._root(getattr(province, "controller", None)), self._root(unit.nation)
         if not host or host == root or self._war_of(root) is None:
             return None
-        if self._at_real_war(host, root) or self._allied(host, root):
+        if self._at_real_war(host, root) or self._allied(host, root) or self._access(root, host):
             return None
         return host
+
+    def _access(self, guest, host):
+        """Military access (or an alliance, treaties.py): the guest's troops may cross the host's land."""
+        diplomacy = getattr(self.sim, "diplomacy", None)
+        return diplomacy is not None and hasattr(diplomacy, "has_access") and diplomacy.has_access(guest, host)
 
     def _at_real_war(self, a, b):
         for war in self.sim.wars:
@@ -136,7 +141,8 @@ class IncursionManager(Saveable):
         if not root or self._war_of(root) is None:
             return frozenset()
         sim = self.sim
-        key = (root, tuple(w.id for w in sim.wars if w.active), getattr(sim.game_map, "control_version", 0))
+        key = (root, tuple(w.id for w in sim.wars if w.active), getattr(sim.game_map, "control_version", 0),
+               getattr(getattr(sim, "diplomacy", None), "pact_version", 0))
         cache = self.__dict__.setdefault("_neutral_cache", {})
         if key not in cache:
             if len(cache) > 32:
@@ -149,7 +155,8 @@ class IncursionManager(Saveable):
                 if not host or host == root:
                     continue
                 if host not in neutral:
-                    neutral[host] = not self._at_real_war(host, root) and not self._allied(host, root)
+                    neutral[host] = (not self._at_real_war(host, root) and not self._allied(host, root)
+                                     and not self._access(root, host))
                 if neutral[host]:
                     land.add(province.province_id)
             cache[key] = frozenset(land)
