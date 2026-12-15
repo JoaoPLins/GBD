@@ -58,6 +58,7 @@ OUTSIDE_OPINION = -15        # what each navy-faction member thinks of the playe
 PROMOTE_IP_PER_RANK = 5      # a promotion costs this x the new rank (+1) in influence...
 OUTSIDE_PROMOTE_FACTOR = 4   # ...four times that while the navy isn't ours
 CHIEF_RANK = 4               # a navy's chief is at least a Commodore
+MINISTRY_CHIEF_RANK = 2      # the Navy ministry may name a Commander chief (promoted Commodore)
 APPOINTED_OPINION = 10
 RELIEVED_OPINION = -20
 MEDDLE_REASON = "Meddled in the navy"
@@ -298,10 +299,20 @@ class NavyCommandMixin:
                 and p.Personality != 0 and self._free_to_move(p, ship.location)]
 
     def admiral_candidates(self, hq):
-        needed = CHIEF_RANK if self.chief_hq(hq.nation) is hq else CHIEF_RANK - 1
+        needed = self.admiral_rank_needed(hq)
         return [p for rank, people in self.naval_officers(hq.nation) if rank is not None for p in people
                 if p.id != hq.admiral_id and int(getattr(p, "navy_rank", 0) or 0) >= needed
                 and p.Personality != 0 and self._free_to_move(p, None)]
+
+    def admiral_rank_needed(self, hq):
+        """The naval rank that can lead the HQ. The chief's HQ needs a Commodore, but the Navy
+        ministry names a chief from Commanders up and promotes them (MINISTRY_CHIEF_RANK)."""
+        if self.chief_hq(hq.nation) is not hq:
+            return CHIEF_RANK - 1
+        if self._root(hq.nation) == self._root(getattr(self.sim, "player_nation", None)) \
+                and self.player_holds_navy_ministry():
+            return MINISTRY_CHIEF_RANK
+        return CHIEF_RANK
 
     def _free_to_move(self, person, port):
         """Not aboard a ship at sea or in a battle (a captain in port elsewhere can be sent for), nor
@@ -359,6 +370,10 @@ class NavyCommandMixin:
             self._unpost(person)
             if current is not None:
                 self._unpost(current)
+            promoted = (kind == "admiral" and self.chief_hq(place.nation) is place
+                        and int(getattr(person, "navy_rank", 0) or 0) < CHIEF_RANK)
+            if promoted:
+                person.navy_rank = CHIEF_RANK          # the ministry names its chief a Commodore
             self._put(person, kind, place)
             if current is not None:
                 if old[0] is not None:
@@ -372,6 +387,8 @@ class NavyCommandMixin:
             angry = self._navy_backlash(by, force=ousts_chief) if by is not None else 0
         where = f"the {place.name}"
         text = f"{self.person_name(person.id)} takes command of {where}."
+        if promoted:
+            text = f"Promoted {rank_name(CHIEF_RANK)}, " + text
         if current is not None:
             text += f" {self.person_name(current.id)} " + (
                 f"goes to {self._post_label(current)}." if old[0] is not None else "goes ashore.")

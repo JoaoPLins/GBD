@@ -537,7 +537,8 @@ class HQWindow(LogisticsWindow):
         rows = []
         needed = sim.required_rank(unit)
         dismiss_ip = sim.dismissal_cost(unit) if getattr(unit, "leader_id", 0) else 0
-        candidates = sorted(sim.commander_candidates(unit), key=lambda p: ((p.rank or 0) < needed, -self._army_key(p), p.familyName))
+        candidates = sorted(sim.commander_candidates(unit, include_player=True),
+                            key=lambda p: (p.Personality != 0, (p.rank or 0) < needed, -self._army_key(p), p.familyName))
         for person in candidates[:200]:
             ranked = (person.rank or 0) >= needed
             fac_label, fac_color = self._fac(person)
@@ -555,7 +556,7 @@ class HQWindow(LogisticsWindow):
                     self._button(button, f"Promote {cost}", lambda: self.promote(person.id), accent=MOVE_ACCENT,
                                  enabled=can)
 
-            officer = " (officer here)" if person.Unit == unit.id else ""
+            officer = " (you)" if person.Personality == 0 else " (officer here)" if person.Unit == unit.id else ""
             rows.append(([None, f"{person.name} {person.familyName}{officer}", rank_short(person.rank),
                           fac_label,
                           self._army(person), self._view(person, person.loyalty, "loyalty"), opinion_text],
