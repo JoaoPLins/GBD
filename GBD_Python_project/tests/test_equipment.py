@@ -202,3 +202,19 @@ def test_artillery_takes_guns_and_nobody_draws_from_enemy_stores(sim):
     intruder = _raised(sim, "URU", 94, 200)
     sim.combat.arm_units()
     assert intruder.equipment == {}
+
+
+def test_militia_draw_rifles_from_their_province_after_the_army(sim):
+    ba = sim.game_map.get_province_object_by_id(94)
+    guard = next(u for u in sim._all_units() if u.location == 94 and u.type == 6)
+    guard.equipment = {}
+    for built in ba.buildings:
+        built.equipment.clear()
+    army = next(u for u in sim._all_units() if u.nation == "ARG" and u.type == 1)
+    army.location, army.equipment = 94, {}
+    ba.add_equipment(14, army.soldiers + 100)          # rifles for the army and 100 more
+    sim.combat.arm_units()
+    assert sim.combat.armed_men(army) == army.soldiers   # the army draws first
+    assert sim.combat.armed_men(guard) == 100
+    manager = next(m for m in sim.logistic_man if m.nation == "ARG")
+    assert all(r["unit_id"] != guard.id for r in manager._generate_equipment_requests())

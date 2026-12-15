@@ -23,7 +23,7 @@ train or column assignment dict) carries:
 and the carrier holds them in equipment_cargo {equipment id: pieces}. They share the room of
 ammo (a train's ammoCapacity) or of everything (a column's logistics_value), by WEIGHT.
 """
-from combat import ARMED_TYPES, MEN_PER_GUN, WEAPON_KINDS, preferred_weapon, weapon_kind, weapons_needed
+from combat import ARMED_TYPES, MEN_PER_GUN, MILITIA_TYPE, WEAPON_KINDS, preferred_weapon, weapon_kind, weapons_needed
 from equipment import add_stock, remove_stock
 
 KINDS = WEAPON_KINDS
@@ -110,7 +110,7 @@ class EquipmentLogisticsMixin:
 		return wants
 
 	def _unit_shortfall(self, unit):
-		"""{kind: pieces the unit lacks} for infantry, cavalry and artillery."""
+		"""{kind: pieces the unit lacks} for infantry, cavalry, artillery and militia."""
 		combat = getattr(self.simulation, "combat", None)
 		if combat is None or getattr(unit, "type", None) not in ARMED_TYPES or not combat.can_fight(unit):
 			return {}
@@ -240,7 +240,7 @@ class EquipmentLogisticsMixin:
 		for unit in self._iter_nation_units() or []:
 			if unit.location == province_id and self._unit_shortfall(unit).get(kind, 0) > 0:
 				units.append(unit)
-		return sorted(units, key=lambda u: str(u.id))
+		return sorted(units, key=lambda u: (u.type == MILITIA_TYPE, str(u.id)))     # the army first
 
 	def _stow_leftover_equipment(self, carrier, province):
 		"""Weapons left aboard from an earlier order go into the store where the carrier works."""
@@ -319,6 +319,8 @@ class EquipmentLogisticsMixin:
 		root = self.simulation._get_root_nation_tag(self.nation)
 		requests = []
 		for unit in self._iter_nation_units() or []:
+			if getattr(unit, "type", None) == MILITIA_TYPE:
+				continue                      # militia get weapons the player sends (order_weapons)
 			wants = self._unit_wants(unit)
 			if not wants:
 				continue
@@ -426,8 +428,8 @@ class EquipmentLogisticsMixin:
 		held = self._province_kind_stock(province, kind)
 		if held <= 0:
 			return 0
-		lacking = sum(self._unit_shortfall(u).get(self._key_kind(kind), 0)
-					  for u in self._units_short_at(province_id, self._key_kind(kind)))
+		lacking = sum(self._unit_shortfall(u).get(self._key_kind(kind), 0)      # militia hold nothing back
+					  for u in self._units_short_at(province_id, self._key_kind(kind)) if u.type != MILITIA_TYPE)
 		return max(0, held - lacking)
 
 	def _plan_hub_equipment(self, hub_short):

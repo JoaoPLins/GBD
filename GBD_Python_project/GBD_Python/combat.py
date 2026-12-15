@@ -48,9 +48,11 @@ PRISONER = "POW"          # person.Unit of a captured commander or officer
 
 # Units that never pick a fight: logistics columns and HQs only ever defend.
 NON_COMBAT_TYPES = (4, 5)
-# Units that draw weapons from the stores where they stand (arm_units): infantry, cavalry and
-# artillery. Militia fight with what they own; columns and HQs don't need them.
-ARMED_TYPES = (1, 2, 3)
+# Units that draw weapons from the stores where they stand (arm_units): infantry, cavalry,
+# artillery and militia (militia after the rest; the logistics only bring them weapons the player
+# sends). Columns and HQs don't need them.
+ARMED_TYPES = (1, 2, 3, 6)
+MILITIA_TYPE = 6
 SMALL_ARMS_TYPES = (1, 4)  # rifles and pistols: one a man (machine guns are crewed)
 MEN_PER_GUN = 80           # an artillery unit wants a gun for this many men
 ARTILLERY_TYPE = 3        # equipment type of guns (equipment.csv)
@@ -387,13 +389,15 @@ class CombatManager(Saveable):
         return min(int(getattr(unit, "soldiers", 0) or 0), carried)
 
     def arm_units(self):
-        """Once a day infantry, cavalry and artillery draw what they lack from the stores of the
+        """Once a day infantry, cavalry, artillery and then militia draw what they lack from the stores of the
         own province they stand in: the best rifles first (a private works bills the army), and
         for artillery a gun for every MEN_PER_GUN men. A raised unit is armed this way, at home
         or wherever the weapons are (bought abroad, made, or left in a depot). A unit with a
         chosen weapon (unit.preferred_equipment) takes it up where it is stored and leaves the
         weapons it replaces in the store."""
-        for unit in self.sim._all_units():
+        units = self.sim._all_units()
+        for unit in [u for u in units if getattr(u, "type", None) != MILITIA_TYPE] + \
+                [u for u in units if getattr(u, "type", None) == MILITIA_TYPE]:     # the army first
             self.arm_unit(unit)
 
     def choose_weapon(self, unit, equipment_id):
