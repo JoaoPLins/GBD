@@ -90,7 +90,7 @@ Crusader Kings style characters with a Hearts of Iron IV balance of power betwee
 - Argentina: PAN (Roca, the president; Roquistas and Pellegrini's Modernistas), the UCR (Yrigoyen; abstains and may rise as the Radical Revolution) and the Socialists (Juan B. Justo). Its people's parties are rolled on their own seeds (`own_rolls`).
 - Parties hold factions (for example the Colorados' army faction, where the player starts, and the navy's small Marina).  Every person belongs to a party and a faction.
 - Opinions between characters are a sum of visible reasons plus modifiers that fade. Loyalty to the state and to the party drift with the politics.
-- Past the revolt threshold the opposition leader of a party with a rising (`rebel_tag`) may rise: a rebel nation is created, commanders choose sides by opinion and loyalty, provinces the party holds go over, volunteers rise. The player follows their party.
+- Past the revolt threshold the opposition leader of a party with a rising (`rebel_tag`) may rise: a rebel nation is created, commanders choose sides by opinion and loyalty, provinces the party holds go over, volunteers rise. The player follows their party. However the rising ends, the trains it captured and the ships that went over to it go back to the nation (`diplomacy._return_rebel_vehicles`), their orders cancelled.
 - People window: the player approaches, talks to, converts and recruits characters.
 - Debug console: `GOV [nation]` (houses and cabinet), `MINISTRY <key>` (your faction takes it), `ELECTION [nation]` (elect its houses now).
 

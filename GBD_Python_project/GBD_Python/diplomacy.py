@@ -962,11 +962,35 @@ class DiplomacyManager(RegimeMixin, TreatyMixin, Saveable):
                 text = "The rising ends."
         for province in rebel_provinces:
             sim.game_map.set_province_controller(province.province_id, nation)
+        self._return_rebel_vehicles(rebels, nation)
         if state is not None:
             state.civil_war = None
         if sim.player_nation == rebels:
             sim.set_player_nation(nation, message="The rising is over: you serve the government again.")
         return text
+
+    def _return_rebel_vehicles(self, rebels, nation):
+        """However a rising ends, the trains it took and the ships that went over (or were taken
+        as prizes) go back to the nation, with no orders."""
+        sim = self.sim
+        combat = getattr(sim, "combat", None)
+        for train_id in sorted(getattr(sim, "trains", {}), key=str):
+            train = sim.trains[train_id]
+            if getattr(train, "nation", None) != rebels:
+                continue
+            if combat is not None:
+                combat.hand_over_train(train, nation)
+            else:
+                train.nation = nation
+        navy = getattr(sim, "navy", None)
+        if navy is None:
+            return
+        for tf in sorted(navy.task_forces.values(), key=lambda t: t.number):
+            if tf.nation == rebels:
+                tf.nation = nation
+        for ship in sorted(navy.ships.values(), key=lambda s: str(s.id)):
+            if ship.nation == rebels:
+                ship.nation = nation
 
     def _free_held_by(self, captor, nation_tag, war):
         """Everyone captor holds from the other side of the war goes free (to nation_tag's staff)."""

@@ -1568,8 +1568,20 @@ class CombatManager(Saveable):
             self.take_train(train, captor)
 
     def take_train(self, train, captor):
-        sim = self.sim
         old = train.nation
+        train_id = str(train.id)
+        self.hand_over_train(train, captor)
+        war_id = self._war_for(captor, old)
+        self.war_stats[war_id]["trains"][self._root(captor)] += 1
+        name = self._province_name(train.location)
+        cargo = f" with {int(train.suply)} supply and {int(train.ammo)} ammo" if (train.suply or train.ammo) else ""
+        self.report(captor, f"Train {train_id} captured at {name}{cargo}.", public=True)
+        self.report(old, f"Train {train_id} lost to {captor} at {name}{cargo}.", public=True)
+
+    def hand_over_train(self, train, nation_tag):
+        """The train changes hands (captured, or back to the government when a rising ends): its
+        orders and journey are cancelled and the new owner's logistics take it on, automatic."""
+        sim = self.sim
         train_id = str(train.id)
         for manager in getattr(sim, "logistic_man", []):
             manager._cancel_open_assignments_for(manager.manual_train_assignments, "train_id", train_id, "captured")
@@ -1583,21 +1595,15 @@ class CombatManager(Saveable):
             idx = sim._find_train_timer_index(train_id)
             if idx is not None:
                 del sim.train_moviment_time[idx]
-        train.nation = captor
+        train.nation = nation_tag
         train.route = []
         train.status = 0
         train.manual_order = False
         train.automatic = True
-        for tag in sim._get_nation_family_tags(captor):
+        for tag in sim._get_nation_family_tags(nation_tag):
             manager = sim._get_logistics_manager(tag)
             if manager is not None:
                 manager.add_train(train_id, train.location)
-        war_id = self._war_for(captor, old)
-        self.war_stats[war_id]["trains"][self._root(captor)] += 1
-        name = self._province_name(train.location)
-        cargo = f" with {int(train.suply)} supply and {int(train.ammo)} ammo" if (train.suply or train.ammo) else ""
-        self.report(captor, f"Train {train_id} captured at {name}{cargo}.", public=True)
-        self.report(old, f"Train {train_id} lost to {captor} at {name}{cargo}.", public=True)
 
     def _apply(self, battle, deaths, shelled, fought=False):
         sim = self.sim

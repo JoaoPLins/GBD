@@ -325,3 +325,17 @@ def test_a_winner_always_takes_the_unconditional_surrender_of_a_beaten_side(sim,
     monkeypatch.setattr(d, "war_score", lambda w, side: (-90 if "URU" in side else 90, []))
     assert d.deal(war, "URU", ["we_surrender"])[0]
     assert not d.deal(war, "URU", ["we_surrender", "amnesty"])[0]     # conditions can still be refused
+
+
+def test_trains_and_ships_the_rising_took_go_back_when_it_ends(sim):
+    war = rising(sim)
+    train = next(iter(sorted(sim.trains.values(), key=lambda t: str(t.id))))
+    quiet(sim.combat.take_train, train, "BLA")
+    assert train.nation == "BLA"
+    ship = next(s for s in sorted(sim.navy.ships.values(), key=lambda s: s.id) if s.nation == "URU" and not s.civilian)
+    ship.nation = "BLA"
+    quiet(sim.diplomacy.make_peace, war, "URU", ["enemy_surrenders", "amnesty"])
+    assert train.nation == "URU" and ship.nation == "URU"
+    managers = {m.nation: m for m in sim.logistic_man}
+    assert str(train.id) in managers["URU"].trains
+    assert str(train.id) not in getattr(managers.get("BLA"), "trains", [])
