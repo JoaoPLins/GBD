@@ -303,7 +303,8 @@ class Ship(Saveable):
         return max(0, self.troopCapacity - self.current_crew - self.troops)
 
     def cargo_room(self):
-        return max(0, self.cargocapacity - self.cargo - self.ammo)
+        """Tons free in the hold: capacity less supply, ammo and weapons (equipmentLogistics)."""
+        return max(0, self.cargocapacity - self.cargo - self.ammo - getattr(self, "weapons_tons", 0))
 
     def can_sail(self):
         return self.current_crew >= self.neededCrew and self.status != INTERNED

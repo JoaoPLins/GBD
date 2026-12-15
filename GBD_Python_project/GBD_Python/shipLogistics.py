@@ -81,7 +81,7 @@ class ShipLogisticsMixin:
 	# --- Orders --------------------------------------------------------------------------
 
 	def create_ship_supply_assignment(self, tf_id, source_province_id, destination_province_id, amount,
-									  created_by="planner", ammo=0):
+									  created_by="planner", ammo=0, equipment=None):
 		"""A cargo task force carries supply (amount) and ammo from one port to another. The
 		planner may use only automatic task forces; a player order takes it off the planner."""
 		navy = self._navy()
@@ -108,7 +108,10 @@ class ShipLogisticsMixin:
 		room = navy.cargo_room_points(tf)
 		amount = min(max(0, int(amount or 0)), room)
 		ammo = min(max(0, int(ammo or 0)), room - amount)
-		if amount <= 0 and ammo <= 0:
+		equipment = self._clean_equipment_request(equipment)
+		if equipment and (room - amount - ammo <= 0 or not self._source_has_equipment(source, equipment)):
+			equipment = {}
+		if amount <= 0 and ammo <= 0 and not equipment:
 			self._debug(f"Ship order rejected: nothing to carry or no room on {tf.name}")
 			return None
 		if created_by == "player":
@@ -127,6 +130,9 @@ class ShipLogisticsMixin:
 			"ammo_target": ammo,
 			"ammo_loaded": 0,
 			"ammo_delivered": 0,
+			"equipment_target": equipment,
+			"equipment_loaded": {},
+			"equipment_delivered": {},
 			"wait_hours": 0,
 			"phase": "to_source",
 			"status": "planned",
@@ -311,6 +317,37 @@ class ShipLogisticsMixin:
 		for assignment in self._ship_orders():
 			if self._assignment_is_open(assignment):
 				self._execute_single_ship_assignment_tick(assignment)
+		self._land_leftover_cargo()
+
+	def _land_leftover_cargo(self):
+		"""An automatic cargo task force lying in a home port with no order lands what is
+		left in its holds (a voyage that failed): supply, ammo and weapons go into the port,
+		so the ship is free for the next order."""
+		navy = self._navy()
+		if navy is None:
+			return
+		for tf in self.cargo_task_forces():
+			if not getattr(tf, "automatic", True) or tf.route or tf.cargo_mode:
+				continue
+			if tf.status not in naval.IN_PORT or navy.port_standing(tf.nation, tf.location) != naval.HOME:
+				continue
+			if self.ship_order_of(tf.id) is not None:
+				continue
+			province = self._get_province_object(tf.location)
+			if province is None:
+				continue
+			budget = navy.handling_tons(tf)
+			for what in ("ammo", "supply"):
+				held = navy.cargo_points(tf, what)
+				if held <= 0 or budget <= 0:
+					continue
+				points, used = navy.unload_cargo(tf, what, held, budget)
+				if what == "ammo":
+					province.add_ammo(points)
+				else:
+					province.add_suply(points)
+				budget -= used
+			self._tf_stow_leftover_equipment(tf, province)
 
 	def _fail_ship_order(self, assignment, reason):
 		assignment["status"] = "failed"
@@ -322,6 +359,8 @@ class ShipLogisticsMixin:
 		navy = self._navy()
 		if tf.route and tf.route[-1] == port:
 			return True
+		if navy.in_battle(tf):
+			return True                          # it sails on once the battle is over
 		if not navy.order_move(tf.id, port):
 			self._fail_ship_order(assignment, navy.refusal or "no-way-by-water")
 			return False
@@ -355,6 +394,10 @@ class ShipLogisticsMixin:
 				self._fail_ship_order(assignment, "source-missing")
 				return
 			moved = 0
+			self._tf_stow_leftover_equipment(tf, province)
+			used, pieces = self._tf_load_equipment(tf, province, assignment, budget)
+			budget -= used
+			moved += pieces
 			for what, target_key, done_key in (("ammo", "ammo_target", "ammo_loaded"),
 											   ("supply", "target_amount", "loaded_amount")):
 				want = assignment[target_key] - assignment[done_key]
@@ -370,17 +413,20 @@ class ShipLogisticsMixin:
 				budget -= used
 				moved += points
 			left = (assignment["target_amount"] - assignment["loaded_amount"]
-					+ assignment["ammo_target"] - assignment["ammo_loaded"])
+					+ assignment["ammo_target"] - assignment["ammo_loaded"]
+					+ sum((assignment.get("equipment_target") or {}).values()))
 			if left > 0 and moved <= 0:
 				assignment["wait_hours"] = assignment.get("wait_hours", 0) + 1
 				if assignment["wait_hours"] < SHIP_WAIT_HOURS:
 					return
-				if assignment["loaded_amount"] + assignment["ammo_loaded"] <= 0:
+				if (assignment["loaded_amount"] + assignment["ammo_loaded"] <= 0
+						and not any((assignment.get("equipment_loaded") or {}).values())):
 					self._fail_ship_order(assignment, "nothing-to-load")
 					return
 				left = 0                         # go with what it has
 				assignment["target_amount"] = assignment["loaded_amount"]
 				assignment["ammo_target"] = assignment["ammo_loaded"]
+				assignment["equipment_target"] = {}
 			if left > 0:
 				return
 			assignment["phase"] = phase = "to_destination"
@@ -398,6 +444,7 @@ class ShipLogisticsMixin:
 				self._fail_ship_order(assignment, "destination-missing")
 				return
 			budget = navy.handling_tons(tf)
+			self._tf_unload_equipment(tf, province, assignment)     # into the port's stores
 			for what, done_key in (("ammo", "ammo_delivered"), ("supply", "delivered_amount")):
 				if budget <= 0:
 					break

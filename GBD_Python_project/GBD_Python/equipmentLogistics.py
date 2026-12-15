@@ -72,11 +72,17 @@ class EquipmentLogisticsMixin:
 			return 0
 		return sum(n for e, n in province.equipment.items() if n > 0 and self._matches(e, key))
 
+	def _our_province_ids(self):
+		"""Every province we hold now, occupied land included."""
+		served = set(self.served_nation_tags())
+		return sorted(p.province_id for p in getattr(self.simulation.game_map, "provinceObjects", [])
+					  if getattr(p, "controller", None) in served)
+
 	def _our_stock(self, key):
 		"""Pieces of a key stored anywhere in the land we plan for."""
 		served = self.served_nation_tags()
 		total = 0
-		for province_id, _, _ in self.provinces:
+		for province_id in self._our_province_ids():
 			province = self._get_province_object(province_id)
 			if province is not None and getattr(province, "controller", None) in served:
 				total += self._province_kind_stock(province, key)
@@ -266,7 +272,7 @@ class EquipmentLogisticsMixin:
 		"""Provinces a column can load a key at: our hubs and every province of ours whose
 		buildings store it (less what our units there still lack)."""
 		sources = set(self.logistics_hubs)
-		for province_id, _, _ in self.provinces:
+		for province_id in self._our_province_ids():
 			if self._province_spare_equipment(province_id, key) > 0:
 				sources.add(province_id)
 		return sorted(sources)
@@ -344,6 +350,7 @@ class EquipmentLogisticsMixin:
 						stock[key] -= int(n or 0)
 		columns = self._available_logistics_units_for_planning()
 		hub_short = {}
+		left_over = []
 		created = 0
 		for request in requests:
 			need, kind, unit_id = request["requested"], request["kind"], str(request["unit_id"])
@@ -379,11 +386,31 @@ class EquipmentLogisticsMixin:
 						stock[(hub_id, kind)] -= take
 						need -= take
 						created += 1
-			if need > 0 and hubs:
-				hub_id, _ = self._nearest_hub(request["location"], hubs)
+			if need > 0:
+				# Trains stock the nearest hub only if a column can march on from it to the unit.
+				unit = self._get_unit(request["unit_id"])
+				hub_id = self._nearest_hub(request["location"], hubs)[0] if hubs else None
+				if (hub_id is not None and unit is not None
+						and self._column_hops(hub_id, unit.location, unit.nation) == float("inf")):
+					hub_id = None
+				left_over.append((request, need, hub_id))
 				if hub_id is not None:
 					hub_short[(hub_id, kind)] = hub_short.get((hub_id, kind), 0) + need
-		created += self._plan_hub_equipment(hub_short)
+		unmet = self._plan_hub_equipment(hub_short)
+		created += self._hub_orders_made
+		# What the trains can't bring, ships land at the port nearest each unit.
+		port_short = {}
+		for request, need, hub_id in left_over:
+			kind = request["kind"]
+			if hub_id is not None:
+				need = min(need, unmet.get((hub_id, kind), 0))
+				if need > 0:
+					unmet[(hub_id, kind)] -= need
+			unit = self._get_unit(request["unit_id"])
+			port = self._drop_port(unit) if need > 0 and unit is not None else None
+			if port is not None:
+				port_short[(port, kind)] = port_short.get((port, kind), 0) + need
+		created += len(self._plan_ship_equipment(port_short))
 		return created
 
 	def _column_can_reach(self, assignment, location):
@@ -404,16 +431,19 @@ class EquipmentLogisticsMixin:
 		return max(0, held - lacking)
 
 	def _plan_hub_equipment(self, hub_short):
-		"""Trains bring weapons to hubs from the richest store the rails reach."""
+		"""Trains bring weapons to hubs from the richest store the rails reach. Returns
+		{(hub, key): pieces still wanted} (orders made in self._hub_orders_made)."""
 		created = 0
+		unmet = {}
 		trains = None
 		for (hub_id, kind), need in sorted(hub_short.items(), key=lambda kv: (-kv[1], kv[0])):
 			need -= self._equipment_on_the_way(self.manual_train_assignments, "destination_province_id", hub_id, kind)
+			need -= self._province_kind_stock(self._get_province_object(hub_id), kind)   # a column fetches those
 			if need <= 0:
 				continue
 			if trains is None:
 				trains = self._available_trains_for_planning()
-			sources = sorted(((self._province_spare_equipment(p, kind), p) for p, _, _ in self.provinces if p != hub_id),
+			sources = sorted(((self._province_spare_equipment(p, kind), p) for p in self._our_province_ids() if p != hub_id),
 							 key=lambda sp: (-sp[0], sp[1]))
 			for spare, source in sources:
 				if need <= 0 or not trains or spare <= 0:
@@ -438,7 +468,10 @@ class EquipmentLogisticsMixin:
 					trains.pop(choice[0])
 					need -= assignment["equipment_target"].get(kind, 0)
 					created += 1
-		return created
+			if need > 0:
+				unmet[(hub_id, kind)] = need
+		self._hub_orders_made = created
+		return unmet
 
 	# --- The player's orders -----------------------------------------------------------------
 
@@ -487,8 +520,11 @@ class EquipmentLogisticsMixin:
 			if order is not None:
 				return True, (f"{column.name} takes {take:,} {name} from {self._place(hub_id)} to {unit.name}.")
 		# No hub has them within a march: a train brings them to the hub nearest the unit.
-		hub_id, _ = self._nearest_hub(unit.location, hubs)
+		hub_id, _ = self._nearest_hub(unit.location, hubs) if hubs else (None, None)
 		if hub_id is None:
+			shipped = self._order_weapons_by_ship(unit, key, want, name)
+			if shipped is not None:
+				return shipped
 			if not columns:
 				return False, f"We have no supply column to carry {name}, and no logistics hub for a train to bring them to."
 			return False, (f"No column can march to {unit.name} from where we store {name}, and we have no "
@@ -496,7 +532,7 @@ class EquipmentLogisticsMixin:
 		trains = [self._get_train(t) for t in sorted(self.trains)]
 		trains = sorted((t for t in trains if t is not None),
 						key=lambda t: (self._train_busy(t.id), getattr(t, "status", 0) != 0, str(t.id)))
-		sources = sorted(((self._province_spare_equipment(p, key), p) for p, _, _ in self.provinces if p != hub_id),
+		sources = sorted(((self._province_spare_equipment(p, key), p) for p in self._our_province_ids() if p != hub_id),
 						 key=lambda sp: (-sp[0], sp[1]))
 		for spare, source in sources:
 			if spare <= 0:
@@ -512,10 +548,219 @@ class EquipmentLogisticsMixin:
 				if order is not None:
 					return True, (f"Train {train.id} brings {min(want, spare):,} {name} from {self._place(source)} "
 								  f"to the hub at {self._place(hub_id)}; a column takes them on from there.")
+		shipped = self._order_weapons_by_ship(unit, key, want, name)
+		if shipped is not None:
+			return shipped
 		if not columns:
 			return False, f"We have no supply column to take {name} to {unit.name}."
-		return False, f"No store we hold has {name} that a column or a train can bring to {unit.name}."
+		return False, f"No store we hold has {name} that a column, a train or a ship can bring to {unit.name}."
+
+	def _order_weapons_by_ship(self, unit, key, want, name):
+		"""A cargo task force ships the weapons to our port nearest the unit (only while the
+		player commands the navy). (ok, text) or None if no ship can."""
+		navy = self._navy()
+		if navy is None or not navy.player_controls_navy(self.simulation._get_root_nation_tag(unit.nation)):
+			return None
+		port = self._drop_port(unit)
+		if port is None:
+			return None
+		if self._province_kind_stock(self._get_province_object(port), key) > 0:
+			return False, f"{name.capitalize()} wait at {self._place(port)}: a column has to take them on to {unit.name}."
+		made = self._plan_ship_equipment({(port, key): want}, player=True)
+		if not made:
+			return None
+		order, tf, source, port, take = made[0]
+		return True, (f"{tf.name} ships {take:,} {name} from {self._place(source)} to {self._place(port)}; "
+					  "a column takes them on from there.")
 
 	def _place(self, province_id):
 		province = self._get_province_object(province_id)
 		return getattr(province, "name", None) or str(province_id)
+
+	# --- By ship -------------------------------------------------------------------------------
+	# Weapons aboard a cargo ship: ship.equipment_cargo {equipment id: pieces} and
+	# ship.weapons_tons (their weight, which takes room in the hold: navy.Ship.cargo_room).
+
+	def _tf_load_equipment(self, tf, province, assignment, budget_tons):
+		"""Stow the order's weapons in the task force's holds, within the hour's handling.
+		Returns (tons used, pieces). A key stays wanted while the port has more of it and the
+		hour ran out; otherwise the ship goes with what it got."""
+		navy = self._navy()
+		wanted = assignment.get("equipment_target") or {}
+		if navy is None or province is None or not any(wanted.values()):
+			return 0, 0
+		types = self._equipment_types()
+		loaded = assignment.setdefault("equipment_loaded", {})
+		carriers = navy.carriers(tf)
+		used = pieces = 0
+		for key in sorted(wanted):
+			need = int(wanted.get(key, 0) or 0)
+			best = sorted((e for e, n in province.equipment.items() if n > 0 and self._matches(e, key)),
+						  key=lambda e: (-types[e].dd - types[e].ad, e))
+			out_of_time = False
+			for eq_id in best:
+				tons_each = self._piece_weight(eq_id) / 10.0
+				for ship in carriers:
+					if need <= 0:
+						break
+					fits = int(min(ship.cargo_room(), budget_tons - used) // tons_each)
+					if fits <= 0:
+						out_of_time = out_of_time or budget_tons - used < tons_each
+						continue
+					taken = province.remove_equipment(eq_id, min(need, fits))
+					if taken <= 0:
+						break
+					cargo = ship.__dict__.setdefault("equipment_cargo", {})
+					add_stock(cargo, eq_id, taken)
+					ship.weapons_tons = getattr(ship, "weapons_tons", 0) + taken * tons_each
+					loaded[str(eq_id)] = loaded.get(str(eq_id), 0) + taken
+					used += taken * tons_each
+					need -= taken
+					pieces += taken
+			more_there = any(n > 0 and self._matches(e, key) for e, n in province.equipment.items())
+			wanted[key] = need if (need > 0 and out_of_time and more_there) else 0
+		return used, pieces
+
+	def _tf_unload_equipment(self, tf, province, assignment):
+		"""Land the weapons the order loaded: into the port's stores, else to our units there
+		short of them; what can't go stays aboard (stowed at the next store)."""
+		navy = self._navy()
+		loaded = assignment.get("equipment_loaded") or {}
+		if navy is None or province is None or not loaded:
+			return 0
+		delivered = assignment.setdefault("equipment_delivered", {})
+		landed = 0
+		for key in sorted(loaded, key=int):
+			eq_id = int(key)
+			left = int(loaded[key]) - int(delivered.get(key, 0) or 0)
+			for ship in navy.carriers(tf):
+				cargo = getattr(ship, "equipment_cargo", None) or {}
+				count = min(left, int(cargo.get(eq_id, 0) or 0))
+				if count <= 0:
+					continue
+				moved = province.add_equipment(eq_id, count)
+				if moved < count:
+					for unit in self._units_short_at(tf.location, self._kind_of(eq_id)):
+						give = min(count - moved, self._unit_shortfall(unit).get(self._kind_of(eq_id), 0))
+						add_stock(unit.equipment, eq_id, give)
+						moved += give
+				self._take_from_ship(ship, eq_id, moved)
+				delivered[key] = delivered.get(key, 0) + moved
+				left -= moved
+				landed += moved
+		if landed:
+			self._debug(f"Ship order {assignment.get('assignment_id')} landed {landed} weapons")
+		return landed
+
+	def _take_from_ship(self, ship, eq_id, count):
+		moved = remove_stock(ship.equipment_cargo, eq_id, count)
+		ship.weapons_tons = max(0.0, getattr(ship, "weapons_tons", 0) - moved * self._piece_weight(eq_id) / 10.0)
+		if not ship.equipment_cargo:
+			ship.weapons_tons = 0.0
+		return moved
+
+	def _tf_stow_leftover_equipment(self, tf, province):
+		navy = self._navy()
+		if navy is None or province is None:
+			return 0
+		stowed = 0
+		for ship in navy.carriers(tf):
+			for eq_id in sorted(getattr(ship, "equipment_cargo", None) or {}):
+				stored = province.add_equipment(eq_id, ship.equipment_cargo.get(eq_id, 0))
+				stowed += self._take_from_ship(ship, eq_id, stored)
+		return stowed
+
+	def _drop_port(self, unit, key=None):
+		"""Our port nearest the unit by a column's march: where ships land its weapons."""
+		navy = self._navy()
+		if navy is None:
+			return None
+		served = self.served_nation_tags()
+		best = None
+		for province_id in self._our_province_ids():
+			if not navy.is_port(province_id):
+				continue
+			province = self._get_province_object(province_id)
+			if province is None or getattr(province, "controller", None) not in served:
+				continue
+			if province.equipment_storage_building() is None:
+				continue
+			hops = self._column_hops(province_id, unit.location, unit.nation)
+			if hops != float("inf") and (best is None or (hops, province_id) < best):
+				best = (hops, province_id)
+		return best[1] if best else None
+
+	def _weapon_ports(self, key, exclude):
+		"""{our home port: pieces of key it can spare}, less what open ship orders will load there."""
+		navy = self._navy()
+		spare = {}
+		for province_id in self._our_province_ids():
+			if province_id == exclude or not navy.is_port(province_id):
+				continue
+			if navy.port_standing(self.nation, province_id) != naval_home():
+				continue
+			have = self._province_spare_equipment(province_id, key)
+			if have > 0:
+				spare[province_id] = have
+		for a in self._ship_orders():
+			if self._assignment_is_open(a) and a.get("phase") in ("to_source", "loading"):
+				source = a.get("source_province_id")
+				if source in spare:
+					spare[source] -= int((a.get("equipment_target") or {}).get(key, 0) or 0)
+		return {p: v for p, v in spare.items() if v > 0}
+
+	def _plan_ship_equipment(self, port_short, player=False):
+		"""Cargo ships bring weapons to the ports nearest the units that need them, from the
+		ports that hold them: on ships already bound there, then on their own. Returns the
+		orders made."""
+		navy = self._navy()
+		if navy is None or not port_short:
+			return []
+		made = []
+		tfs = None
+		for (port, key), need in sorted(port_short.items(), key=lambda kv: (-kv[1], kv[0])):
+			need -= self._equipment_on_the_way(self._ship_orders(), "destination_province_id", port, key)
+			need -= self._province_kind_stock(self._get_province_object(port), key)
+			if need <= 0:
+				continue
+			spare = self._weapon_ports(key, port)
+			for a in self._ship_orders():
+				if need <= 0:
+					break
+				if (self._assignment_is_open(a) and a.get("phase") == "to_source"
+						and a.get("destination_province_id") == port and spare.get(a.get("source_province_id"), 0) > 0):
+					take = min(need, spare[a["source_province_id"]])
+					target = a.setdefault("equipment_target", {})
+					target[key] = int(target.get(key, 0) or 0) + take
+					spare[a["source_province_id"]] -= take
+					need -= take
+			if tfs is None:
+				tfs = self._available_cargo_tfs()
+				if player:
+					tfs += [tf for tf in self.cargo_task_forces()
+							if tf not in tfs and not tf.route and tf.status in naval_in_port()
+							and self.ship_order_of(tf.id) is None and navy.cargo_room_points(tf) > 0]
+			while need > 0 and tfs:
+				trip = self._best_ship_trip(tfs, {p: v for p, v in spare.items() if v > 0}, port)
+				if trip is None:
+					break
+				_, idx, source = trip
+				tf = tfs.pop(idx)
+				take = min(need, spare[source])
+				order = self.create_ship_supply_assignment(tf.id, source, port, 0, created_by="player" if player else "planner",
+															equipment={key: take})
+				if order is not None and order.get("equipment_target"):
+					spare[source] -= take
+					need -= take
+					made.append((order, tf, source, port, take))
+		return made
+
+
+def naval_home():
+	import navy as naval
+	return naval.HOME
+
+
+def naval_in_port():
+	import navy as naval
+	return naval.IN_PORT

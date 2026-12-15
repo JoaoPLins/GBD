@@ -155,9 +155,13 @@ def test_the_player_sends_a_chosen_weapon_by_column_and_the_unit_swaps(sim):
     assert order["created_by"] == "player" and order["logistics_unit_id"] == str(column.id)
     assert order["equipment_target"] == {str(MAUSER): 600}
     unit.preferred_equipment = {"arms": MAUSER}
-    run_days(sim, 8)
+    for _ in range(8):
+        run_days(sim, 1)
+        if order["status"] == "completed":
+            break
     assert unit.equipment.get(MAUSER) == 600
-    # The Remingtons it replaced are left in the province, if it has a store, else carried.
+    # The Remingtons it replaced are left in the province, if it has a store, else carried
+    # (later the planner may send them on to units that have none).
     left = province(sim, 3).equipment.get(REMINGTON, 0) + unit.equipment.get(REMINGTON, 0)
     assert left == 600
 

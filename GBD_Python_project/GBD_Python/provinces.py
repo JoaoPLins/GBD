@@ -577,7 +577,7 @@ class Province(Saveable):
         self.suply += suply_amount
 
     # Equipment is kept in buildings; the province's stock is the total of its buildings.
-    EQUIPMENT_STORAGE_PREFERENCE = (10, 5, 9)  # warehouse, army base, fort
+    EQUIPMENT_STORAGE_PREFERENCE = (10, 5, 9, 1)  # warehouse, army base, fort, port (its sheds)
 
     @property
     def equipment(self):
@@ -589,7 +589,8 @@ class Province(Saveable):
         return total
 
     def equipment_storage_building(self):
-        """The building new equipment goes into: a warehouse, else an army base, else a fort."""
+        """The building new equipment goes into: a warehouse, else an army base, else a fort,
+        else a port's sheds (weapons landed from ships)."""
         for building_type in self.EQUIPMENT_STORAGE_PREFERENCE:
             for built in self.buildings:
                 if built.building_type == building_type:

@@ -131,7 +131,7 @@ def test_province_equipment_is_kept_in_a_building(sim):
 
 def test_province_without_storage_building_cannot_hold_equipment(sim):
     province = sim.game_map.get_province_object_by_id(1)
-    province.buildings = [b for b in province.buildings if b.building_type not in (10, 5, 9)]
+    province.buildings = [b for b in province.buildings if b.building_type not in (10, 5, 9, 1)]
     assert province.add_equipment(1, 50) == 0
     assert province.equipment == {}
 
