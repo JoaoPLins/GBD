@@ -1,5 +1,4 @@
-"""Splitting units, troops by sea between friendly ports (troopMoves.py), and province targets
-that cost AP and IP to raise."""
+"""Splitting units, troops by sea between friendly ports (troopMoves.py), and province targets."""
 import contextlib
 import io
 
@@ -123,21 +122,14 @@ def test_a_unit_at_sea_is_saved_and_loaded_aboard(sim):
 
 # --- Targets ------------------------------------------------------------------------------------
 
-def test_raising_a_target_costs_ap_and_ip_and_lowering_is_free(sim):
+def test_changing_a_target_is_free(sim):
     player = sim.people_manager.get_player()
-    player.action_points, player.influence_points = 1.0, 10
+    ap, ip = player.action_points, player.influence_points
     province = sim.game_map.get_province_object_by_id(MONTEVIDEO)
     start = province.target_suply
-    ok, text = sim.change_province_target(MONTEVIDEO, "suply", 2)
-    assert ok, text
+    assert sim.change_province_target(MONTEVIDEO, "suply", 2)[0]
     assert province.target_suply == start + 1000
-    assert abs(player.action_points - 0.8) < 1e-9 and player.influence_points == 6
-    ok, _ = sim.change_province_target(MONTEVIDEO, "suply", -1)
-    assert ok and province.target_suply == start + 500
-    assert player.influence_points == 6
-    player.influence_points = 1
-    ok, text = sim.change_province_target(MONTEVIDEO, "ammo", 1)
-    assert not ok and "IP" in text
-    player.influence_points, player.action_points = 50, 0.05
-    ok, text = sim.change_province_target(MONTEVIDEO, "ammo", 1)
-    assert not ok and "AP" in text
+    assert sim.change_province_target(MONTEVIDEO, "suply", -1)[0]
+    assert province.target_suply == start + 500
+    assert sim.change_province_target(MONTEVIDEO, "ammo", 1)[0]
+    assert (player.action_points, player.influence_points) == (ap, ip)

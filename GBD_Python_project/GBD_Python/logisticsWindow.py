@@ -418,7 +418,7 @@ class LogisticsWindow:
         return hook
 
     def change_target(self, province, steps) -> None:
-        """- and + on a province's target supply: raising it costs AP and IP (simulation)."""
+        """- and + on a province's target supply: by whole steps (simulation)."""
         sim = self.game.simulation
         with sim._state_lock:
             self.message = sim.change_province_target(province.province_id, "suply", steps)
@@ -558,8 +558,7 @@ class LogisticsWindow:
 
         title = self.title_font.render("Logistics", True, theme.PANEL_HEADER)
         screen.blit(title, (rect.left + 14, rect.top + 10))
-        hint = ("Higher in a list = served first when transport or stock runs short.  Raising a target "
-                "costs 0.1 AP and 2 IP a step.  Wheel scrolls a list.")
+        hint = "Higher in a list = served first when transport or stock runs short.  Wheel scrolls a list."
         hint_color = theme.PANEL_TEXT_DIM
         if self.message is not None:
             hint, hint_color = self.message[1], (GOOD if self.message[0] else BAD)

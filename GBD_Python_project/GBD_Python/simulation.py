@@ -46,7 +46,7 @@ COMMISSION_IP = 20                     # influence to commission someone with no
 # Province targets (province panel, Logistics window): each step raised costs this much of
 # the player's action points and influence (asking the depots to hold more ahead of a fight);
 # lowering a target is free. {what: (step, AP, IP)}.
-TARGET_STEPS = {"suply": (500, 0.1, 2), "ammo": (1000, 0.1, 2)}
+TARGET_STEPS = {"suply": 500, "ammo": 1000}   # a - or + on a province's target
 COMMISSION_OPINION = -15               # what the officer corps thinks of a bought commission
 RANKS_RISE_IP = 10                     # influence to raise a soldier to lieutenant
 RANKS_RISE_OPINION = -5                # the academy men look down on him
@@ -1195,40 +1195,20 @@ class Simulation(TroopMovesMixin, threading.Thread, Saveable):
 	def required_rank(self, unit):
 		return ranks.required_rank(self.command_men(unit))
 
-	def target_cost(self, what, steps=1):
-		"""(AP, IP) to raise a province's supply or ammo target by that many steps."""
-		_, ap, ip = TARGET_STEPS[what]
-		return round(ap * steps, 2), ip * steps
-
-	def change_province_target(self, province_id, what, steps, person=None):
-		"""Raise (steps > 0, costing AP and IP) or lower a province's supply ("suply") or ammo
-		target by whole steps. Returns (ok, text)."""
+	def change_province_target(self, province_id, what, steps):
+		"""Raise (steps > 0) or lower a province's supply ("suply") or ammo target by whole
+		steps (TARGET_STEPS). Returns (ok, text)."""
 		province = self.game_map.get_province_object_by_id(province_id)
 		if province is None or what not in TARGET_STEPS:
 			return False, "No such province."
-		person = person or self.people_manager.get_player()
-		step = TARGET_STEPS[what][0]
 		attr = "target_suply" if what == "suply" else "target_ammo"
 		current = max(0, int(getattr(province, attr, 0) or 0))
 		label = "supply" if what == "suply" else "ammo"
-		steps = int(steps)
-		if steps < 0:
-			new = max(0, current + steps * step)
-			(province.set_target_suply if what == "suply" else province.set_target_ammo)(new)
-			return True, f"{province.name}: target {label} lowered to {new:,}."
-		if steps == 0:
+		if int(steps) == 0:
 			return False, "Nothing to change."
-		ap, ip = self.target_cost(what, steps)
-		if person is not None:
-			if person.action_points < ap - 1e-9:
-				return False, f"Raising the target {label} takes {ap:g} AP; you have {person.action_points:.1f}."
-			if person.influence_points < ip:
-				return False, f"Raising the target {label} takes {ip} IP; you have {int(person.influence_points)}."
-			person.action_points -= ap
-			person.influence_points -= ip
-		new = current + steps * step
+		new = max(0, current + int(steps) * TARGET_STEPS[what])
 		(province.set_target_suply if what == "suply" else province.set_target_ammo)(new)
-		return True, f"{province.name}: target {label} raised to {new:,} ({ap:g} AP, {ip} IP)."
+		return True, f"{province.name}: target {label} set to {new:,}."
 
 	def dismissal_cost(self, unit):
 		"""Influence it costs to remove a unit's commander: more for bigger commands."""
