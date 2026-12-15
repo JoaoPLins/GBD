@@ -157,6 +157,8 @@ class ShipLogisticsMixin:
 		for province_id, _, _ in self.provinces:
 			if not navy.is_port(province_id) or navy.port_standing(self.nation, province_id) != naval.HOME:
 				continue
+			if what == "supply" and province_id in (getattr(self, "chained_gateways", None) or []):
+				continue                 # it passes its supply on by rail, not to another port
 			province = self._get_province_object(province_id)
 			if province is None:
 				continue

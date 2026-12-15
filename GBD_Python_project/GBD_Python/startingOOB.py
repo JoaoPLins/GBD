@@ -14,6 +14,7 @@ import random
 import ranks
 from gamePaths import DATA_DIR
 from units import create_unit
+from statePolitics import load_state_spec
 
 DEFAULT_OOB_JSON = DATA_DIR / "starting_oob.json"
 OFFICER_MEN = 100            # an officer for this many men (simulation.OFFICER_MEN)
@@ -115,7 +116,10 @@ def _officer_corps(sim, tag, units, spare):
         ranks.set_rank(people.get_person(person_id), rank)
     free = sorted(officers, key=lambda p: (-(p.rank or 0), -p.skill_army, p.id))
     # Commanders first, the biggest commands first: the most senior officer whose rank fits.
-    player_main = sim.main_hq_for(tag) if sim.player_nation == tag else None
+    # The player leads their nation's Main HQ (set_player_job), but not in a state of fiefs,
+    # where they head a family (statePolitics).
+    leads = sim.player_nation == tag and sim.player_nation not in load_state_spec()
+    player_main = sim.main_hq_for(tag) if leads else None
     for unit in sorted(units, key=lambda u: (-sim.required_rank(u), str(u.id))):
         if not free:
             break

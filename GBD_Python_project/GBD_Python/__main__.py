@@ -3,10 +3,13 @@
 from game import Game
 
 
-def main() -> None:
-    # Create and run the game app.
-    nation = "URU"
-    # TODO: load configs
+def main(nation=None) -> None:
+    # Create and run the game app. Without --nation the start screen asks whom to play.
+    if nation is None:
+        from startMenu import choose_nation
+        nation = choose_nation()
+        if nation is None:
+            return
     print("main gameloopstarter")
     gameStatus = 2
     while gameStatus != 0:
@@ -30,12 +33,12 @@ def main() -> None:
 
 
 
-def run_built_game() -> None:
+def run_built_game(nation=None) -> None:
     """In a built .exe, keep the error on screen and in crash_log.txt instead of closing at once."""
     import traceback
     from gamePaths import WRITE_DIR
     try:
-        main()
+        main(nation)
     except Exception:
         text = traceback.format_exc()
         print(text)
@@ -55,9 +58,13 @@ if __name__ == "__main__":
     if "--check" in sys.argv[1:]:
         import buildCheck
         sys.exit(buildCheck.main())
+    chosen = None
+    if "--nation" in sys.argv[1:]:
+        index = sys.argv.index("--nation")
+        chosen = sys.argv[index + 1].upper() if index + 1 < len(sys.argv) else None
     if FROZEN:
-        run_built_game()
+        run_built_game(chosen)
     else:
-        main()
+        main(chosen)
 
  

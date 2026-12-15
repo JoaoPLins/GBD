@@ -82,6 +82,8 @@ REQUISITION_AP = 1
 REQUISITION_IP_BASE = 5      # + a point per REQUISITION_TONS_PER_IP tons
 REQUISITION_TONS_PER_IP = 100
 REQUISITION_EVERY_DAYS = 7          # an AI navy short of shipping takes a merchant ship at most this often
+PEACE_CHARTERS = 2                  # ... at peace (a charter), at most this many in all
+PEACE_CHARTER_NEED = 4000           # ... and only while the planner wants this much more shipped
 MERCHANT_OFFICER_TYPES = (2, 5)     # engineers and notables: a merchant ship's own master and mates
 
 AI_BOMBARD_HOPS = 14         # the AI shells shores at most this many water steps away
@@ -139,6 +141,11 @@ class NavyCommandMixin:
             return True
         if bool(getattr(player, "faction", 0)) and chief.faction == player.faction:
             return True
+        politics = self._politics()
+        if (politics is not None and hasattr(politics, "politics_of")
+                and politics.politics_of(politics.country_of(getattr(sim, "player_nation", None))) is None
+                and not (hasattr(sim, "feudal_player") and sim.feudal_player())):
+            return True          # no government above the player (Brazil): the navy is theirs too
         return self.player_holds_navy_ministry()
 
     def player_holds_navy_ministry(self):
@@ -992,22 +999,30 @@ class NavyPeopleMixin:
 
     def ai_requisition(self):
         """An AI navy whose supply planner wanted more shipping than it had takes a merchant ship
-        (a steamer before a sailing ship, the biggest first), at most once a week."""
+        (a steamer before a sailing ship, the biggest first), at most once a week; at peace only
+        while it wants more than a ship's load, and at most PEACE_CHARTERS in all."""
         sim = self.sim
         day = getattr(sim, "current_day", 0)
         if day % REQUISITION_EVERY_DAYS:
             return
         for root in sorted({self._root(s.nation) for s in self.ships.values() if s.civilian}):
-            if not self.ai_runs(root) or not self._war_roots(root):
+            if not self.ai_runs(root):
                 continue
             manager = sim._get_logistics_manager(root) if hasattr(sim, "_get_logistics_manager") else None
             if manager is None or getattr(manager, "ship_shortfall", 0) <= 0:
                 continue
+            at_war = bool(self._war_roots(root))
+            if not at_war:
+                charters = self.__dict__.setdefault("peace_charters", {})
+                if charters.get(root, 0) >= PEACE_CHARTERS or manager.ship_shortfall < PEACE_CHARTER_NEED:
+                    continue
             pool = [s for s in self.merchant_ships(root) if self.can_requisition(s)[0] and s.kind == "cargo_ship"]
             if not pool:
                 continue
             ship = min(pool, key=lambda s: (s.issailboat, -s.cargocapacity, s.id))
             self.requisition(ship.id)
+            if not at_war:
+                charters[root] = charters.get(root, 0) + 1
 
     def can_land(self, ship, where=None):
         """(ok, why not) for landing the ship's crew as a naval brigade: in its port, or (where) on a

@@ -24,5 +24,40 @@
       {"key": "rc3", "parent": "div3", "name": "3rd Cavalry Regiment", "location": 101, "type": 2, "soldiers": 450, "status": 2, "logistics": 60, "suply": 10, "equipment": {"14": 450}},
       {"key": "rc7", "parent": "div3", "name": "7th Cavalry Regiment", "location": 102, "type": 2, "soldiers": 400, "status": 2, "logistics": 50, "suply": 10, "equipment": {"14": 400}}
     ]
+  },
+  "BRA": {
+    "seed": "oob-BRA-1904",
+    "officers_spare": 6,
+    "attach": ["Home Army HQ", "Divisao Naval do Sul"],
+    "units": [
+      {"key": "main", "name": "Main HQ", "location": 27, "type": 5, "soldiers": 100, "status": 1, "logistics": 120, "suply": 200},
+      {"key": "rg", "parent": "main", "name": "Rio Grande Garrison Battalion", "location": 27, "type": 1, "soldiers": 400, "status": 2, "logistics": 50, "suply": 10, "equipment": {"1": 400}},
+
+      {"key": "dm", "parent": "main", "name": "6th Military District HQ", "location": 52, "type": 5, "soldiers": 50, "status": 1, "logistics": 60, "suply": 100},
+      {"key": "bi25", "parent": "dm", "name": "25th Infantry Battalion", "location": 52, "type": 1, "soldiers": 500, "status": 2, "logistics": 62, "suply": 10, "equipment": {"1": 500}},
+      {"key": "bi30", "parent": "dm", "name": "30th Infantry Battalion", "location": 52, "type": 1, "soldiers": 450, "status": 2, "logistics": 56, "suply": 10, "equipment": {"1": 450}},
+      {"key": "ra2", "parent": "dm", "name": "2nd Field Artillery Regiment", "location": 52, "type": 3, "soldiers": 320, "status": 2, "logistics": 40, "suply": 10, "equipment": {"1": 320, "6": 4}},
+
+      {"key": "fr", "parent": "main", "name": "Frontier Brigade HQ", "location": 29, "type": 5, "soldiers": 50, "status": 1, "logistics": 60, "suply": 100},
+      {"key": "rc3", "parent": "fr", "name": "3rd Cavalry Regiment", "location": 29, "type": 2, "soldiers": 400, "status": 1, "logistics": 420, "suply": 10, "equipment": {"1": 400}},
+      {"key": "rc4", "parent": "fr", "name": "4th Cavalry Regiment", "location": 31, "type": 2, "soldiers": 380, "status": 1, "logistics": 400, "suply": 10, "equipment": {"1": 380}},
+      {"key": "rc5", "parent": "fr", "name": "5th Cavalry Regiment", "location": 34, "type": 2, "soldiers": 380, "status": 1, "logistics": 400, "suply": 10, "equipment": {"1": 380}},
+      {"key": "bi13", "parent": "fr", "name": "13th Infantry Battalion", "location": 43, "type": 1, "soldiers": 450, "status": 2, "logistics": 56, "suply": 10, "equipment": {"1": 450}},
+      {"key": "ra1", "parent": "fr", "name": "1st Horse Artillery Regiment", "location": 41, "type": 3, "soldiers": 300, "status": 2, "logistics": 200, "suply": 10, "equipment": {"1": 300, "6": 4}}
+    ]
+  },
+  "RGS": {
+    "seed": "oob-RGS-1904",
+    "officers_spare": 4,
+    "attach": ["Infantry", "Home Army HQ"],
+    "units": [
+      {"key": "main", "name": "Main HQ", "location": 52, "type": 5, "soldiers": 80, "status": 1, "logistics": 80, "suply": 150},
+
+      {"key": "bm", "parent": "main", "name": "Brigada Militar HQ", "location": 52, "type": 5, "soldiers": 50, "status": 1, "logistics": 60, "suply": 100},
+      {"key": "b1", "parent": "bm", "name": "1st Battalion, Brigada Militar", "location": 52, "type": 1, "soldiers": 500, "status": 2, "logistics": 62, "suply": 10, "equipment": {"1": 500}},
+      {"key": "b2", "parent": "bm", "name": "2nd Battalion, Brigada Militar", "location": 52, "type": 1, "soldiers": 400, "status": 2, "logistics": 50, "suply": 10, "equipment": {"1": 400}},
+      {"key": "b3", "parent": "bm", "name": "3rd Battalion, Brigada Militar", "location": 35, "type": 1, "soldiers": 400, "status": 2, "logistics": 50, "suply": 10, "equipment": {"1": 400}},
+      {"key": "rcb", "parent": "bm", "name": "Cavalry Regiment, Brigada Militar", "location": 49, "type": 2, "soldiers": 450, "status": 1, "logistics": 480, "suply": 10, "equipment": {"1": 450}}
+    ]
   }
 }

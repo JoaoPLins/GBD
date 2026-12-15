@@ -196,8 +196,8 @@ def test_the_player_commands_their_own_units_and_their_states(sim):
     assert sim.player_commands(unit("URU")) and not sim.player_commands(unit("ARG"))
     sim.player_nation = "BRA"                       # playing Brazil gives no command of RGS
     assert sim.player_commands(unit("BRA")) and not sim.player_commands(unit("RGS"))
-    sim.player_nation = "RGS"
-    assert sim.player_commands(unit("RGS")) and not sim.player_commands(unit("BRA"))
+    sim.player_nation = "RGS"                       # a family of the state: only its fief and commissions
+    assert not sim.player_commands(unit("RGS")) and not sim.player_commands(unit("BRA"))
 
 
 def test_brazil_does_not_move_rgs_units(sim):
