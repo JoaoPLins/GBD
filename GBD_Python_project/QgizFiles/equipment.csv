@@ -12,3 +12,4 @@ id,country_prod,name,type,dd,ad,image,year
 11,USA,Winchester Model 1895,1,4,0,/art/placeholder.png,1895
 12,BEL,FN Mauser Model 1889,1,4,0,/art/placeholder.png,1891
 13,ITA,Carcano Model 1891,1,4,0,/art/placeholder.png,1892
+14,ARG,Mauser Model 1891 (Argentino),1,5,0,/art/placeholder.png,1891

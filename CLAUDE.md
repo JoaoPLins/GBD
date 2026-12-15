@@ -62,6 +62,7 @@ Start with strength, supply, terrain and commander, plus some randomness _(propo
 - A unit ordered in whose commander won't charge yet holds off at the edge of the province: it stays in the battle (scouting, guns firing, counted by its friends) and goes in once the odds are good. After 24 hours with no better odds, or with a commander under 30 loyalty, the attack is called off.
 - Hungry units (out of supply) fight at 0.75, lose 1.5× the morale, and a broken hungry unit may surrender (40%).
 - Artillery can bombard a neighbouring province (Ctrl + right click): by day, while the shells last, hitting units and buildings.
+- Arms: a soldier fires his weapon's direct damage (a Mauser 5, a Remington 2); a man with none fires 1. Daily, infantry, cavalry and artillery draw what they lack from the stores of the own province they stand in (`combat.arm_units`): the best rifles first, and artillery a gun for every 80 men; a private arms works bills the army. A raised unit is armed this way, at home or wherever weapons are stored (made, bought abroad, left in a depot). The side panel shows how many men are unarmed. Militia keep what they have. Starting stores (`equipment_start.csv`): Montevideo 6,495 rifles; Buenos Aires 12,000 Mauser 1891 (made by Argentina's arms works) and 30 Krupp guns, Bahia Blanca 2,000 Mausers, Corrientes and Parana 1,500 Remingtons each.
 
 ### Commanders
 
@@ -142,7 +143,7 @@ Built in `morale.py`.
 
 - A nation's morale is the median morale of its fighting units (a little higher at peace, so it recovers). Every unit drifts toward it, down as well as up.
 - Speeches lift every unit's morale: the player's from the War window (AP and influence, weekly), and leaders at war on their own once morale sinks. Commanders rally units far below the nation.
-- Speeches are small and lift no unit past 60. After the first month of war every side loses morale daily (0.2, up to 0.8 when losing), so long wars end in talks.
+- Speeches are small and lift no unit past 60. After the first month of war every nation in it, allies that joined included, loses morale daily (0.2, up to 0.8 when losing), so long wars end in talks.
 
 ### War AI
 

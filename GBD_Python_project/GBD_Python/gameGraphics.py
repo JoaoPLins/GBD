@@ -2331,7 +2331,12 @@ class Graphics:
             blit_fitted_text(f"Nation: {unit.nation}", data_y + (line_h * 2))
             blit_fitted_text(f"Prov: {unit.location}", data_y + (line_h * 3))
             blit_fitted_text(f"Home: {getattr(unit, 'home', '-')}", data_y + (line_h * 4))
-            blit_fitted_text(f"Soldiers: {getattr(unit, 'soldiers', 0)}", data_y + (line_h * 5))
+            soldiers_text = f"Soldiers: {getattr(unit, 'soldiers', 0)}"
+            if getattr(sim, "combat", None) is not None and getattr(unit, "type", None) in combat.ARMED_TYPES:
+                unarmed = int(getattr(unit, "soldiers", 0) or 0) - sim.combat.armed_men(unit)
+                if unarmed > 0:
+                    soldiers_text += f"  ({unarmed} UNARMED: send rifles where it stands)"
+            blit_fitted_text(soldiers_text, data_y + (line_h * 5))
             blit_fitted_text(f"Target Size: {getattr(unit, 'targetsize', getattr(unit, 'soldiers', 0))}", data_y + (line_h * 6))
             blit_fitted_text(f"Status: {self._get_status_label(getattr(unit, 'status', 1))}", data_y + (line_h * 7))
             blit_fitted_text(f"Morale: {getattr(unit, 'morale', 100)}", data_y + (line_h * 8))

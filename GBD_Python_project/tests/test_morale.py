@@ -214,6 +214,19 @@ def test_a_long_war_wears_the_losing_side_down_faster(sim, monkeypatch):
     assert sim.morale.median("BLA") < sim.morale.median("URU") < 80
 
 
+def test_an_ally_that_joined_tires_too(sim, monkeypatch):
+    war = rising(sim)
+    war.side_b.append("RGS")                     # a power that went in on the rebels' side
+    d = sim.diplomacy
+    monkeypatch.setattr(d, "months_at_war", lambda w: 3)
+    monkeypatch.setattr(d, "war_score", lambda w, side: (0, []))
+    set_morale(sim, "RGS", 80)
+    for _ in range(30):
+        sim.morale.wear_down()
+    sim.morale._cache.clear()
+    assert sim.morale.median("RGS") < 80
+
+
 def test_the_first_month_of_war_costs_no_morale(sim):
     war = rising(sim)
     assert sim.morale.weariness_rate(war, "BLA") == 0

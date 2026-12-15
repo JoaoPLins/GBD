@@ -47,6 +47,11 @@ PRISONER = "POW"          # person.Unit of a captured commander or officer
 
 # Units that never pick a fight: logistics columns and HQs only ever defend.
 NON_COMBAT_TYPES = (4, 5)
+# Units that draw weapons from the stores where they stand (arm_units): infantry, cavalry and
+# artillery. Militia fight with what they own; columns and HQs don't need them.
+ARMED_TYPES = (1, 2, 3)
+SMALL_ARMS_TYPES = (1, 4)  # rifles and pistols: one a man (machine guns are crewed)
+MEN_PER_GUN = 80           # an artillery unit wants a gun for this many men
 ARTILLERY_TYPE = 3        # equipment type of guns (equipment.csv)
 
 # Distances, in rough tens of metres.
@@ -344,6 +349,46 @@ class CombatManager(Saveable):
             if province.controller and self._root(province.controller) != self._root(unit.nation):
                 continue
             unit.ammo = int(getattr(unit, "ammo", 0) or 0) + province.take_ammo(short)
+
+    def armed_men(self, unit):
+        """Soldiers who carry a rifle or pistol."""
+        types = self.sim.equipment_types
+        carried = sum(count for eq_id, count in (getattr(unit, "equipment", {}) or {}).items()
+                      if getattr(types.get(eq_id), "type", None) in SMALL_ARMS_TYPES)
+        return min(int(getattr(unit, "soldiers", 0) or 0), carried)
+
+    def arm_units(self):
+        """Once a day infantry, cavalry and artillery draw what they lack from the stores of the
+        own province they stand in: the best rifles first (a private works bills the army), and
+        for artillery a gun for every MEN_PER_GUN men. A raised unit is armed this way, at home
+        or wherever the weapons are (bought abroad, made, or left in a depot)."""
+        types = self.sim.equipment_types
+        game_map = self.sim.game_map
+        for unit in self.sim._all_units():
+            if not self.can_fight(unit) or getattr(unit, "type", None) not in ARMED_TYPES:
+                continue
+            province = game_map.get_province_object_by_id(unit.location)
+            if province is None or getattr(province, "iswater", 0) or not hasattr(province, "remove_equipment"):
+                continue
+            if self._root(getattr(province, "controller", None)) != self._root(unit.nation):
+                continue
+            stock = province.equipment
+            if not stock:
+                continue
+            wants = [(SMALL_ARMS_TYPES, int(unit.soldiers) - self.armed_men(unit))]
+            if unit.type == 3:
+                wants.append(((ARTILLERY_TYPE,), int(unit.soldiers) // MEN_PER_GUN - self.guns(unit, types)))
+            for kinds, short in wants:
+                if short <= 0:
+                    continue
+                best = sorted((eq_id for eq_id, count in stock.items()
+                               if count > 0 and getattr(types.get(eq_id), "type", None) in kinds),
+                              key=lambda e: (-types[e].dd - types[e].ad, e))
+                for eq_id in best:
+                    got = unit.take_equipment_from(province, eq_id, short)
+                    short -= got
+                    if short <= 0:
+                        break
 
     # --- Organization -------------------------------------------------------
 
@@ -724,6 +769,7 @@ class CombatManager(Saveable):
         sim = self.sim
         self.regain(sim.current_hour)
         if getattr(sim, "Suply_tick", False):
+            self.arm_units()
             self.refill_ammo()
             self.repair_buildings()
         self.find_battles()
