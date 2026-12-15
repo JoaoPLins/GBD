@@ -22,6 +22,12 @@
        "influence": 60, "loyalty": 35, "type": 3, "personality": 3,
        "bio": "A Federalist leader of Santana do Livramento, on the Uruguayan border, close to the Blancos across it."}
     ],
+    "family_wealth": 1500,
+    "tension": 25,
+    "_border": "borderWar.py: while the rising of rebel_party in war_nation lasts, lords of the friends party help it from the fiefs near the border.",
+    "border": {"war_nation": "URU", "rebel_party": 2, "friends": 7},
+    "_rising": "stateCrisis.py: past threshold tension the opposition (party) may rise as tag, raising rising_rate of a rebel province's supporters.",
+    "rising": {"party": 7, "tag": "MAR", "name": "Maragatos", "threshold": 70, "rising_rate": 0.03},
     "regions": {
       "Campanha": {"provinces": [29, 30, 31, 32, 33, 34, 41, 42, 43, 44], "federalist": 0.55},
       "Sul": {"provinces": [26, 28, 35, 36, 37, 39, 40], "federalist": 0.4},

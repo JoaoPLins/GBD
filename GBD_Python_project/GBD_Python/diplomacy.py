@@ -973,6 +973,8 @@ class DiplomacyManager(RegimeMixin, TreatyMixin, Saveable):
             state.civil_war = None
         if getattr(war, "coup", None) and hasattr(sim, "coup_ended"):
             sim.coup_ended(war, winners is not None and rebels in winners)
+        if hasattr(sim, "state_rising_ended"):
+            sim.state_rising_ended(war, winners is not None and rebels in winners)    # stateCrisis
         if sim.player_nation == rebels:
             sim.set_player_nation(nation, message="The rising is over: you serve the government again.")
         return text

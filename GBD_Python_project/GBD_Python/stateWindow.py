@@ -6,8 +6,11 @@ Sul).
   deputy), their liege and vassals, and the actions that need no list: raise a levy, seek a
   command in the Brigada Militar or the federal army.
 - Right, tabs: Deputy (whom the fief sends to the assembly), Militia (who leads it), Fealty (whom
-  to swear to), Vassals (call up their levies), Fiefs (every fief of the state) and Assembly
-  (every seat).
+  to swear to), Vassals (call up their levies), Fiefs (every fief of the state), Assembly (every
+  seat), Border (the war across it: your stance, patrols, running rifles, hunting smugglers;
+  borderWar.py), Rivals (feuds and raids, winning vassals, the boss post, heirless fiefs;
+  fiefRivalry.py) and Power (tension and the rising, the plot against the president, the
+  succession and ships; stateCrisis.py, stateNavy.py).
 """
 
 import pygame
@@ -16,13 +19,17 @@ import uiTheme as theme
 from logisticsWindow import LogisticsWindow, PersonLink, CANCEL_ACCENT, GOOD, WARN
 from statePolitics import (COMMANDER_AP, DEPUTY_IP, LEVY_AP, LEVY_IP, FEALTY_AP, FEALTY_IP, CALL_AP,
                            COMMISSION_AP, COMMISSION_IP)
+import borderWar
+import fiefRivalry
+import stateCrisis
+import stateNavy
 
 TAB_ACCENT = (70, 84, 104)
 TAB_ON = (126, 104, 52)
 ACTION_ACCENT = (96, 74, 40)
 BAD = (196, 92, 80)
 TABS = [("deputy", "Deputy"), ("militia", "Militia"), ("fealty", "Fealty"), ("vassals", "Vassals"),
-        ("fiefs", "Fiefs"), ("assembly", "Assembly")]
+        ("fiefs", "Fiefs"), ("assembly", "Assembly"), ("border", "Border"), ("rivals", "Rivals"), ("power", "Power")]
 
 
 class StateWindow(LogisticsWindow):
@@ -103,6 +110,239 @@ class StateWindow(LogisticsWindow):
             self._button(pygame.Rect(row_rect.right - width - 4, row_rect.top + 1, width, row_rect.height - 2),
                          label, action, accent=ACTION_ACCENT, enabled=enabled)
         return hook
+
+    def _row_buttons(self, items):
+        """Several buttons at a row's right end: [(label, action, enabled)], the last rightmost."""
+        font = self.graphics.ui_font
+
+        def hook(row_rect, cols):
+            x = row_rect.right - 4
+            for label, action, enabled in reversed(items):
+                width = font.size(label)[0] + 20
+                x -= width
+                self._button(pygame.Rect(x, row_rect.top + 1, width, row_rect.height - 2), label, action,
+                             accent=ACTION_ACCENT, enabled=enabled)
+                x -= 6
+        return hook
+
+    def _lines(self, area, lines):
+        """Text lines at the top of a tab; returns the area left below them."""
+        line_h = self.graphics.ui_font.get_linesize() + 2
+        y = area.top
+        for text, color in lines:
+            self._text(text, (area.left + 4, y), color, width=area.width - 8)
+            y += line_h
+        return pygame.Rect(area.left, y + 4, area.width, area.bottom - y - 4)
+
+    def _action_row(self, area, items):
+        """A row of buttons across a tab: [(label, action, enabled)]; returns the area below."""
+        font = self.graphics.ui_font
+        h = font.get_linesize() + 6
+        x = area.left + 4
+        for label, action, enabled in items:
+            width = font.size(label)[0] + 24
+            if x + width > area.right:
+                x = area.left + 4
+                area = pygame.Rect(area.left, area.top + h + 6, area.width, area.height - h - 6)
+            self._button(pygame.Rect(x, area.top, width, h), label, action, accent=ACTION_ACCENT, enabled=enabled)
+            x += width + 8
+        return pygame.Rect(area.left, area.top + h + 8, area.width, area.height - h - 8)
+
+    # --- Border, Rivals, Power ----------------------------------------------
+
+    def _draw_border(self, area, sim, player):
+        tag = self.tag()
+        border = sim.border_state(tag)
+        font_w = self.graphics.ui_font.size("0")[0]
+        if not border or border.get("war") is None:
+            self._lines(area, [("There is no war across the border.", theme.PANEL_TEXT_DIM),
+                               ("When the Blancos rise in Uruguay, the Federalist coronéis help them from here: "
+                                "you will choose whether to look away or keep the border.", theme.PANEL_TEXT_DIM)])
+            return
+        nation = sim.nation_manager.get_nation(border["rebel"])
+        stance = border.get("player", "neutral")
+        area = self._lines(area, [
+            (f"War across the border with the {getattr(nation, 'name', border['rebel'])}: the border is "
+             + ("closed by Rio." if border["closed"] else "open."), WARN if border["closed"] else theme.PANEL_TEXT),
+            (f"Across it so far: {border['rifles']:,} rifles and {border['volunteers']:,} volunteers; "
+             f"{border['caught']} smugglers caught.", theme.PANEL_TEXT),
+            (f"Your stance: {borderWar.STANCE_WORDS.get(stance, stance)}.", GOOD)])
+        area = self._action_row(area, [
+            ("Turn a blind eye", lambda: self._do(sim.set_border_stance, "blind"), stance != "blind"),
+            ("Keep the border", lambda: self._do(sim.set_border_stance, "enforce"), stance != "enforce"),
+            ("Stand aside", lambda: self._do(sim.set_border_stance, "neutral"), stance != "neutral"),
+            (f"Run rifles across ({borderWar.RUN_AP} AP, {borderWar.RUN_IP} IP)", lambda: self._do(sim.run_rifles),
+             player.action_points >= borderWar.RUN_AP and player.influence_points >= borderWar.RUN_IP)])
+        top = pygame.Rect(area.left, area.top, area.width, area.height // 2 - 4)
+        bottom = pygame.Rect(area.left, top.bottom + 8, area.width, area.bottom - top.bottom - 8)
+        fiefs = set(sim.border_fiefs(tag))
+        patrolling = {u.id for u in sim.patrolling_units(tag)}
+        rows = []
+        for unit in sorted(sim._all_units(), key=lambda u: str(u.id)):
+            if not sim.player_commands(unit) or unit.location not in fiefs or int(getattr(unit, "soldiers", 0) or 0) <= 0:
+                continue
+            on = unit.id in patrolling
+            rows.append(([unit.name, sim.province_label(unit.location), f"{int(unit.soldiers):,}", "patrols" if on else ""],
+                         [theme.PANEL_TEXT, theme.PANEL_TEXT, theme.PANEL_TEXT, GOOD],
+                         self._row_button(f"Patrol ({borderWar.PATROL_AP} AP, {borderWar.PATROL_DAYS} days)",
+                                          lambda u=unit.id: self._do(sim.order_patrol, u),
+                                          player.action_points >= borderWar.PATROL_AP)))
+        widths = [area.width - font_w * 64, font_w * 18, font_w * 9, font_w * 37]
+        self._list(top, "state_patrols", ["Your units on the border", "Where", "Men", ""], widths, rows,
+                   ["left", "left", "right", "left"])
+        rows = []
+        for pid in sim.hunt_targets():
+            lord = sim.lord_of(tag, pid)
+            chance = sim.hunt_chance(pid)
+            rows.append(([sim.province_label(pid), self._name(sim, lord, title=False), f"{sim.catch_chance(tag, pid) * 100:.0f}%"],
+                         [theme.PANEL_TEXT, theme.PANEL_TEXT, theme.PANEL_TEXT],
+                         self._row_button(f"Hunt smugglers ({chance}%, {borderWar.HUNT_AP} AP)",
+                                          lambda p=pid: self._do(sim.hunt_smugglers, p),
+                                          player.action_points >= borderWar.HUNT_AP)))
+        widths = [font_w * 20, area.width - font_w * 64, font_w * 12, font_w * 32]
+        self._list(bottom, "state_hunt", ["Smugglers' fief", "Lord", "Patrols", ""], widths, rows,
+                   ["left", "left", "right", "left"])
+
+    def _draw_rivals(self, area, sim, player):
+        tag = self.tag()
+        font_w = self.graphics.ui_font.size("0")[0]
+        lines = [(f"Your money: {int(getattr(player, 'wealth', 0) or 0):,}.  Feuds: "
+                  + (", ".join(sim._person_name(sim.people_manager.get_person(f['b'] if f['a'] == player.id else f['a']))
+                               + f" {f['score'].get(str(player.id), 0)}-"
+                               + f"{f['score'].get(str(f['b'] if f['a'] == player.id else f['a']), 0)}"
+                               for f in sim.feuds_of(tag, player.id)) or "none") + ".", theme.PANEL_TEXT)]
+        found = sim.player_boss_challenge()
+        items = []
+        if found is not None:
+            region, boss, mine, theirs = found
+            lines.append((f"Boss of {region} for your party: {sim._person_name(boss)} (power {theirs}; yours {mine}).",
+                          theme.PANEL_TEXT))
+            items.append((f"Challenge for the post ({sim.boss_chance()}%, {fiefRivalry.CHALLENGE_AP} AP, "
+                          f"{fiefRivalry.CHALLENGE_IP} IP)", lambda: self._do(sim.challenge_boss),
+                          mine >= 0.8 * theirs and player.influence_points >= fiefRivalry.CHALLENGE_IP))
+        for pid in sim.seizable_fiefs():
+            items.append((f"Seize {sim.province_label(pid)} ({fiefRivalry.SEIZE_AP} AP, {fiefRivalry.SEIZE_IP} IP)",
+                          lambda p=pid: self._do(sim.seize_fief, p), player.influence_points >= fiefRivalry.SEIZE_IP))
+        area = self._lines(area, lines)
+        if items:
+            area = self._action_row(area, items)
+        area = pygame.Rect(area.left, area.top, area.width, area.height - self.graphics.ui_font.get_linesize() - 6)
+        lords = []
+        for person in sim.feud_targets() + sim.vassal_targets():
+            if person not in lords:
+                lords.append(person)
+        rows = []
+        targets = sim.feud_targets()
+        for lord in lords:
+            short, color = self._party(sim, lord)
+            opinion = sim.politics.opinion(lord, player)
+            feud = sim.feud_between(tag, player.id, lord.id)
+            buttons = []
+            if feud is not None:
+                attack, defence, pid = sim.raid_odds(lord.id)
+                buttons.append((f"Raid {attack:,.0f} v {defence:,.0f}", lambda p=lord.id: self._do(sim.raid_estancias, p),
+                                attack > 0 and player.action_points >= fiefRivalry.RAID_AP))
+                buttons.append(("Peace", lambda p=lord.id: self._do(sim.end_feud, p),
+                                player.influence_points >= fiefRivalry.PEACE_IP))
+            elif lord in targets:
+                claims = sim.claimable_fiefs(player, lord)
+                if claims:
+                    buttons.append((f"Feud for {sim.province_label(claims[0])}",
+                                    lambda p=lord.id, c=claims[0]: self._do(sim.declare_feud, p, c),
+                                    player.influence_points >= fiefRivalry.FEUD_IP))
+                else:
+                    buttons.append(("Feud", lambda p=lord.id: self._do(sim.declare_feud, p),
+                                    player.influence_points >= fiefRivalry.FEUD_IP))
+            if lord in sim.vassal_targets():
+                if sim.approached(lord.id):
+                    money = fiefRivalry.MONEY_OFFERS[1]
+                    buttons.append((f"Protect {sim.vassal_chance(lord, 'protection')}%",
+                                    lambda p=lord.id: self._do(sim.offer_vassalage, p, "protection"),
+                                    player.influence_points >= fiefRivalry.PROTECTION_IP))
+                    buttons.append((f"Pay {money:,} {sim.vassal_chance(lord, 'money', money)}%",
+                                    lambda p=lord.id: self._do(sim.offer_vassalage, p, "money", money),
+                                    int(getattr(player, "wealth", 0) or 0) >= money))
+                else:
+                    buttons.append(("Court", lambda p=lord.id: self._do(sim.approach_lord, p),
+                                    player.action_points >= fiefRivalry.APPROACH_AP))
+            fiefs = ", ".join(sim.province_label(p) for p in sim.fiefs_of(tag, lord.id))
+            rows.append(([self._name(sim, lord, title=False), short, fiefs, f"{opinion:+.0f}"],
+                         [theme.PANEL_TEXT, color, theme.PANEL_TEXT, GOOD if opinion >= 0 else BAD],
+                         self._row_buttons(buttons)))
+        widths = [font_w * 20, font_w * 8, font_w * 15, font_w * 8, area.width - font_w * 51]
+        self._list(area, "state_rivals", ["Lord", "Party", "Fiefs", "Of you", ""], widths, rows,
+                   ["left", "left", "left", "right", "left"])
+        self._text(f"Feud {fiefRivalry.FEUD_AP} AP, {fiefRivalry.FEUD_IP} IP; raid {fiefRivalry.RAID_AP} AP (your men v theirs); "
+                   f"peace {fiefRivalry.PEACE_IP} IP; court {fiefRivalry.APPROACH_AP} AP, then protection "
+                   f"({fiefRivalry.OFFER_AP} AP, {fiefRivalry.PROTECTION_IP} IP) or money.",
+                   (area.left + 4, area.bottom - self.graphics.ui_font.get_linesize() - 2), theme.PANEL_TEXT_DIM,
+                   width=area.width - 8)
+
+    def _draw_power(self, area, sim, player):
+        tag = self.tag()
+        font_w = self.graphics.ui_font.size("0")[0]
+        state = sim._crisis(tag)
+        tension = state["tension"]
+        threshold = stateCrisis.RISING_THRESHOLD
+        war = sim.state_rising_war(tag)
+        lines = [(f"Tension {tension:.0f} (the Maragatos may rise past {threshold})"
+                  + (": the Federalists are up in arms!" if war is not None else "."), BAD if war is not None else theme.PANEL_TEXT)]
+        standings = sim.succession_standings(tag)[:4]
+        governor = sim.state_governor(tag)
+        ill = " (gravely ill)" if state.get("ill") else ""
+        lines.append((f"President {sim._person_name(governor)}{ill}. The party would pick: "
+                      + ", ".join(f"{sim._person_name(p)} ({v} lords)" for p, v, _ in standings) + ".", theme.PANEL_TEXT))
+        plot = state["coup"]
+        points, share, ours, loyal = sim.state_coup_preview()
+        if governor is not None and governor.id != player.id:
+            lines.append((f"Your plot: {len(plot['members'])} in it, exposure {plot['exposure']} of "
+                          f"{stateCrisis.FOUND_EXPOSURE}. Expected {points} coup points of {stateCrisis.COUP_WIN} "
+                          f"({share * 100:.0f}% of the Brigada; {ours:,} of ours against {loyal:,} in "
+                          f"{sim.province_label(state['capital'])}).", WARN if plot["exposure"] >= 40 else theme.PANEL_TEXT))
+        navy_state = sim._state_navy(tag)
+        squadron = sim.state_squadron(tag)
+        if squadron is not None:
+            how = {"admiral": "its admiral is your friend", "delegado": "you are Rio's delegado"}.get(navy_state.get("how"), "")
+            lines.append((f"{squadron.name}: " + (f"answers to you ({how})." if how else "answers to Rio.")
+                          + f" State flotilla: {len(navy_state.get('flotilla', []))} steamer(s).", theme.PANEL_TEXT))
+        area = self._lines(area, lines)
+        can_call, _ = sim.can_call_rising()
+        can_strike, _ = sim.can_strike_state()
+        items = [
+            (f"Call the Maragatos to arms ({stateCrisis.CALL_RISING_AP} AP, {stateCrisis.CALL_RISING_IP} IP)",
+             lambda: self._do(sim.call_rising), can_call),
+            (f"Canvass the party ({stateCrisis.CANVASS_AP} AP, {stateCrisis.CANVASS_IP} IP)", lambda: self._do(sim.canvass_party),
+             player.party == state.get("governing_party") and governor is not None and governor.id != player.id),
+            (f"Strike ({stateCrisis.STRIKE_AP} AP)", lambda: self._do(sim.strike_state_coup), can_strike),
+            ("Give up the plot", lambda: self._do(sim.give_up_state_plot), bool(plot["members"])),
+        ]
+        if squadron is not None and not navy_state.get("patron_hq"):
+            items.append((f"Court the admiral ({sim.court_admiral_chance()}%, {stateNavy.COURT_AP} AP, {stateNavy.COURT_IP} IP)",
+                          lambda: self._do(sim.court_admiral), player.influence_points >= stateNavy.COURT_IP))
+            items.append((f"Seek to be Rio's delegado ({sim.delegado_chance()}%, {stateNavy.DELEGADO_AP} AP, "
+                          f"{stateNavy.DELEGADO_IP} IP)", lambda: self._do(sim.seek_delegado),
+                          player.influence_points >= stateNavy.DELEGADO_IP))
+        if sim.can_raise_flotilla():
+            for ship in sim.flotilla_candidates()[:2]:
+                ap, ip = sim.flotilla_cost(ship)
+                items.append((f"Requisition the {ship.name} ({ap} AP, {ip} IP)",
+                              lambda i=ship.id: self._do(sim.raise_flotilla_ship, i), player.influence_points >= ip))
+        area = self._action_row(area, items)
+        rows = []
+        for person in sim.state_coup_candidates():
+            short, color = self._party(sim, person)
+            unit = sim._find_unit_by_id(person.Unit) if getattr(person, "Unit", 0) else None
+            post = unit.name if unit is not None and getattr(unit, "leader_id", 0) == person.id else ", ".join(
+                sim.province_label(p) for p in sim.fiefs_of(tag, person.id))
+            chance = sim.state_coup_join_chance(person)
+            rows.append(([self._name(sim, person, title=False), short, post, f"{sim.politics.opinion(person, player):+.0f}"],
+                         [theme.PANEL_TEXT, color, theme.PANEL_TEXT, theme.PANEL_TEXT],
+                         self._row_button(f"Approach ({chance}%, {stateCrisis.PLOT_AP} AP)",
+                                          lambda p=person.id: self._do(sim.state_approach_conspirator, p),
+                                          player.action_points >= stateCrisis.PLOT_AP)))
+        widths = [font_w * 24, font_w * 8, area.width - font_w * 70, font_w * 8, font_w * 30]
+        self._list(area, "state_plot", ["Plot with", "Party", "Post", "Of you", ""], widths, rows,
+                   ["left", "left", "left", "right", "left"])
 
     # --- Left: the family ---------------------------------------------------
 
@@ -189,6 +429,12 @@ class StateWindow(LogisticsWindow):
         font_w = self.graphics.ui_font.size("0")[0]
         pid = self._fief(sim)
         fief = sim.fief(tag, pid) if pid is not None else None
+        if self.tab == "border":
+            return self._draw_border(area, sim, player)
+        if self.tab == "rivals":
+            return self._draw_rivals(area, sim, player)
+        if self.tab == "power":
+            return self._draw_power(area, sim, player)
         if self.tab in ("deputy", "militia") and fief is None:
             self._text("You hold no fief.", (area.left + 4, area.top), WARN)
             return

@@ -78,6 +78,9 @@ def describe_effects(effects, faction_name=None):
                                 "starts a border clash",
                       "shelter": "Let them stay and leave in their own time"}.get(
             spec.get("choice"), "A border clash: our units fight them on our land, no land changes hands"))
+    spec = effects.get("state")
+    if spec and spec.get("label"):
+        parts.append(spec["label"])
     spec = effects.get("ally_call")
     if spec:
         parts.append("Join the war on our ally's side" if spec.get("join")
@@ -260,6 +263,11 @@ class EventManager(Saveable):
             war = next((w for w in self.simulation.wars if w.id == spec.get("war")), None)
             if war is not None:
                 diplomacy.answer_call(war, spec["defender"], spec["ally"], bool(spec.get("join")))
+        spec = effects.get("state")
+        if spec and hasattr(self.simulation, "state_event_choice"):
+            text = self.simulation.state_event_choice(spec)
+            if text:
+                self.simulation.__dict__.setdefault("player_messages", []).append(text)
         if effects.get("coup") and hasattr(self.simulation, "coup_event_choice"):
             self.simulation.coup_event_choice(effects["coup"])
         spec = effects.get("ai_coup")

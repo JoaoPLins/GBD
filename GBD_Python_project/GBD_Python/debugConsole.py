@@ -220,7 +220,13 @@ class DebugConsole:
 
     def cmd_state(self, args):
         tag = args[0].upper() if args else "RGS"
-        for line in self.sim.state_debug_lines(tag):
+        sim = self.sim
+        lines = list(sim.state_debug_lines(tag))
+        if sim.feudal_state(tag):
+            lines += sim.border_lines(tag) + sim.crisis_lines(tag) + sim.state_navy_lines(tag)
+            for feud in (sim._rivalry(tag) or {}).get("feuds", []):
+                lines.append(f"Feud {feud['a']} v {feud['b']} (claim {feud.get('claim')}): {feud['score']}")
+        for line in lines:
             self.write(f"  {line}", LOG_COLOR)
 
     def cmd_coup(self, args):

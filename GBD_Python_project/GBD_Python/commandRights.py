@@ -181,13 +181,16 @@ class CommandRightsMixin:
 	# --- The government moves the player ----------------------------------------------------
 
 	def _posting_rng(self, what):
-		return random.Random(f"posting-{what}-{self.current_year}-{self.current_month}-{self.current_day}")
+		"""Seeded by the date and the player, so not every game reposts on the same day."""
+		player = self.people_manager.get_player()
+		who = f"{getattr(player, 'id', 0)}-{getattr(player, 'name', '')}-{getattr(player, 'familyName', '')}-{self.player_nation}"
+		return random.Random(f"posting-{what}-{who}-{self.current_year}-{self.current_month}-{self.current_day}")
 
 	def daily_player_posting(self):
 		"""The Main HQ answers to the War ministry: a player at its head without the ministry
 		is given another HQ (by the minister's opinion of them)."""
 		led = self.player_led_unit()
-		if led is None or self.holds_war_ministry():
+		if led is None or self.holds_war_ministry() or self.feudal_player():
 			return None
 		main = self.main_hq_for(led.nation)
 		if main is None or main.id != led.id:
@@ -197,8 +200,8 @@ class CommandRightsMixin:
 	def monthly_player_posting(self):
 		"""Now and then the government moves the player: a bigger command if the minister likes
 		them, a smaller one if not, or their HQ under another HQ."""
-		if self.holds_war_ministry():
-			return None
+		if self.holds_war_ministry() or self.feudal_player():
+			return None            # a family's commands come from the commissions it seeks (statePolitics)
 		rng = self._posting_rng("month")
 		if rng.random() >= POSTING_CHANCE:
 			return None

@@ -32,6 +32,10 @@ from coupStrike import CoupStrikeMixin
 from junta import JuntaMixin
 from aiCoups import AiCoupsMixin
 from statePolitics import StatePoliticsMixin, load_state_spec
+from borderWar import BorderWarMixin
+from fiefRivalry import FiefRivalryMixin
+from stateCrisis import StateCrisisMixin
+from stateNavy import StateNavyMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -92,7 +96,8 @@ REBEL_SUPPORT_TO_FLIP = 60
 VOLUNTEER_RATE = 0.003
 
 class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, CommanderInitiativeMixin,
-				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, JuntaMixin, AiCoupsMixin, StatePoliticsMixin, threading.Thread, Saveable):
+				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, JuntaMixin, AiCoupsMixin, StatePoliticsMixin,
+				 BorderWarMixin, FiefRivalryMixin, StateCrisisMixin, StateNavyMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -269,6 +274,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self.daily_staff_hqs()                # no HQ left without a commander (coups)
 				self.daily_commanders()               # glory, truces, leaks, reports (commanderInitiative)
 				self.daily_state_politics()           # influence from fiefs (statePolitics)
+				self.daily_border()                   # the war across the border (borderWar)
 				if self.current_day % 7 == 0:
 					self._weekly_hq_logistics()
 				if self.current_day > 30:
@@ -286,6 +292,10 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 					self.monthly_junta()                  # a coup government's support (junta)
 					self.monthly_ai_coups()               # the officers' own plots (aiCoups)
 					self.monthly_state_politics()         # heirs, posts, fealty, the state's election
+					self.monthly_border()                 # smuggling, patrols, the family's stance
+					self.monthly_rivalry()                # feuds, heirless fiefs, boss posts (fiefRivalry)
+					self.monthly_state_crisis()           # tension, risings, the plot, succession
+					self.monthly_state_navy()             # the squadron a family won
 					self.events.monthly_tick()
 					self.prisons.monthly_tick()
 					self.incursions.monthly_tick()
@@ -1214,6 +1224,8 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				continue
 			if getattr(person, "Unit", 0) not in free_postings:
 				continue
+			if main is not None and person.Unit == main.id and person.id == getattr(main, "leader_id", 0) and unit.id != main.id:
+				continue                 # the Main HQ's commander isn't one of its free staff officers
 			candidates.append(person)
 		needed = self.required_rank(unit)
 		candidates.sort(key=lambda p: ((p.rank or 0) < needed, -p.skill_army, -p.loyalty))

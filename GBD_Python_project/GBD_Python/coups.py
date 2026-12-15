@@ -918,6 +918,8 @@ class CoupsMixin:
 			chooser = None
 			if politics is not None:
 				chooser = self.people_manager.get_person((politics.ministries or {}).get("war") or 0)
+			if chooser is None and hasattr(self, "state_governor"):
+				chooser = self.state_governor(unit.nation)     # a state of fiefs: its president
 			if chooser is None:
 				parent = next((u for u in self._all_units() if unit.id in (getattr(u, "subordinate_units_ids", None) or [])), None)
 				chooser = self.people_manager.get_person(getattr(parent, "leader_id", 0) or 0) if parent is not None else None

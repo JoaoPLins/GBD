@@ -165,10 +165,17 @@ class NavyCommandMixin:
         return not self.player_controls_navy(nation)
 
     def player_commands(self, thing):
-        return (thing is not None and thing.nation == self.sim.player_nation
-                and not getattr(thing, "civilian", False)
-                and getattr(thing, "mission", None) != "trade"      # a merchant sails for its owner
-                and self.player_controls_navy(thing.nation))
+        if thing is None or getattr(thing, "civilian", False) or getattr(thing, "mission", None) == "trade":
+            return False                                              # a merchant sails for its owner
+        if hasattr(self.sim, "state_navy_commands") and self.sim.state_navy_commands(thing):
+            return True          # a family's squadron or the state's flotilla (stateNavy.py)
+        return thing.nation == self.sim.player_nation and self.player_controls_navy(thing.nation)
+
+    def ai_runs_thing(self, thing):
+        """ai_runs for one ship or task force: a family's squadron isn't the AI's."""
+        if hasattr(self.sim, "state_navy_commands") and self.sim.state_navy_commands(thing):
+            return False
+        return self.ai_runs(thing.nation)
 
     def player_command_side(self, battle):
         """The player's side of a battle, if they command their ships there."""
@@ -609,7 +616,7 @@ class NavyCommandMixin:
         armed = {self._root(s.nation) for s in self.ships.values() if s.status != INTERNED}
         busy = set()
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
-            if (tf.mission != "bombard" or not self.ai_runs(tf.nation) or getattr(tf, "bombard_target", None)
+            if (tf.mission != "bombard" or not self.ai_runs_thing(tf) or getattr(tf, "bombard_target", None)
                     or tf.route or (getattr(self, "in_battle", None) and self.in_battle(tf))):
                 continue
             if tf.status not in IN_PORT:
@@ -624,7 +631,7 @@ class NavyCommandMixin:
         groups = {}
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
             root = self._root(ship.nation)
-            if (not self.ai_runs(ship.nation) or ship.tf_id or ship.status != DOCKED or ship.guns <= 0
+            if (not self.ai_runs_thing(ship) or ship.tf_id or ship.status != DOCKED or ship.guns <= 0
                     or not _navy().is_warship(ship)
                     or not ship.can_sail() or self.port_standing(ship.nation, ship.location) != HOME
                     or not all(b.get("shells", 0) > 0 for b in ship.batteries if b["count"])):
@@ -915,7 +922,7 @@ class NavyPeopleMixin:
 
     def ai_land_crews(self):
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
-            if not self.ai_runs(ship.nation):
+            if not self.ai_runs_thing(ship):
                 continue
             why = self.land_reason(ship)
             if why is None or (self.tf_of(ship) and getattr(self, "in_battle", None) and self.in_battle(self.tf_of(ship))):
