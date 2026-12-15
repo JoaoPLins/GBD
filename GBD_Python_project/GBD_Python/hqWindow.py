@@ -264,6 +264,9 @@ class HQWindow(LogisticsWindow):
         ok, text, new_unit = self.simulation().split_unit(unit_id, share)
         self.message = (ok, text)
 
+    def merge(self, unit_id, other_id) -> None:
+        self.message = self.simulation().merge_units(unit_id, other_id)
+
     def send_weapons(self, unit_id, key) -> None:
         sim = self.simulation()
         unit = sim._find_unit_by_id(unit_id)
@@ -470,6 +473,22 @@ class HQWindow(LogisticsWindow):
             self._text(why or "The new unit takes its share of men, supply, ammo, weapons and officers.",
                        (bx + 2, y + 2), theme.PANEL_TEXT_DIM, width=area.right - bx - 2)
             y += line_h + 10
+            others = [c for c in sim.merge_candidates(unit) if sim.player_commands(c[0])]
+            if others:
+                self._text("Merge in (same type, same province):", (area.left, y + 2), theme.PANEL_TEXT_DIM,
+                           width=area.width)
+                y += line_h + 2
+                bx = area.left
+                for other, can, why_not in others[:6]:
+                    label = f"{other.name} ({int(other.soldiers):,})"
+                    w = min(font.size(label)[0] + 20, area.width)
+                    if bx + w > area.right:
+                        bx = area.left
+                        y += line_h + 6
+                    self._button(pygame.Rect(bx, y, w, line_h + 2), label,
+                                 lambda o=other.id: self.merge(unit.id, o), accent=MOVE_ACCENT, enabled=can)
+                    bx += w + 6
+                y += line_h + 10
         if self.picking_parent:
             self._text("Click the unit it should answer to in the tree.", (area.left, y), GOOD, width=area.width)
             y += line_h

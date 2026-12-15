@@ -19,6 +19,12 @@ Splitting (split_unit): a unit out of battle and standing still hands a share of
 a new unit of the same type in the same province: the same share of its reserve, horses,
 wagons, supply, ammo and weapons, and of its officers; morale, organization and experience go
 along. The new unit answers to the same parent and has no commander until one is appointed.
+
+Merging (merge_units) puts it back together: another unit of the same type standing in the same
+province joins this one with all its men, supplies and weapons; morale, organization, experience
+and fatigue average by men. Its officers come along while there are posts (the rest join the
+Main HQ staff, as does its commander, unless this unit has none and takes them); the units under
+it now answer to this one.
 """
 import math
 import re
@@ -115,8 +121,9 @@ class TroopMovesMixin:
 			if home is not None:
 				home.units_from_here.append(new.id)
 			parent = self.oob_parent(unit.id)
-			if parent is not None:
-				parent.subordinate_units_ids.append(new.id)
+			if parent is not None:                     # listed right after the unit it came from
+				subs = parent.subordinate_units_ids
+				subs.insert(subs.index(unit.id) + 1 if unit.id in subs else len(subs), new.id)
 			for each in (unit, new):
 				each.calculate_logistics_value()
 				each.calculate_logistic_consumption()
@@ -130,6 +137,111 @@ class TroopMovesMixin:
 		while f"{base}, Detachment {number}" in names:
 			number += 1
 		return f"{base}, Detachment {number}"
+
+	def can_merge(self, unit, other):
+		"""(ok, why not) for merging other into unit."""
+		if unit is None or other is None or unit.id == other.id:
+			return False, "Pick two units."
+		if getattr(unit, "type", None) in NO_SPLIT_TYPES or getattr(other, "type", None) in NO_SPLIT_TYPES:
+			return False, "Headquarters don't merge."
+		if self._get_root_nation_tag(unit.nation) != self._get_root_nation_tag(other.nation):
+			return False, "Only units of the same army merge."
+		if unit.type != other.type:
+			return False, "Only units of the same type merge."
+		if unit.location != other.location:
+			return False, "Both must stand in the same province."
+		if bool(self._naval_unit(unit)) != bool(self._naval_unit(other)):
+			return False, "A naval unit merges only with another naval unit."
+		leader = self.people_manager.get_person(getattr(other, "leader_id", 0) or 0)
+		if leader is not None and leader.Personality == 0:
+			return False, f"You command {other.name} yourself: merge the other unit into it."
+		combat = getattr(self, "combat", None)
+		for each in (unit, other):
+			if combat is not None and combat.in_battle(each.id):
+				return False, f"{each.name} is in a battle."
+			if self._find_movement_index(each.id) is not None:
+				return False, f"{each.name} is on the march: stop it first."
+			if self.sea_move_of(each.id) is not None:
+				return False, f"{each.name} is moving by sea."
+			if any(e and e[0] == each.id for e in self.mobilization_queue):
+				return False, f"{each.name} is mobilizing."
+			if getattr(each, "status", None) == 0:
+				return False, f"{each.name} is quartered: mobilize it first."
+		return True, ""
+
+	def merge_candidates(self, unit):
+		"""Units that could merge into this one now: [(unit, ok, why)]."""
+		if unit is None:
+			return []
+		found = []
+		for other in sorted(self._all_units(), key=lambda u: str(u.id)):
+			if other.id == unit.id or other.location != unit.location or other.type != unit.type:
+				continue
+			if self._get_root_nation_tag(other.nation) != self._get_root_nation_tag(unit.nation):
+				continue
+			if getattr(other, "type", None) in NO_SPLIT_TYPES or getattr(other, "soldiers", 0) <= 0:
+				continue
+			ok, why = self.can_merge(unit, other)
+			found.append((other, ok, why))
+		return found
+
+	def merge_units(self, unit_id, other_id):
+		"""Merge other into unit. Returns (ok, text)."""
+		unit, other = self._find_unit_by_id(unit_id), self._find_unit_by_id(other_id)
+		ok, why = self.can_merge(unit, other)
+		if not ok:
+			return False, why
+		with self._state_lock:
+			a, b = int(unit.soldiers or 0), int(other.soldiers or 0)
+			total = max(1, a + b)
+			for attr in ("morale", "organization", "experience", "fatigue"):
+				if hasattr(unit, attr) and hasattr(other, attr):
+					mixed = (float(getattr(unit, attr) or 0) * a + float(getattr(other, attr) or 0) * b) / total
+					setattr(unit, attr, int(round(mixed)) if isinstance(getattr(unit, attr), int) else mixed)
+			for attr in ("soldiers", "reserve", "transport_H", "transport_V", "suply", "ammo"):
+				setattr(unit, attr, int(getattr(unit, attr, 0) or 0) + int(getattr(other, attr, 0) or 0))
+			unit.targetsize = int(getattr(unit, "targetsize", a) or a) + int(getattr(other, "targetsize", b) or b)
+			for eq_id, count in sorted(other.equipment.items(), key=lambda kv: str(kv[0])):
+				if count > 0:
+					unit.equipment[eq_id] = unit.equipment.get(eq_id, 0) + count
+			other.equipment = {}
+			# Its commander: takes over a unit with none, else joins the staff.
+			leader = self.people_manager.get_person(getattr(other, "leader_id", 0) or 0)
+			if leader is not None:
+				if not getattr(unit, "leader_id", 0):
+					other.set_unit_leader(0)
+					unit.set_unit_leader(leader.id)
+					leader.Unit = unit.id
+					leader.give_job(1)
+				else:
+					self._relieved_to_staff(other, leader)
+			# Its officers, while there are posts.
+			officers = [self.people_manager.get_person(i) for i in list(other.officers)]
+			officers = sorted((p for p in officers if p is not None), key=lambda p: (-(p.rank or 0), p.id))
+			main = self.main_hq_for(unit.nation)
+			for person in officers:
+				cap = self.officer_cap(unit)
+				if cap is None or len(unit.officers) < cap:
+					self._post_officer(unit, person)
+				elif main is not None and main.id != unit.id:
+					self._post_officer(main, person)
+				else:
+					self._detach_person(person)
+					person.Unit = 0
+					person.give_job(0)
+			# The units under it now answer to this one.
+			children = [c for c in (getattr(other, "subordinate_units_ids", None) or []) if c != unit.id]
+			unit.subordinate_units_ids.extend(c for c in children if c not in unit.subordinate_units_ids)
+			other.subordinate_units_ids = []
+			for pid, attr in ((other.location, "units_in_here"), (other.home, "units_from_here")):
+				province = self.game_map.get_province_object_by_id(pid)
+				if province is not None and other.id in getattr(province, attr, []):
+					getattr(province, attr).remove(other.id)
+			self.remove_unit(other)
+			unit.calculate_logistics_value()
+			unit.calculate_logistic_consumption()
+			self.update_leadership(unit)
+		return True, f"{other.name} merges into {unit.name} ({unit.soldiers:,} men)."
 
 	# --- Moving by sea ------------------------------------------------------------------------
 

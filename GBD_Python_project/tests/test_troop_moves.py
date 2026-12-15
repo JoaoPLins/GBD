@@ -55,6 +55,42 @@ def test_a_unit_on_the_march_or_too_small_cant_split(sim):
     assert not sim.split_unit("unit122", 0.5)[0]
 
 
+def test_merging_puts_a_split_unit_back_together(sim):
+    battalion = unit(sim, "unit5")
+    battalion.status = 1
+    battalion.ammo = 1000
+    battalion.equipment = {3: 600}
+    men, supply, officers = battalion.soldiers, battalion.suply, len(battalion.officers)
+    ok, _, part = sim.split_unit(battalion.id, 0.5)
+    assert ok
+    part.morale = 50
+    assert any(o.id == part.id and can for o, can, _ in sim.merge_candidates(battalion))
+    ok, text = sim.merge_units(battalion.id, part.id)
+    assert ok, text
+    assert sim._find_unit_by_id(part.id) is None
+    assert battalion.soldiers == men and battalion.suply == supply and battalion.ammo == 1000
+    assert battalion.equipment[3] == 600
+    assert len(battalion.officers) == officers
+    assert battalion.morale == round((100 * 300 + 50 * 300) / 600)
+    here = sim.game_map.get_province_object_by_id(battalion.location).units_in_here
+    assert part.id not in here and battalion.id in here
+    assert sim.oob_parent(part.id) is None
+
+
+def test_only_units_of_one_type_in_one_province_merge(sim):
+    battalion, guard = unit(sim, "unit5"), unit(sim, "unit3")
+    battalion.status = guard.status = 1
+    assert sim.can_merge(battalion, guard)[0]              # both infantry at Montevideo
+    guard.location = 2
+    assert not sim.merge_units(battalion.id, guard.id)[0]
+    guard.location = battalion.location
+    artillery = next(u for u in sim._all_units() if u.nation == "URU" and u.type == 3)
+    artillery.location = battalion.location
+    assert not sim.can_merge(battalion, artillery)[0]
+    main = sim.main_hq_for("URU")
+    assert not sim.can_merge(main, battalion)[0]
+
+
 # --- By sea -------------------------------------------------------------------------------------
 
 def test_troops_cross_the_plate_by_troop_ship_to_an_allied_port(sim):
