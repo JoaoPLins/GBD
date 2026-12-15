@@ -458,6 +458,21 @@
           "role": "party_leader",
           "faction": 10,
           "gender": "m"
+        },
+        {
+          "party": 3,
+          "name": "Manuel",
+          "family": "Quintana",
+          "born": 1835,
+          "month": 10,
+          "home": 94,
+          "type": 3,
+          "personality": 3,
+          "loyalty": 90,
+          "influence": 75,
+          "role": "candidate",
+          "faction": 7,
+          "gender": "m"
         }
       ],
       "legislature": {
@@ -668,7 +683,9 @@
           1904,
           10
         ],
-        "_comment": "Elected by the Congress here (the electoral college of 1904); Roca's term ends in October 1904."
+        "by": "electoral_college",
+        "gran_elector": true,
+        "_comment": "The 1853 constitution: each district elects electors (twice its deputies and senators, the winning list takes them all); an absolute majority elects, else Congress chooses between the two leaders. The outgoing president names his party's candidate. Roca's term ends in October 1904."
       }
     }
   ],

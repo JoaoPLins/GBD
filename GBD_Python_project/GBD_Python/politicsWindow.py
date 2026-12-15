@@ -163,6 +163,10 @@ class PoliticsWindow(LogisticsWindow):
             note = ""
         self._text(self._person_name(head) + note, (area.left + 120, y), theme.PANEL_TEXT, width=area.width - 120)
         y += line_h
+        college_text = manager.college_text(politics.tag) if hasattr(manager, "college_text") else ""
+        if college_text and not junta:
+            self._text(college_text, (area.left + 120, y), theme.PANEL_TEXT_DIM, width=area.width - 120)
+            y += line_h
 
         # Tension meter with the revolt threshold.
         self._text("Tension", (area.left, y), theme.PANEL_TEXT_DIM, width=120)
@@ -486,7 +490,7 @@ class PoliticsWindow(LogisticsWindow):
         rest_top = balance_rect.bottom + pad
         col_w = (inner.width - 2 * pad) // 3
         rest_h = inner.bottom - rest_top
-        state_rect = pygame.Rect(inner.left, rest_top, col_w, line_h * 8 + 52)
+        state_rect = pygame.Rect(inner.left, rest_top, col_w, line_h * 9 + 60)
         rows = len(politics.parties) + sum(len(manager.party_factions(p)) for p in politics.parties)
         parties_rect = pygame.Rect(inner.left, state_rect.bottom + pad, col_w, (line_h + 8) * (rows + 1) + 46)
         log_rect = pygame.Rect(inner.left, parties_rect.bottom + pad, col_w, inner.bottom - parties_rect.bottom - pad)

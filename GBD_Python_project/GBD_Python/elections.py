@@ -14,6 +14,13 @@ a party. The player may campaign in a district themselves (CAMPAIGN_HERE_IP infl
 Assignments are kept in politics.campaigners as [district key, party id, person id] and
 cleared after the election.
 
+Argentina ("by": "electoral_college", "gran_elector": true) keeps the 1853 constitution:
+each district elects a full slate of electors (twice its deputies and senators, the list
+with the most votes taking them all); an absolute majority of electors elects, else Congress
+picks between the two leaders. The outgoing president, the "gran elector", names his party's
+candidate: the scenario's named "candidate" leader while he lives and stays in the party
+(Manuel Quintana for 1904), else the one he thinks best of, his own faction's men first. The tally is kept in presidency["college"].
+
 A junta (a long coup, coups.py) holds no elections. A short coup's general election
 (politics.general_election [year, month]) elects every house and then the president.
 """
@@ -23,7 +30,8 @@ import random
 CAMPAIGN_MONTHS = 6
 CAMPAIGN_DISTRICT_MAX = 8.0     # points of support one party's campaigners can add in a district
 CAMPAIGN_HERE_IP = 10
-CONTESTED = (20.0, 60.0)        # a party contests a district where its support is in this range
+CONTESTED = (20.0, 60.0)
+GRAN_ELECTOR_FACTION = 20      # the outgoing president favours his own faction's men        # a party contests a district where its support is in this range
 
 
 def _add_months(year, month, months):
@@ -183,28 +191,111 @@ class ElectionsMixin:
         politicians = [p for p in people if p.type == 3] or people
         return max(politicians, key=lambda p: (p.influence, getattr(p, "skill_politics", 0), -p.id), default=None)
 
-    def elect_president(self, tag):
-        """The General Assembly elects the president. Returns the person, or None."""
-        politics = self.nations.get(tag)
-        if politics is None or not politics.houses:
-            return None
+    def _assembly_seats(self, politics):
         seats = {}
         for house in politics.houses.values():
             for party_id, n in house.get("seats", {}).items():
                 seats[party_id] = seats.get(party_id, 0) + n
-        ranked = sorted((pid for pid in seats if seats[pid] > 0 and not self.abstains(pid)),
-                        key=lambda pid: (-seats[pid], pid))
-        winner = None
-        party_id = None
-        for pid in ranked:
-            winner = self.presidential_candidate(tag, pid)
-            if winner is not None:
-                party_id = pid
-                break
-        presidency = getattr(politics, "presidency", None)
+        return seats
+
+    def electoral_college(self, tag, rng=None):
+        """Argentina's way (the 1853 constitution): each district elects a full slate of
+        electors, twice its deputies and senators, and the list with the most votes takes them
+        all. Returns {"electors": [[party, n]], "total": n, "districts": [[name, party, n]]}."""
+        deputies, districts = self.house_seats_by_district(tag, "deputies")
+        senators, _ = self.house_seats_by_district(tag, "senate")
+        electors = {}
+        rows = []
+        for district in districts:
+            n = 2 * (int(deputies.get(district["key"], 0)) + int(senators.get(district["key"], 0)))
+            votes = self.district_votes(tag, district, rng)
+            if not n or not votes:
+                continue
+            party_id = max(sorted(votes), key=lambda pid: votes[pid])
+            electors[party_id] = electors.get(party_id, 0) + n
+            rows.append([district["name"], party_id, n])
+        total = sum(electors.values())
+        return {"electors": [[pid, electors[pid]] for pid in sorted(electors, key=lambda p: (-electors[p], p))],
+                "total": total, "districts": rows}
+
+    def _gran_elector_pick(self, tag, party_id):
+        """The outgoing president names his party's candidate (the 'gran elector'): the one he
+        thinks best of, of his own faction first, never himself."""
+        politics = self.nations[tag]
+        head = self._person(politics.head_of_state)
+        if head is None or not head.alive or head.party != party_id or head.Personality == 0:
+            return None
+        people = [p for p in self.simulation.people_manager.people_list[1:]
+                  if p is not None and p.alive and p.party == party_id and p.type == 3 and p.age >= 30
+                  and p.Personality != 0 and p.id != head.id and getattr(p, "prisoner_of", None) is None
+                  and self.country_of(p.nation) == tag]
+        named = [(str(spec.get("name", "")), str(spec.get("family", "")))
+                 for spec in (getattr(self, "_leader_specs", None) or {}).get(tag, [])
+                 if spec.get("role") == "candidate" and int(spec.get("party", 0) or 0) == party_id]
+        heir = next((p for p in people if (p.name, p.familyName) in named), None)
+        if heir is not None:          # the scenario's man (Quintana in 1904)
+            return heir
+        score = lambda p: (p.influence + self.opinion(head, p) + (GRAN_ELECTOR_FACTION if p.faction == head.faction else 0))
+        return max(people, key=lambda p: (score(p), -p.id), default=None)
+
+    def college_text(self, tag):
+        """One line on an electoral college: the last tally, or its size before the first vote."""
+        if self.presidency_spec(tag).get("by") != "electoral_college":
+            return ""
+        politics = self.politics_of(tag)
+        college = (getattr(politics, "presidency", None) or {}).get("college")
+        if college:
+            tally = ", ".join(f"{self.party(pid).short} {n}" for pid, n in college["electors"])
+            how = " (Congress chose)" if college.get("by") == "congress" else ""
+            return f"Electors {college['year']}: {tally} of {college['total']}{how}"
+        size = self.electoral_college(tag)["total"]
+        return f"Elected by a college of {size} electors"
+
+    def elect_president(self, tag):
+        """Elect the president when the term ends. Returns the person, or None.
+
+        By default the General Assembly (both houses together) elects: the party with the
+        most seats names its candidate. With "by": "electoral_college" (Argentina) the
+        districts elect electors, and an absolute majority of them elects; short of one,
+        Congress chooses between the two leading candidates. Where "gran_elector" is set the
+        outgoing president names his party's candidate."""
+        politics = self.nations.get(tag)
+        if politics is None or not politics.houses:
+            return None
+        presidency = getattr(politics, "presidency", None) or {}
+        spec = self.presidency_spec(tag)
+        seats = self._assembly_seats(politics)
+        year, month = self._year(), self._month()
+        candidates = {}
+
+        def candidate(pid):
+            if pid not in candidates:
+                person = self._gran_elector_pick(tag, pid) if spec.get("gran_elector") else None
+                candidates[pid] = person or self.presidential_candidate(tag, pid)
+            return candidates[pid]
+
+        winner = party_id = None
+        how = "assembly"
+        if spec.get("by") == "electoral_college":
+            college = self.electoral_college(tag, random.Random(f"college-{tag}-{year}-{month}"))
+            ranked = [pid for pid, _ in college["electors"] if candidate(pid) is not None]
+            got = dict((pid, n) for pid, n in college["electors"])
+            if ranked and got[ranked[0]] * 2 > college["total"]:
+                party_id, how = ranked[0], "college"
+            elif ranked:
+                pair = ranked[:2]
+                party_id = max(pair, key=lambda pid: (seats.get(pid, 0), got[pid], -pid))
+                how = "congress"
+            presidency["college"] = dict(college, year=year, by=how)
+        else:
+            ranked = sorted((pid for pid in seats if seats[pid] > 0 and not self.abstains(pid)),
+                            key=lambda pid: (-seats[pid], pid))
+            party_id = next((pid for pid in ranked if candidate(pid) is not None), None)
+        if party_id is not None:
+            winner = candidate(party_id)
         if presidency:
-            presidency["last"] = [self._year(), self._month()]
-            presidency["next"] = _add_months(self._year(), self._month(), 12 * int(presidency.get("term", 4)))
+            presidency["last"] = [year, month]
+            presidency["next"] = _add_months(year, month, 12 * int(presidency.get("term", 4)))
         if winner is None:
             return None
         changed = party_id != politics.ruling_party
@@ -212,8 +303,16 @@ class ElectionsMixin:
         politics.ruling_party = party_id
         if changed:
             self.new_government(tag)
-        self.add_log(tag, f"The General Assembly elects {winner.name} {winner.familyName} "
-                          f"({self.party_name(party_id)}) president.")
+        who = f"{winner.name} {winner.familyName} ({self.party_name(party_id)})"
+        if how == "assembly":
+            text = f"The General Assembly elects {who} president."
+        else:
+            college = presidency["college"]
+            tally = ", ".join(f"{self.party_name(pid)} {n}" for pid, n in college["electors"])
+            text = (f"The electoral college ({tally} of {college['total']} electors) "
+                    + (f"elects {who} president." if how == "college"
+                       else f"gives nobody a majority: Congress elects {who} president."))
+        self.add_log(tag, text)
         return winner
 
     def general_election(self, tag):

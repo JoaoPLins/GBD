@@ -396,6 +396,13 @@ class DebugConsole:
         for key, house in sorted(state.houses.items()):
             seats = ", ".join(f"{politics.party_name(p)} {n}" for p, n in house["seats"].items())
             self.write(f"  {house['name']}: {seats} (of {house['total']}); next {house['next'][1]}/{house['next'][0]}")
+        head = self.sim.people_manager.get_person(state.head_of_state)
+        presidency = getattr(state, "presidency", None) or {}
+        nxt = presidency.get("next") or []
+        self.write(f"  President: {head.name + ' ' + head.familyName if head else 'none'}"
+                   + (f"; next election {nxt[1]}/{nxt[0]}" if len(nxt) == 2 else ""))
+        if hasattr(politics, "college_text") and politics.college_text(tag):
+            self.write(f"  {politics.college_text(tag)}")
         for spec in politics.ministry_specs(tag):
             minister = politics.minister(tag, spec["key"])
             who = f"{minister.name} {minister.familyName} ({minister.id}, {politics.faction_name(minister.faction)})" \

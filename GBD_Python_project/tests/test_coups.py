@@ -180,15 +180,57 @@ def test_a_coup_saves_and_loads(sim, tmp_path):
     assert war.coup == "short"
 
 
-def test_the_assembly_elects_a_president_who_cannot_succeed_himself(sim):
+def _person_named(sim, family):
+    return next(p for p in sim.people_manager.people_list[1:] if p is not None and p.familyName == family)
+
+
+def test_argentinas_electoral_college_elects_the_gran_electors_man(sim):
     politics = sim.politics
     state = politics.nation_politics("ARG")
     roca = state.head_of_state
     assert state.presidency["next"] == [1904, 10]
+    assert politics.college_text("ARG") == "Elected by a college of 300 electors"   # twice 120 deputies and 30 senators
     sim.current_year, sim.current_month = 1904, 10
     quiet(politics.government_month, "ARG")
-    assert state.head_of_state != roca and state.ruling_party == 3
-    assert state.presidency["next"] == [1910, 10]
+    college = state.presidency["college"]
+    assert college["total"] == 300 and college["by"] == "college"
+    assert sum(n for _, _, n in college["districts"]) == 300
+    assert all(pid != 4 for pid, _ in college["electors"])        # the UCR abstains
+    assert state.head_of_state == _person_named(sim, "Quintana").id != roca   # Roca's choice, not himself
+    assert state.ruling_party == 3 and state.presidency["next"] == [1910, 10]
+    assert "electoral college" in politics.log[-1][2] and "Electors 1904" in politics.college_text("ARG")
+
+
+def test_without_his_man_the_gran_elector_names_his_own_factions_favourite(sim):
+    politics = sim.politics
+    state = politics.nation_politics("ARG")
+    _person_named(sim, "Quintana").alive = False
+    roca = sim.people_manager.get_person(state.head_of_state)
+    pick = politics._gran_elector_pick("ARG", 3)
+    assert pick is not None and pick.id != roca.id and pick.party == 3 and pick.faction == roca.faction
+
+
+def test_a_split_college_goes_to_congress(sim):
+    politics = sim.politics
+    state = politics.nation_politics("ARG")
+    split = {"electors": [[5, 140], [3, 130], [4, 30]], "total": 300, "districts": []}
+    politics.electoral_college = lambda tag, rng=None: split
+    sim.current_year, sim.current_month = 1904, 10
+    quiet(politics.elect_president, "ARG")
+    assert state.presidency["college"]["by"] == "congress"
+    assert state.ruling_party == 3                    # Congress, where the PAN holds most seats, chooses
+    assert "Congress elects" in politics.log[-1][2]
+
+
+def test_uruguays_general_assembly_still_elects(sim):
+    politics = sim.politics
+    state = politics.nation_politics("URU")
+    batlle = state.head_of_state
+    sim.current_year, sim.current_month = 1907, 3
+    quiet(politics.elect_president, "URU")
+    assert state.head_of_state != batlle and "college" not in state.presidency
+    assert politics.college_text("URU") == ""
+    assert "General Assembly" in politics.log[-1][2]
 
 
 def test_parties_send_politicians_to_campaign_in_the_districts(sim):
