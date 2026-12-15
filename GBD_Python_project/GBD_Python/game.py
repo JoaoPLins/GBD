@@ -1023,19 +1023,19 @@ class Game:
                                     continue
 
                                 self.simulation.cancel_sea_move(unit.id)
-                                route = self.simulation.pathing(unit.id, province["id"])
-                                if route:
-                                    queued_count += 1
-                                elif not getattr(self.simulation, "path_refusal", None) and unit.location != province["id"]:
-                                    # No way by land: by troop ship between friendly ports (troopMoves).
-                                    ok, text = self.simulation.order_sea_move(unit.id, province["id"])
-                                    self._message(text, error=not ok)
-                                    if ok:
-                                        queued_count += 1
-                                    else:
+                                # Through its commander, who may stall, lose or refuse it (commanderSchemes);
+                                # with no way by land, by troop ship between friendly ports (troopMoves).
+                                outcome, text = self.simulation.order_unit_move(unit.id, province["id"])
+                                if outcome == "none":
+                                    if text and not getattr(self.simulation, "path_refusal", None):
+                                        self._message(text, error=True)
                                         blocked_ids.append(unit.id)
+                                    else:
+                                        failed_ids.append(unit.id)
                                 else:
-                                    failed_ids.append(unit.id)
+                                    queued_count += 1
+                                    if text and outcome == "moving":
+                                        self._message(text)
 
                             if queued_count > 0:
                                 print(f"Queued movement for {queued_count} unit(s) to province {province['id']}.")

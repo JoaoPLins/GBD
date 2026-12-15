@@ -24,6 +24,7 @@ from shipLogistics import ShipLogisticsMixin
 from troopMoves import TroopMovesMixin
 from startingOOB import build_starting_oob
 from commandRights import CommandRightsMixin
+from commanderSchemes import CommanderSchemesMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -83,7 +84,7 @@ REBEL_SUPPORT_TO_FLIP = 60
 # Every month a rising holds a province, this share of the party's supporters there volunteers.
 VOLUNTEER_RATE = 0.003
 
-class Simulation(TroopMovesMixin, CommandRightsMixin, threading.Thread, Saveable):
+class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -266,6 +267,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, threading.Thread, Saveable
 					self._monthly_officers()
 					self._monthly_hq_commanders()
 					self.monthly_player_posting()
+					self.monthly_provocations()
 					self.events.monthly_tick()
 					self.prisons.monthly_tick()
 					self.incursions.monthly_tick()
@@ -298,6 +300,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, threading.Thread, Saveable
 					economy.daily_tick()
 
 		self._process_mobilization()
+		self.hourly_orders()                      # stalled and lost orders (commanderSchemes)
 		self._process_movements()
 		self._process_train_movements()
 		navy = getattr(self, "navy", None)
@@ -1504,14 +1507,17 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, threading.Thread, Saveable
 	# finds officers, commissioning civilians or raising sergeants when the staff runs dry.
 
 	def hq_commanders_over(self, unit):
-		"""NPC commanders of the HQs above this unit, nearest first."""
+		"""NPC commanders of the HQs above this unit, nearest first, up to the player's own HQ
+		(what is under the player's command is theirs to change)."""
 		found, seen = [], set()
 		parent = self.oob_parent(unit.id)
 		while parent is not None and parent.id not in seen:
 			seen.add(parent.id)
 			if getattr(parent, "type", None) == 5:
 				leader = self.people_manager.get_person(getattr(parent, "leader_id", 0) or 0)
-				if leader is not None and leader.Personality != 0:
+				if leader is not None and leader.Personality == 0:
+					break
+				if leader is not None:
 					found.append(leader)
 			parent = self.oob_parent(parent.id)
 		return found

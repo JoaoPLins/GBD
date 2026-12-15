@@ -123,7 +123,11 @@ class CommandRightsMixin:
 		if province is not None:
 			province.units_in_here.append(hq.id)
 			province.units_from_here.append(hq.id)
-		parent.subordinate_units_ids.append(hq.id)
+		# Listed before the parent's other HQs whose units answer to another ministry (Home Army, navy).
+		apart = [i for i, uid in enumerate(parent.subordinate_units_ids)
+				 if (u := self._find_unit_by_id(uid)) is not None and getattr(u, "type", None) == 5
+				 and (self.ministry_of_unit(u) != "war" or self._naval_unit(u))]
+		parent.subordinate_units_ids.insert(apart[0] if apart else len(parent.subordinate_units_ids), hq.id)
 		hq.calculate_logistics_value()
 		hq.calculate_logistic_consumption()
 		return hq
