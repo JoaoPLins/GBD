@@ -228,6 +228,10 @@ class DebugConsole:
             ours, total, share = sim.coup_forces()
             self.write(f"  {state['phase']} {state['goal']} coup in {state['nation']}: exposure {state['exposure']:.0f}, "
                        f"forces {ours:,}/{total:,} ({share:.0%})", LOG_COLOR)
+            points = sim.coup_points()
+            self.write(f"  Coup points {points['total']:.0f}: army {points['army']:.0f}, navy {points['navy']:.0f}, "
+                       f"places {points['sites']:.0f}; places held: {', '.join(state.get('sites_held', [])) or 'none'}; "
+                       f"ships {len(state.get('ships', []))}", LOG_COLOR)
             for person in sim.coup_members():
                 self.write(f"    {person.name} {person.familyName}: promised {state['members'][str(person.id)]}", LOG_COLOR)
         for row in sim.__dict__.get("coup_history", []):

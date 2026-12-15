@@ -281,7 +281,7 @@ def test_units_under_an_hq_that_goes_over_follow_it_by_chance(sim):
     odds = sim.coup_follow_odds()
     assert odds[main.id] == 1.0                                   # a conspirator's own unit is sure
     children = [c for c in sim.oob_children(main) if not sim._naval_unit(c) and c.id != sim.player_led_unit().id]
-    assert children and all(c.id not in odds for c in sim.oob_children(main) if sim._naval_unit(c))   # no ships
+    assert children and all(c.id in odds for c in sim.oob_children(main) if sim._naval_unit(c))   # Montevideo is a port: the navy's HQs too
     assert all(0.0 < odds[c.id] < 1.0 for c in children)
     leaderless = children[0]
     leaderless.leader_id = 0
@@ -309,3 +309,82 @@ def test_the_presidents_faction_rarely_follows(sim):
     loyal, reasons = sim.follow_chance(unit)
     assert loyal < loyal_before and loyal == 0.05
     assert any(r == "The president's faction" for r, _ in reasons)
+
+
+def admirals(sim):
+    return [p for p, u in sim.coup_candidates() if getattr(u, "naval_hq", None)]
+
+
+def test_coup_points_come_from_men_ships_and_places(sim):
+    lose_war_ministry(sim)
+    assert sim.coastal_capital("URU") and admirals(sim)      # Montevideo is a port: admirals can be won over
+    all_follow(sim)
+    win_over(sim, [main_hq_commander(sim)] + admirals(sim))
+    before = sim.coup_points()
+    assert before["army"] > 0 and before["navy"] > 0 and before["coastal"]
+    to_capital(sim)
+    ok, text = quiet(sim.fire_coup)
+    assert ok and "raise our flag" in text
+    state = sim.coup_state()
+    ships = [sim.navy.ships[s] for s in state["ships"]]
+    assert ships and all(s.nation == "URUC" for s in ships)
+    assert all(sim.navy.task_forces[s.tf_id].nation == "URUC" for s in ships if s.tf_id)
+    sites = {s["name"]: s for s in sim.coup_sites("URU")}
+    assert "Casa de Gobierno" in sites and "Capitanía del Puerto" in sites
+    assert abs(sum(s["value"] for s in sites.values()) - 35) < 0.01
+    for _ in range(24):
+        if sim.coup_state() is None:
+            break
+        points = sim.coup_points()
+        assert abs(points["total"] - points["army"] - points["navy"] - points["sites"]) < 0.01
+        quiet(sim._advance_one_tick)
+    assert sim.coup_state() is None and sim.player_nation == "URU"       # won
+    assert all(s.nation == "URU" for s in ships)                          # the ships come home
+
+
+def test_places_are_taken_by_the_coups_men_in_the_capital(sim):
+    lose_war_ministry(sim)
+    to_capital(sim)
+    quiet(sim.fire_coup)
+    state = sim.coup_state()
+    sim._men_in_capital = lambda tag, rebel, cap: (5000, 0)
+    for _ in range(12):
+        sim.tick_count += 1
+        quiet(sim.street_fighting)
+    assert len(state["sites_held"]) == len(sim.coup_sites("URU"))
+    held = sim.coup_points()["sites"]
+    assert abs(held - 35) < 0.01
+    sim._men_in_capital = lambda tag, rebel, cap: (0, 5000)
+    for _ in range(30):
+        sim.tick_count += 1
+        quiet(sim.street_fighting)
+    assert not state["sites_held"]                                        # the loyal troops win them back
+
+
+def test_an_inland_capital_has_no_navy_in_the_coup(sim):
+    lose_war_ministry(sim)
+    sim.coastal_capital = lambda tag: False
+    assert not admirals(sim)
+    all_follow(sim)
+    win_over(sim, [main_hq_commander(sim)])
+    points = sim.coup_points()
+    assert points["navy"] == 0 and not points["coastal"]
+    assert all(s.get("kind") != "port" for s in sim.coup_sites("URU"))
+    assert abs(sum(s["value"] for s in sim.coup_sites("URU")) - 40) < 0.01
+    assert not any(sim._naval_unit(sim._find_unit_by_id(u)) for u in sim.coup_follow_odds())
+
+
+def test_a_coup_turned_revolt_takes_its_ships_to_sea(sim):
+    lose_war_ministry(sim)
+    all_follow(sim)
+    win_over(sim, admirals(sim))
+    to_capital(sim)
+    quiet(sim.fire_coup)
+    state = sim.coup_state()
+    for _ in range(25):
+        quiet(sim._advance_one_tick)
+        if state["phase"] != "striking":
+            break
+    assert state["phase"] == "revolt"
+    ships = [sim.navy.ships[s] for s in state["ships"] if s in sim.navy.ships]
+    assert ships and all(s.nation == "URUC" and s.tf_id for s in ships)

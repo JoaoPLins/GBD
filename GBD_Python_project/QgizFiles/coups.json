@@ -1,0 +1,34 @@
+{
+  "_comment": "Coups (coupStrike.py): the places in each capital a coup must seize. kind: government, media, police or port (port only counts where the capital is on the water). points are weights (scaled so all the sites together are worth SITES_WEIGHT coup points); guard is the men holding the place for the government besides any troops in the capital.",
+  "sites": {
+    "URU": [
+      {"name": "Casa de Gobierno", "kind": "government", "points": 9, "guard": 120},
+      {"name": "Cabildo (the General Assembly)", "kind": "government", "points": 6, "guard": 40},
+      {"name": "Ministerio de Guerra", "kind": "government", "points": 5, "guard": 60},
+      {"name": "Jefatura de Policía", "kind": "police", "points": 4, "guard": 150},
+      {"name": "Telégrafo Nacional", "kind": "media", "points": 4, "guard": 20},
+      {"name": "El Día", "kind": "media", "points": 3, "guard": 10},
+      {"name": "El Siglo", "kind": "media", "points": 2, "guard": 10},
+      {"name": "Capitanía del Puerto", "kind": "port", "points": 2, "guard": 40}
+    ],
+    "ARG": [
+      {"name": "Casa Rosada", "kind": "government", "points": 9, "guard": 200},
+      {"name": "Congreso Nacional", "kind": "government", "points": 6, "guard": 60},
+      {"name": "Ministerio de Guerra", "kind": "government", "points": 5, "guard": 100},
+      {"name": "Policía de la Capital", "kind": "police", "points": 4, "guard": 400},
+      {"name": "Correos y Telégrafos", "kind": "media", "points": 4, "guard": 30},
+      {"name": "La Nación", "kind": "media", "points": 3, "guard": 10},
+      {"name": "La Prensa", "kind": "media", "points": 2, "guard": 10},
+      {"name": "Capitanía del Puerto", "kind": "port", "points": 2, "guard": 60}
+    ],
+    "default": [
+      {"name": "Government House", "kind": "government", "points": 10, "guard": 100},
+      {"name": "Parliament", "kind": "government", "points": 6, "guard": 40},
+      {"name": "War Ministry", "kind": "government", "points": 5, "guard": 60},
+      {"name": "Police Headquarters", "kind": "police", "points": 4, "guard": 150},
+      {"name": "Telegraph Office", "kind": "media", "points": 5, "guard": 20},
+      {"name": "The main newspaper", "kind": "media", "points": 4, "guard": 10},
+      {"name": "Harbour Master", "kind": "port", "points": 2, "guard": 40}
+    ]
+  }
+}

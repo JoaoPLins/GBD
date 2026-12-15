@@ -28,6 +28,7 @@ from commanderSchemes import CommanderSchemesMixin
 from commanderInitiative import CommanderInitiativeMixin
 from commanderGraft import CommanderGraftMixin
 from coups import CoupsMixin
+from coupStrike import CoupStrikeMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -88,7 +89,7 @@ REBEL_SUPPORT_TO_FLIP = 60
 VOLUNTEER_RATE = 0.003
 
 class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, CommanderInitiativeMixin,
-				 CommanderGraftMixin, CoupsMixin, threading.Thread, Saveable):
+				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {

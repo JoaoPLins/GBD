@@ -1064,7 +1064,7 @@ class HQWindow(LogisticsWindow):
         self.coup_message = self.simulation().fire_coup()
 
     def _draw_coup_tab(self, inner):
-        from coups import COUP_AP, COUP_HOURS, COUP_SHARE, GOALS, PROMISES
+        from coups import COUP_AP, COUP_HOURS, COUP_WIN, GOALS, PROMISES
         sim = self.simulation()
         politics = sim.politics
         player = self.player()
@@ -1079,7 +1079,7 @@ class HQWindow(LogisticsWindow):
 
         list_rect = pygame.Rect(inner.left, inner.top, int(inner.width * 0.56), inner.height)
         right = pygame.Rect(list_rect.right + pad, inner.top, inner.right - list_rect.right - pad, inner.height)
-        plot_rect = pygame.Rect(right.left, right.top, right.width, line_h * 12 + 40)
+        plot_rect = pygame.Rect(right.left, right.top, right.width, line_h * 17 + 40)
         card_rect = pygame.Rect(right.left, plot_rect.bottom + pad, right.width, right.bottom - plot_rect.bottom - pad)
 
         candidates = sim.coup_candidates()
@@ -1136,18 +1136,35 @@ class HQWindow(LogisticsWindow):
                    (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
         y += line_h + 4
         ours, total, share = sim.coup_forces()
+        points = sim.coup_points()
+        win_color = GOOD if points["total"] >= COUP_WIN else WARN
+        navy_text = f", navy {points['navy']:.0f}" if points["coastal"] else ""
         if striking:
-            self._text(f"Forces with us {ours:,} of {total:,} men ({share:.0%}; over {COUP_SHARE:.0%} needed)",
-                       (area.left, y), GOOD if share > COUP_SHARE else WARN, width=area.width)
+            self._text(f"Coup points {points['total']:.0f} of {COUP_WIN}: army {points['army']:.0f} "
+                       f"({ours:,} of {total:,} men){navy_text}, places {points['sites']:.0f}",
+                       (area.left, y), win_color, width=area.width)
         else:
             sure, expected, _ = sim.coup_odds_summary()
-            self._text(f"Forces: {sure:,} men sure, about {expected:,} expected of {total:,} "
-                       f"({share:.0%}; over {COUP_SHARE:.0%} needed)",
-                       (area.left, y), GOOD if share > COUP_SHARE else WARN, width=area.width)
+            self._text(f"Expected coup points {points['total']:.0f} of {COUP_WIN} before the places: "
+                       f"army {points['army']:.0f}{navy_text}", (area.left, y), win_color, width=area.width)
             y += line_h
-            self._text("Units under a unit that goes over follow it by chance.",
+            self._text(f"Men: {sure:,} sure, about {expected:,} expected of {total:,} ({share:.0%}). "
+                       f"Units under a unit that goes over follow it by chance"
+                       + ("; ships follow their admiral." if points["coastal"] else "."),
                        (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
         y += line_h
+        tag = state.get("nation") or politics.country_of(sim.player_nation)
+        held_sites = set(state.get("sites_held", [])) if striking else set()
+        sites = sim.coup_sites(tag)
+        self._text("Places in the capital (points):", (area.left, y), theme.PANEL_TEXT_DIM, width=area.width)
+        y += line_h
+        col_w = area.width // 2
+        for i, site in enumerate(sites):
+            ours_site = site["name"] in held_sites
+            color = GOOD if ours_site else theme.PANEL_TEXT if striking else theme.PANEL_TEXT_DIM
+            self._text(f"{site['name']} {site['value']:.0f}" + (" - ours" if ours_site else f", guard {site['guard']}"),
+                       (area.left + (i % 2) * col_w, y + (i // 2) * line_h), color, width=col_w - 6)
+        y += ((len(sites) + 1) // 2) * line_h + 4
         exposure = float(state.get("exposure", 0))
         self._text(f"Exposure {exposure:.0f}/100" + (" - the government is watching" if exposure >= 50 else ""),
                    (area.left, y), BAD if exposure >= 50 else theme.PANEL_TEXT, width=area.width)
@@ -1155,10 +1172,10 @@ class HQWindow(LogisticsWindow):
         capital = sim.capital_id(state.get("nation") or politics.country_of(sim.player_nation))
         if striking:
             hours = max(0, COUP_HOURS - (sim.tick_count - (state.get("fired_tick") or 0)))
-            province = sim.game_map.get_province_object_by_id(capital) if capital is not None else None
-            held = province is not None and province.controller == state.get("rebel")
+            ours_here, loyal_here = sim._men_in_capital(tag, state.get("rebel"), capital) if capital is not None else (0, 0)
             text = ("A revolt: the civil war decides." if state["phase"] == "revolt"
-                    else f"Striking: {hours} hours left. Capital {'held' if held else 'not held yet'}.")
+                    else f"Striking: {hours} hours left. In the capital {ours_here:,} of our men, "
+                         f"{loyal_here:,} loyal.")
             self._text(text, (area.left, y), WARN, width=area.width)
         else:
             fire_why = sim.coup_fire_refusal()
@@ -1166,7 +1183,7 @@ class HQWindow(LogisticsWindow):
             w = font.size(label)[0] + 30
             self._button(pygame.Rect(area.left, y, w, line_h + 2), label, self.coup_fire, accent=CANCEL_ACCENT,
                          enabled=not fire_why)
-            self._text(fire_why or f"Hold the capital and {COUP_SHARE:.0%} of the army within {COUP_HOURS} hours, "
+            self._text(fire_why or f"{COUP_WIN} coup points within {COUP_HOURS} hours, "
                                    f"or it becomes a revolt.", (area.left + w + 8, y + 2),
                        theme.PANEL_TEXT_DIM, width=area.width - w - 8)
         y += line_h + 8
