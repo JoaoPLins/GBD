@@ -12,6 +12,7 @@ from gameGraphics import Graphics
 from debugConsole import DebugConsole
 import savegame
 from savegame import SaveError
+from screenMode import open_screen, toggle_fullscreen
 
 # Ammo is counted in rounds: a soldier carries 10, so 1,000 is a basic load for 100 men.
 TARGET_AMMO_STEP = 1000
@@ -22,7 +23,7 @@ class Game:
         pygame.init()
 
         # Window/screen setup
-        self.screen = pygame.display.set_mode((width, height))
+        self.screen = open_screen(width, height)
         pygame.display.set_caption("GBD")
         print("Game initialized with screen size:", width, "x", height)
         # Load game data
@@ -1075,6 +1076,8 @@ class Game:
                     else:
                         print("Select a unit first with left click.")
                     
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                toggle_fullscreen()
             elif event.type == pygame.KEYDOWN:
                 if self.debug_console.handle_key(event):
                     continue

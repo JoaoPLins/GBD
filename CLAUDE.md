@@ -287,6 +287,8 @@ Win by meeting the government's war goal by a set date. Lose if confidence runs 
 
 `startMenu.py`: Uruguay, Argentina, Brazil (the federal general) or Rio Grande do Sul (a family). `python __main__.py --nation RGS` (or the .exe with `--nation`) skips it. The player's character for each comes from `player_characters.json`.
 
+The start screen and the game share one display mode (`screenMode.py`): fullscreen at 1920x1080, scaled to fit the monitor (`pygame.SCALED`), so going from one to the other changes nothing on screen. F11 switches between fullscreen and a window; `GBD_WINDOWED=1` starts in a window; headless runs get a plain surface.
+
 ## Look
 the ui and map should look like a hearts of iron 3 game, not that different then it currently is... 
 
