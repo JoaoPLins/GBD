@@ -465,3 +465,14 @@ def test_the_coal_to_raise_steam_counts_before_leaving_port(sim):
     voyage = sim.navy.fuel_needed(tf, sim.navy.tf_step_hours(tf) * len(route))[ship.id]
     ship.fuel = voyage + 0.01                                          # enough to sail, not to raise steam too
     assert sim.navy.order_move(tf.id, 116) == [] and "coal" in sim.navy.refusal
+
+
+def test_every_starting_ship_can_reach_the_open_sea(sim):
+    """No ship starts in a port whose way out is too shallow for its draft (the Garibaldis at
+    Buenos Aires once were)."""
+    n = sim.navy
+    sea = [p.province_id for p in sim.game_map.provinceObjects
+           if p.iswater and n.depth_of(p.province_id) >= navy.OPEN_SEA_DEPTH]
+    stuck = [(s.name, s.location, s.draft) for s in sorted(n.ships.values(), key=lambda s: s.id)
+             if not any(n.path(s, w) is not None for w in sea)]
+    assert stuck == []

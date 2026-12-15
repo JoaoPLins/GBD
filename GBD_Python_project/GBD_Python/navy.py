@@ -415,7 +415,8 @@ class NavalHQ(Saveable):
 
 class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin, Saveable):
     SAVE_KIND = "navy"
-    NOT_SAVED = {"_areas": "map area of each province, worked out from the static polygons on demand"}
+    NOT_SAVED = {"_areas": "map area of each province, worked out from the static polygons on demand",
+                 "depth": "static water depths from starting_ships.json, read again on load"}
 
     def save_key(self):
         return "navy"
@@ -441,6 +442,7 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
 
     def after_load(self, ctx=None):
         self._areas = {}
+        self.depth = self.load_depth()      # the data's depths, not the ones an old save kept
         for name, value in (("task_forces", {}), ("next_tf", 1), ("designs", {}), ("next_design", 1), ("last_day", None), ("log", []), ("player_messages", []),
                             ("battles", {}), ("next_battle", 1), ("wrecks", []), ("next_wreck", 1)):
             if not hasattr(self, name):
@@ -448,13 +450,24 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
 
     # --- Loading ---------------------------------------------------------------------------
 
+    @staticmethod
+    def load_depth(data=None, json_path=DEFAULT_SHIPS_JSON):
+        """Water province id -> metres (open sea when missing)."""
+        if data is None:
+            try:
+                with open(json_path, encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except (OSError, ValueError):
+                return {}
+        return {int(k): float(v) for k, v in data.get("depth", {}).items()}
+
     def load(self, json_path=DEFAULT_SHIPS_JSON):
         try:
             with open(json_path, encoding="utf-8") as handle:
                 data = json.load(handle)
         except FileNotFoundError:
             return self
-        self.depth = {int(k): float(v) for k, v in data.get("depth", {}).items()}
+        self.depth = self.load_depth(data)
         for row in data.get("naval_hqs", []):
             hq = NavalHQ(row["id"], row["name"], row["nation"], int(row["location"]))
             self.hqs[hq.id] = hq
