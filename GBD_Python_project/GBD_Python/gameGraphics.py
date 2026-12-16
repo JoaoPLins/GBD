@@ -2814,11 +2814,32 @@ class Graphics:
         party = self._party_color(getattr(province_obj, "political_control", 0))
         return theme.map_land_color(party) if party is not None else theme.NO_DATA
 
+    def _internal_party_rows(self) -> list:
+        """A row for each party controlling provinces outside the states of fiefs, most first."""
+        sim = getattr(self.game, "simulation", None)
+        politics = getattr(sim, "politics", None)
+        if politics is None:
+            return []
+        counts = {}
+        for province in self.game.map.provinceObjects:
+            if province.iswater or self._internal_fief(province) is not None:
+                continue
+            party = int(getattr(province, "political_control", 0) or 0)
+            if party in politics.parties:
+                counts[party] = counts.get(party, 0) + 1
+        rows = []
+        for party_id, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:6]:
+            party = politics.parties[party_id]
+            name = getattr(party, "name", None) or getattr(party, "short", str(party_id))
+            rows.append((theme.map_land_color(self._party_color(party_id)), f"{name} ({n})"))
+        return rows
+
     def _internal_legend(self) -> list:
         sim = getattr(self.game, "simulation", None)
         states = sim._states() if sim is not None and hasattr(sim, "_states") else {}
+        parties = self._internal_party_rows()
         if not states:
-            return [(None, "The party controlling each province")]
+            return parties or [(None, "The party controlling each province")]
         tag = sim.player_nation if sim.player_nation in states else sorted(states)[0]
         state = states[tag]
         counts = {}
@@ -2827,23 +2848,29 @@ class Graphics:
             if lord is not None:
                 key = (lord.familyName, int(lord.party or 0))
                 counts[key] = counts.get(key, 0) + 1
-        rows = []
+        families = []
         player = sim.people_manager.get_player()
         mine = (player.familyName, int(player.party or 0)) if player is not None and player.nation == tag else None
-        top = sorted(counts.items(), key=lambda kv: (kv[0] != mine, -kv[1], kv[0][0]))[:8]
+        feudal_player = sim.player_nation in states
+        top = sorted(counts.items(), key=lambda kv: (kv[0] != mine, -kv[1], kv[0][0]))[:8 if feudal_player else 4]
         for (family, party), n in top:
-            label = f"{family} ({n} fief{'s' if n != 1 else ''})" + (" - yours" if (family, party) == mine else "")
-            rows.append((self._family_color(family, party), label))
+            politics = getattr(sim, "politics", None)
+            short = getattr(politics.parties.get(party), "short", "") if politics is not None and politics.parties.get(party) else ""
+            label = f"{family} ({short + ', ' if short else ''}{n} fief{'s' if n != 1 else ''})" + \
+                (" - yours" if (family, party) == mine else "")
+            families.append((self._family_color(family, party), label))
         others = len(counts) - len(top)
         if others > 0:
-            rows.append((None, f"and {others} more families"))
+            families.append((None, f"and {others} more families"))
         governor = sim.state_governor(tag)
         party = self._party_color(governor.party) if governor is not None else None
         if party is not None:
-            rows.append((theme.mix(party, (240, 236, 224), 0.55), "The state government"))
-        rows.append((theme.NO_DATA, "Vacant fief / no data"))
-        rows.append((None, "Elsewhere: the controlling party"))
-        return rows
+            families.append((theme.mix(party, (240, 236, 224), 0.55), "The state government"))
+        families.append((theme.NO_DATA, "Vacant fief / no data"))
+        state_name = getattr(sim.nation_manager.get_nation(tag), "name", tag)
+        if feudal_player:
+            return families + ([(None, "Elsewhere, the party in control:")] + parties if parties else [])
+        return parties + [(None, f"{state_name}: its families")] + families
 
     def _draw_logistics_hub_markers(self) -> None:
         """Supply mode: a small depot diamond beside the centre of every logistics hub."""
