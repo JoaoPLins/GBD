@@ -40,6 +40,7 @@ LEVY_SHARE, LEVY_CAP = 0.02, 0.05          # a levy raises 2% of the province, u
 FEALTY_AP, FEALTY_IP, FEALTY_DAYS = 1, 20, 180
 CALL_AP, CALL_DAYS = 1, 90
 COMMISSION_AP, COMMISSION_IP, COMMISSION_DAYS = 1, 30, 90
+COMMISSION_TYPES = (1, 2, 3, 5)             # infantry, cavalry, artillery and HQs: never supply columns
 SWITCH_OPINION, SWITCH_CHANCE = -25, 0.10  # an AI lord this unhappy with their liege may swear to another
 FIEF_IP_PER_DAY, VASSAL_IP_PER_DAY = 0.4, 0.15
 FREE_IP_PER_DAY = 1.0                       # a player with no government above them (Brazil)
@@ -167,6 +168,8 @@ class StatePoliticsMixin:
 			fief["deputy"] = self._pick_deputy(state, pid).id
 		self._set_bosses_and_lieges(state)
 		self._fill_capital_seats(tag, state)
+		if player is not None and player.nation == tag:
+			player.wealth = max(int(getattr(player, "wealth", 0) or 0), int(spec.get("family_wealth", 1500)))
 		return state
 
 	def _region(self, tag, pid):
@@ -494,8 +497,13 @@ class StatePoliticsMixin:
 			lord = self.people_manager.get_person(fief["lord"])
 			if lord is not None and lord.alive:
 				continue
-			family = self.family_of(lord) if lord is not None else []
+			family = [p for p in self.family_of(lord) if not getattr(p, "prisoner_of", None)] if lord is not None else []
 			heir = max(family, key=lambda p: (p.get_age(), -p.id)) if family else None
+			if heir is None and hasattr(self, "fief_left_vacant"):
+				if str(pid) not in state.setdefault("vacant", {}):
+					self._orphan_vassals(state, lord)
+					self.fief_left_vacant(tag, int(pid))     # its neighbours may seize it (fiefRivalry)
+				continue
 			heir = heir or self._pick_lord(tag, int(pid), {f["lord"] for f in state["fiefs"].values()})
 			if heir is None:
 				continue
@@ -509,13 +517,22 @@ class StatePoliticsMixin:
 			self._state_log(tag, state, f"{self._person_name(heir)} inherits {name}.",
 							tell=player is not None and (heir.id == player.id or liege == player.id))
 
+	def _orphan_vassals(self, state, lord):
+		"""A dead lord with no heir: their vassals answer to their liege."""
+		if lord is None:
+			return
+		liege = state["lieges"].pop(str(lord.id), state["governor"])
+		for vassal, their_liege in list(state["lieges"].items()):
+			if their_liege == lord.id:
+				state["lieges"][vassal] = liege
+
 	def _state_posts(self, tag, state):
 		"""Lords fill a deputy's seat or a militia command that fell vacant (the player's own are
 		the player's to fill)."""
 		player = self.people_manager.get_player()
 		for pid, fief in sorted(state["fiefs"].items(), key=lambda kv: int(kv[0])):
 			lord = self.people_manager.get_person(fief["lord"])
-			if lord is None:
+			if lord is None or not lord.alive or str(pid) in state.get("vacant", {}):
 				continue
 			deputy = self.people_manager.get_person(fief["deputy"] or 0)
 			if deputy is None or not deputy.alive:
@@ -530,6 +547,12 @@ class StatePoliticsMixin:
 			if commander is not None and commander.alive:
 				continue
 			if player is not None and lord.id == player.id:
+				if self.player_led_unit() is None:
+					continue               # the player's to fill, or to lead themselves
+				self._hand_militia_on(state, int(pid), player)    # away on a commission: the family steps in
+				new = self.people_manager.get_person(fief.get("commander") or 0)
+				if new is not None:
+					self._state_log(tag, state, f"{self._person_name(new)} leads {unit.name} while you serve.", tell=True)
 				continue
 			options = self.militia_candidates(lord, int(pid))
 			if options:
@@ -782,8 +805,10 @@ class StatePoliticsMixin:
 			governor = self.state_governor(self.player_nation)
 			opinion = self.politics.opinion(governor, player) if governor is not None else 0
 			chance = 25 + opinion * 0.6 + player.influence / 4 + (15 if governor and governor.party == player.party else -25)
+			chance += self.border_commission_bonus() if hasattr(self, "border_commission_bonus") else 0
 		else:
 			chance = 20 + player.influence / 3 + player.skill_army / 5
+			chance += self.border_commission_bonus() if hasattr(self, "border_commission_bonus") else 0
 		return int(max(5, min(95, chance)))
 
 	def commission_units(self, kind):
@@ -801,6 +826,8 @@ class StatePoliticsMixin:
 				continue
 			if self._naval_unit(unit) or str(unit.name) == "Home Army HQ":
 				continue
+			if getattr(unit, "type", None) not in COMMISSION_TYPES:
+				continue                       # supply columns and the like aren't a command
 			if kind == "federal" and unit.location not in land:
 				continue
 			if player is not None and unit.leader_id == player.id:
@@ -832,28 +859,31 @@ class StatePoliticsMixin:
 			if kind == "state" and governor is not None:
 				self.politics.add_opinion_modifier(governor, player.id, "Pestered me for a command", -5, months=6)
 			return False, f"{who} has no command for you ({chance}%)."
-		unit = min(units, key=lambda u: (bool(u.leader_id), self.required_rank(u), str(u.id)))
-		self._give_commission(player, unit)
+		unit = self._commission_pick(units)
+		self._give_commission(player, unit, chooser=self.state_governor(self.player_nation) if kind == "state" else None)
 		text = f"{who} gives you {unit.name}: it answers to you now."
 		self._state_log(self.player_nation, state, text)
 		return True, text
 
-	def _give_commission(self, player, unit):
-		"""The player takes the unit: their militia goes to the family (or a local), the unit's
-		commander joins the staff, and the player gets the rank the command needs."""
+	def _commission_pick(self, units):
+		"""The command a commission gives: the biggest unit with no commander, else the biggest."""
+		return min(units, key=lambda u: (bool(getattr(u, "leader_id", 0)), -self.command_men(u), str(u.id)))
+
+	def _give_commission(self, player, unit, chooser=None):
+		"""The player takes the unit: their militia goes to the family (or a local), the command
+		they held before goes to the chooser's pick, the unit's commander joins the staff, and the
+		player gets the rank the command needs."""
 		state = self.feudal_state(self.player_nation)
 		with self._fief_lock():
 			for pid in self.player_fiefs():
 				fief = state["fiefs"][str(pid)]
-				if fief.get("commander") != player.id:
+				militia = self._find_unit_by_id(fief.get("militia")) if fief.get("militia") else None
+				if fief.get("commander") != player.id and (militia is None or militia.leader_id != player.id):
 					continue
-				options = [p for p in self.militia_candidates(player, pid) if p.id != player.id]
-				militia = self._find_unit_by_id(fief.get("militia"))
-				if options:
-					self._set_militia_commander(state, pid, options[0])
-				elif militia is not None:
-					militia.set_unit_leader(0)
-					fief["commander"] = 0
+				self._hand_militia_on(state, pid, player)
+			old = self.player_led_unit()
+			if old is not None and old.id != unit.id and self.fief_of_unit(old) is None:
+				self._vacate_command(old, player, chooser)
 			current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 			if current is not None:
 				self._relieved_to_staff(unit, current)
@@ -865,6 +895,49 @@ class StatePoliticsMixin:
 			player.Unit = unit.id
 			player.give_job(1)
 			self.update_leadership(unit)
+
+	def _hand_militia_on(self, state, pid, player):
+		"""The player leaves their fief's militia: someone of the family takes it, else a local of
+		their party, else any adult of the province (made a coronel's captain)."""
+		fief = state["fiefs"][str(pid)]
+		militia = self._find_unit_by_id(fief.get("militia")) if fief.get("militia") else None
+		options = [p for p in self.militia_candidates(player, pid) if p.id != player.id]
+		if not options:
+			busy = {f["lord"] for f in state["fiefs"].values()}
+			options = sorted((p for p in self._adults_of(player.nation, pid) if p.Personality != 0 and p.job != 6
+							  and p.id not in busy and not getattr(p, "Unit", 0)),
+							 key=lambda p: (p.party != player.party, -p.influence, p.id))
+		if options:
+			self._set_militia_commander(state, pid, options[0])
+		elif militia is not None:
+			militia.set_unit_leader(0)
+			fief["commander"] = 0
+		if militia is not None and militia.leader_id == player.id:
+			militia.set_unit_leader(0)
+			fief["commander"] = 0
+
+	def _vacate_command(self, unit, player, chooser=None):
+		"""The player gives up a command: whoever chose (the state's president, else the unit
+		above's commander) puts someone at its head."""
+		unit.set_unit_leader(0)
+		if getattr(player, "Unit", 0) == unit.id:
+			player.Unit = 0
+		if chooser is None:
+			parent = self.oob_parent(unit.id) if hasattr(self, "oob_parent") else None
+			chooser = self.people_manager.get_person(getattr(parent, "leader_id", 0) or 0) if parent is not None else None
+		candidates = [p for p in self.commander_candidates(unit) if p.id != player.id]
+		fit = [p for p in candidates if self.can_command(p, unit)[0]]
+		pick = self.pick_person(chooser, fit or candidates)
+		if pick is not None:
+			self._detach_person(pick)
+			needed = self.required_rank(unit)
+			if (pick.rank or 0) < needed:
+				ranks.set_rank(pick, needed)
+			unit.set_unit_leader(pick.id)
+			pick.Unit = unit.id
+			pick.give_job(1)
+		self.update_leadership(unit)
+		return pick
 
 	# --- For the window and the console -----------------------------------------------------
 

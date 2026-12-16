@@ -2716,6 +2716,7 @@ class Graphics:
         ("terrain", "TER", "Terrain"),
         ("supply", "SUP", "Supply stock"),
         ("population", "POP", "Population"),
+        ("internal", "INT", "Internal"),
     )
 
     def set_map_mode(self, mode: str) -> None:
@@ -2746,7 +2747,130 @@ class Graphics:
             # Square root: otherwise Buenos Aires dwarfs everything and the rest look the same.
             return theme.ramp_color((int(province_obj.population or 0) / most) ** 0.5)
 
+        if self.map_mode == "internal":
+            return self._internal_color(province_obj)
+
         return theme.map_land_color(self._get_province_color(province))
+
+    # --- Internal map mode: who holds the land inside a nation -----------------------
+    # A state of fiefs (Rio Grande do Sul) shows its families, in their party's tint; the state's
+    # capital the president's party; elsewhere the party that controls the province.
+
+    def _party_color(self, party_id):
+        politics = getattr(getattr(self.game, "simulation", None), "politics", None)
+        party = politics.parties.get(int(party_id or 0)) if politics is not None else None
+        return tuple(party.color[:3]) if party is not None and getattr(party, "color", None) else None
+
+    def _family_color(self, family: str, party_id) -> Tuple[int, int, int]:
+        """Each family its own colour, spread round the wheel (golden-ratio steps over the sorted
+        family names, so neighbours rarely match), tinted toward its party's."""
+        import colorsys
+        index = self._family_index().get(str(family), 0)
+        hue = (index * 0.61803398875) % 1.0
+        r, g, b = colorsys.hsv_to_rgb(hue, (0.45, 0.65, 0.55)[index % 3], (0.88, 0.74, 0.62)[(index // 3) % 3])
+        own = (int(r * 255), int(g * 255), int(b * 255))
+        party = self._party_color(party_id)
+        return theme.mix(own, party, 0.25) if party is not None else own
+
+    def _family_index(self) -> dict:
+        sim = getattr(self.game, "simulation", None)
+        names = set()
+        for state in (sim._states().values() if sim is not None and hasattr(sim, "_states") else []):
+            for fief in state["fiefs"].values():
+                lord = sim.people_manager.get_person(fief.get("lord") or 0)
+                if lord is not None:
+                    names.add(str(lord.familyName))
+        key = tuple(sorted(names))
+        if getattr(self, "_family_index_key", None) != key:
+            self._family_index_key = key
+            self._family_index_map = {name: i for i, name in enumerate(key)}
+        return self._family_index_map
+
+    def _internal_fief(self, province_obj):
+        """(state tag, fief or None, lord or None) when the province belongs to a state of fiefs."""
+        sim = getattr(self.game, "simulation", None)
+        if sim is None or province_obj is None or not hasattr(sim, "_states"):
+            return None
+        for tag, state in sorted(sim._states().items()):
+            fief = state["fiefs"].get(str(province_obj.province_id))
+            if fief is not None:
+                return tag, fief, sim.people_manager.get_person(fief.get("lord") or 0)
+            if province_obj.province_id == state.get("capital"):
+                return tag, None, sim.state_governor(tag)
+        return None
+
+    def _internal_color(self, province_obj) -> Tuple[int, int, int]:
+        if province_obj is None:
+            return theme.NO_DATA
+        found = self._internal_fief(province_obj)
+        if found is not None:
+            _, fief, person = found
+            if person is None:
+                return theme.NO_DATA                      # a fief with no lord: vacant
+            if fief is None:                              # the capital: the state government
+                party = self._party_color(person.party)
+                return theme.mix(party, (240, 236, 224), 0.55) if party else theme.NO_DATA
+            return self._family_color(person.familyName, person.party)
+        party = self._party_color(getattr(province_obj, "political_control", 0))
+        return theme.map_land_color(party) if party is not None else theme.NO_DATA
+
+    def _internal_party_rows(self) -> list:
+        """A row for each party controlling provinces outside the states of fiefs, most first."""
+        sim = getattr(self.game, "simulation", None)
+        politics = getattr(sim, "politics", None)
+        if politics is None:
+            return []
+        counts = {}
+        for province in self.game.map.provinceObjects:
+            if province.iswater or self._internal_fief(province) is not None:
+                continue
+            party = int(getattr(province, "political_control", 0) or 0)
+            if party in politics.parties:
+                counts[party] = counts.get(party, 0) + 1
+        rows = []
+        for party_id, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:6]:
+            party = politics.parties[party_id]
+            name = getattr(party, "name", None) or getattr(party, "short", str(party_id))
+            rows.append((theme.map_land_color(self._party_color(party_id)), f"{name} ({n})"))
+        return rows
+
+    def _internal_legend(self) -> list:
+        sim = getattr(self.game, "simulation", None)
+        states = sim._states() if sim is not None and hasattr(sim, "_states") else {}
+        parties = self._internal_party_rows()
+        if not states:
+            return parties or [(None, "The party controlling each province")]
+        tag = sim.player_nation if sim.player_nation in states else sorted(states)[0]
+        state = states[tag]
+        counts = {}
+        for fief in state["fiefs"].values():
+            lord = sim.people_manager.get_person(fief.get("lord") or 0)
+            if lord is not None:
+                key = (lord.familyName, int(lord.party or 0))
+                counts[key] = counts.get(key, 0) + 1
+        families = []
+        player = sim.people_manager.get_player()
+        mine = (player.familyName, int(player.party or 0)) if player is not None and player.nation == tag else None
+        feudal_player = sim.player_nation in states
+        top = sorted(counts.items(), key=lambda kv: (kv[0] != mine, -kv[1], kv[0][0]))[:8 if feudal_player else 4]
+        for (family, party), n in top:
+            politics = getattr(sim, "politics", None)
+            short = getattr(politics.parties.get(party), "short", "") if politics is not None and politics.parties.get(party) else ""
+            label = f"{family} ({short + ', ' if short else ''}{n} fief{'s' if n != 1 else ''})" + \
+                (" - yours" if (family, party) == mine else "")
+            families.append((self._family_color(family, party), label))
+        others = len(counts) - len(top)
+        if others > 0:
+            families.append((None, f"and {others} more families"))
+        governor = sim.state_governor(tag)
+        party = self._party_color(governor.party) if governor is not None else None
+        if party is not None:
+            families.append((theme.mix(party, (240, 236, 224), 0.55), "The state government"))
+        families.append((theme.NO_DATA, "Vacant fief / no data"))
+        state_name = getattr(sim.nation_manager.get_nation(tag), "name", tag)
+        if feudal_player:
+            return families + ([(None, "Elsewhere, the party in control:")] + parties if parties else [])
+        return parties + [(None, f"{state_name}: its families")] + families
 
     def _draw_logistics_hub_markers(self) -> None:
         """Supply mode: a small depot diamond beside the centre of every logistics hub."""
@@ -2780,6 +2904,8 @@ class Graphics:
             ]
         if self.map_mode == "population":
             return [(theme.ramp_color(0.0), "Few people"), (theme.ramp_color(1.0), "Most people")]
+        if self.map_mode == "internal":
+            return self._internal_legend()
         return []
 
     def _draw_map_mode_bar(self) -> None:

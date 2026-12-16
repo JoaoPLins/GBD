@@ -232,6 +232,7 @@ class Battle(Saveable):
         self.log = []                         # (battle hour, clock hour, phase, text, unit ids), newest last
         self.name = f"Battle of {province_id}"
         self.war_id = None
+        self.feud = None                      # a fight between two lords of a state: {"a": lord id, "b": lord id}
         self.started = ""                     # "day month/year"
         self.ended = ""
         self.killed = {"a": 0, "b": 0}        # deaths only (side_losses also counts prisoners)
@@ -488,7 +489,19 @@ class CombatManager(Saveable):
     # --- Finding battles ----------------------------------------------------
 
     def _enemy_pair(self, unit_a, unit_b):
-        return self.sim.at_war(unit_a.nation, unit_b.nation)
+        if self.sim.at_war(unit_a.nation, unit_b.nation):
+            return True
+        feud = getattr(self.sim, "feud_enemies", None)       # fiefRivalry: two feuding lords' men
+        return feud is not None and feud(unit_a, unit_b)
+
+    def _feud_lords(self, unit_a, unit_b):
+        """(lord of a, lord of b) when the two units fight a feud rather than a war, else None."""
+        if self.sim.at_war(unit_a.nation, unit_b.nation):
+            return None
+        lord_of = getattr(self.sim, "unit_lord", None)
+        if lord_of is None or not self.sim.feud_enemies(unit_a, unit_b):
+            return None
+        return lord_of(unit_a), lord_of(unit_b)
 
     def _next_province(self, unit):
         sim = self.sim
@@ -531,7 +544,12 @@ class CombatManager(Saveable):
         if battle is None:
             battle = Battle(self._next_id, province_id, self._root(defender.nation), self._root(newcomer.nation))
             battle.name = f"Battle of {self._province_name(province_id)}"
-            battle.war_id = self._war_for(battle.tags["a"], battle.tags["b"])
+            lords = self._feud_lords(defender, newcomer)
+            if lords is not None:
+                battle.feud = {"a": lords[0], "b": lords[1]}
+                battle.tags = {"a": defender.nation, "b": newcomer.nation}
+                battle.name = f"Fight at {self._province_name(province_id)}"
+            battle.war_id = self._war_for(battle.tags["a"], battle.tags["b"]) if lords is None else None
             battle.started = self._date()
             self._next_id += 1
             self.battles[province_id] = battle
@@ -551,6 +569,10 @@ class CombatManager(Saveable):
 
     def _side_for(self, battle, unit):
         sim = self.sim
+        feud = getattr(battle, "feud", None)
+        if feud is not None:
+            lord = sim.unit_lord(unit) if hasattr(sim, "unit_lord") else None
+            return next((side for side in ("a", "b") if lord is not None and feud[side] == lord), None)
         root = self._root(unit.nation)
         for side in ("a", "b"):
             if root == battle.tags[side]:
@@ -1203,7 +1225,7 @@ class CombatManager(Saveable):
         unit is struck off."""
         sim = self.sim
         side = battle.side_of(unit.id)
-        captor = battle.tags[battle.other(side)] if side is not None else None
+        captor = battle.tags[battle.other(side)] if side is not None and getattr(battle, "feud", None) is None else None
         origin = self._root(unit.nation)
         men = int(unit.soldiers)
         if side is not None:
@@ -1697,6 +1719,9 @@ class CombatManager(Saveable):
         holder = self._root(getattr(province, "controller", None))
         strength = {side: self._strength(self._units(battle, side)) for side in ("a", "b")}
         intruder = next((s for s in ("a", "b") if self._root(battle.tags[s]) != holder), None)
+        feud = getattr(battle, "feud", None)
+        if feud is not None and hasattr(self.sim, "feud_intruder"):
+            intruder = self.sim.feud_intruder(battle)       # the lord who doesn't hold the fief
         if intruder is None:     # neither holds it: the weaker side gives way
             intruder = "a" if strength["a"] < strength["b"] else "b"
         outmatched = strength[battle.other(intruder)] >= STANDOFF_CLEAR_EDGE * strength[intruder]
@@ -1756,11 +1781,15 @@ class CombatManager(Saveable):
             if holders:
                 self.capture(battle.province_id, max(holders, key=lambda u: u.soldiers))
         lost_a, lost_b = battle.side_losses["a"], battle.side_losses["b"]
+        feud = getattr(battle, "feud", None)
         inflation = getattr(sim, "battle_report_inflation", None)       # commanderGraft: inflated reports
-        inflated = inflation(battle) if inflation is not None else {}
+        inflated = inflation(battle) if inflation is not None and feud is None else {}
         for side in ("a", "b"):
             tag = battle.tags[side]
             enemy = battle.tags[battle.other(side)]
+            if feud is not None:
+                rival = sim.people_manager.get_person(feud[battle.other(side)])
+                enemy = sim._person_name(rival) if rival is not None and hasattr(sim, "_person_name") else "their rivals"
             ours, theirs = battle.side_losses[side], battle.side_losses[battle.other(side)]
             if side in inflated:
                 ours, theirs = int(ours * inflated[side][0]), int(theirs * inflated[side][1])
@@ -1775,6 +1804,6 @@ class CombatManager(Saveable):
         self.finished.append(battle)
         del self.finished[:-50]
         after = getattr(sim, "after_battle", None)           # commanders: glory, political generals
-        if after is not None:
+        if after is not None and feud is None:
             after(battle)
         return lost_a, lost_b

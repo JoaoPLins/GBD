@@ -1317,7 +1317,7 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
         groups = {}
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
             root = self._root(ship.nation)
-            if (not self.ai_runs(ship.nation) or ship.civilian or ship.tf_id or ship.status != DOCKED
+            if (not self.ai_runs_thing(ship) or ship.civilian or ship.tf_id or ship.status != DOCKED
                     or not is_warship(ship) or ship.guns <= 0
                     or not ship.can_sail() or self.port_standing(ship.nation, ship.location) != HOME):
                 continue
@@ -1334,7 +1334,7 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
         the logistics planner can use them: the AI's always, the player's unless the player
         disbanded their task force (the ship then waits for the player's orders)."""
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
-            auto = self.ai_runs(ship.nation) or not getattr(ship, "player_hold", False)
+            auto = self.ai_runs_thing(ship) or not getattr(ship, "player_hold", False)
             if (ship.kind == CARGO_SHIP and auto and not ship.civilian and not ship.tf_id and ship.status == DOCKED
                     and self.port_standing(ship.nation, ship.location) == HOME and ship.can_sail()):
                 self.form_task_force([ship.id], "cargo")

@@ -282,6 +282,8 @@ class IncursionManager(Saveable):
             self.decided[unit.id] = (host, None)
         text = (f"{len(units)} unit(s) of {self._name(intruder)} ({sum(int(u.soldiers) for u in units)} men) "
                 f"stand on our land at {self._province_name(province_id)}.")
+        if hasattr(self.sim, "border_shelter") and self.sim.border_shelter(host, intruder, province_id):
+            return self.resolve(host, intruder, province_id, "shelter")     # a coronel hides them (borderWar)
         if self._player_host(host):
             events = getattr(self.sim, "events", None)
             if events is not None:
