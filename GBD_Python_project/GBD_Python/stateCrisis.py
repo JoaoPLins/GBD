@@ -281,6 +281,8 @@ class StateCrisisMixin:
 		if kind == "border_close":
 			self.close_border(tag, bool(spec.get("close")))
 			return "The border is closed." if spec.get("close") else "The border stays open."
+		if kind == "feud_terms" and hasattr(self, "answer_feud_terms"):
+			return self.answer_feud_terms(spec)
 		war = next((w for w in self.wars if w.id == spec.get("war") and w.active), None)
 		if kind == "join_rising" and war is not None:
 			self._join_state_rising(tag, war)

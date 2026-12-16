@@ -8,6 +8,12 @@
   they meet while the feud lasts). Raiders left holding the fief burn its estancias and carry off
   money and influence; raiders driven off, or gone, give the rival the point. Then they ride home. A claimant FEUD_WIN points ahead takes the claimed fief.
   AI lords who loathe a neighbour start feuds and raid on their own.
+- Terms: the lord ahead in a feud may end it on terms (1 AP): tribute (a point ahead: the rival
+  pays TRIBUTE_SHARE of their money a month for TRIBUTE_MONTHS), fealty (2 ahead: the rival swears
+  to them) or a fief (3 ahead: one of the rival's fiefs beside their own). The rival accepts by
+  how far behind they are, the men close by, their temper and how hard the terms are; a refusal
+  angers them, and the feud goes on (no new terms for TERMS_WAIT days). AI lords ahead demand terms
+  too, and a player behind decides in an event.
 - An heirless fief: when a lord dies with no family to inherit, the fief lies vacant for
   VACANT_DAYS. A neighbouring lord with men close by may seize it (the player in the State
   window); else the province's most influential notable takes it, as before.
@@ -35,6 +41,12 @@ RAID_DAMAGE = 15                    # estancia health
 RAID_LOOT = 0.12                    # of the rival's money, at most RAID_LOOT_CAP
 RAID_LOOT_CAP = 600
 AI_FEUD_OPINION, AI_FEUD_CHANCE, AI_RAID_CHANCE = -30, 0.04, 0.4
+TERMS_AP = 1
+TERMS_LEAD = {"tribute": 1, "fealty": 2, "fief": 3}     # points ahead each term needs
+TERMS_HARSH = {"tribute": 0, "fealty": 10, "fief": 20}
+TERMS_WAIT = 30
+TRIBUTE_SHARE, TRIBUTE_MONTHS, TRIBUTE_MIN = 0.10, 24, 20
+AI_TERMS_CHANCE = 0.25
 VACANT_DAYS = 30
 SEIZE_AP, SEIZE_IP = 1, 25
 APPROACH_AP, APPROACH_DAYS = 1, 60
@@ -56,6 +68,7 @@ class FiefRivalryMixin:
 		state.setdefault("vacant", {})
 		state.setdefault("approached", {})
 		state.setdefault("raids", [])
+		state.setdefault("tributes", [])
 		return state
 
 	# --- Who fights whom --------------------------------------------------------------------
@@ -196,6 +209,9 @@ class FiefRivalryMixin:
 			ok, why = self._pay(player, FEUD_AP, FEUD_IP)
 			if not ok:
 				return False, why
+		for tribute in list(state["tributes"]):
+			if {tribute["payer"], tribute["payee"]} == {by.id, rival.id}:
+				state["tributes"].remove(tribute)       # a new feud ends the old terms
 		state["feuds"].append({"a": by.id, "b": rival.id, "claim": claim, "since": self._state_today(),
 							   "score": {str(by.id): 0, str(rival.id): 0}})
 		self.politics.add_opinion_modifier(rival, by.id, "Feuds with my family", -30, months=36)
@@ -377,6 +393,202 @@ class FiefRivalryMixin:
 		text = f"You make peace with {self._person_name(rival)}."
 		self._state_log(tag, state, text)
 		return True, text
+
+	# --- Terms ------------------------------------------------------------------------------
+
+	def feud_lead(self, feud, person_id):
+		other = feud["b"] if feud["a"] == person_id else feud["a"]
+		return feud["score"].get(str(person_id), 0) - feud["score"].get(str(other), 0)
+
+	def terms_fiefs(self, by, rival):
+		"""The rival's fiefs beside the winner's they may demand (the claimed one first)."""
+		tag = by.nation
+		feud = self.feud_between(tag, by.id, rival.id)
+		fiefs = self.claimable_fiefs(by, rival)
+		claim = feud.get("claim") if feud else 0
+		return sorted(fiefs, key=lambda p: (p != claim, p))
+
+	def terms_open(self, rival_id, by=None):
+		"""The terms the lord (default the player) may demand of a rival: {term: fief or 0}."""
+		by = by or self.people_manager.get_player()
+		tag = getattr(by, "nation", None)
+		feud = self.feud_between(tag, by.id, rival_id) if self._rivalry(tag) else None
+		rival = self.people_manager.get_person(rival_id)
+		if feud is None or rival is None or feud.get("wait", {}).get(str(by.id), -1) >= self._state_today():
+			return {}
+		lead = self.feud_lead(feud, by.id)
+		found = {}
+		if lead >= TERMS_LEAD["tribute"]:
+			found["tribute"] = 0
+		state = self._rivalry(tag)
+		if (lead >= TERMS_LEAD["fealty"] and self.liege_of(tag, rival.id) is not by
+				and rival.id != state["governor"]):
+			found["fealty"] = 0
+		fiefs = self.terms_fiefs(by, rival)
+		if lead >= TERMS_LEAD["fief"] and fiefs:
+			found["fief"] = fiefs[0]
+		return found
+
+	def tribute_amount(self, payer):
+		return max(TRIBUTE_MIN, int(int(getattr(payer, "wealth", 0) or 0) * TRIBUTE_SHARE))
+
+	def terms_chance(self, rival_id, term, by=None):
+		"""How likely the rival is to accept the terms (%)."""
+		by = by or self.people_manager.get_player()
+		tag = by.nation
+		feud = self.feud_between(tag, by.id, rival_id)
+		rival = self.people_manager.get_person(rival_id)
+		if feud is None or rival is None:
+			return 0
+		lead = self.feud_lead(feud, by.id)
+		chance = 35 + 15 * (lead - TERMS_LEAD[term]) - TERMS_HARSH[term]
+		pids = self.fiefs_of(tag, rival.id)
+		mine = sum(self.lord_strength(tag, by.id, pid, hops=1) for pid in pids)
+		theirs = sum(int(u.soldiers) for u in self.lord_units(tag, rival.id)) or 1
+		chance += 20 if mine >= 1.5 * theirs else (5 if mine >= theirs else -15)
+		chance += {1: -15, 2: 15}.get(getattr(rival, "Personality", None), 0)
+		chance += self.politics.opinion(rival, by) / 5
+		return int(max(5, min(95, chance)))
+
+	def demand_terms(self, rival_id, term, by=None):
+		"""End a feud on terms (1 AP for the player): tribute, fealty or a fief. The rival decides at
+		once, or a player rival in an event."""
+		player = self.people_manager.get_player()
+		by = by or player
+		tag = by.nation
+		state = self._rivalry(tag)
+		rival = self.people_manager.get_person(rival_id)
+		feud = self.feud_between(tag, by.id, rival_id) if state else None
+		open_terms = self.terms_open(rival_id, by)
+		if feud is None or rival is None:
+			return False, "You aren't feuding with them."
+		if term not in open_terms:
+			need = TERMS_LEAD.get(term, 0)
+			return False, f"You need to be {need} ahead in the feud for that, and not to have been refused lately."
+		if by is player:
+			ok, why = self._pay(player, TERMS_AP)
+			if not ok:
+				return False, why
+		pid = open_terms[term]
+		if rival is player:
+			self._offer_terms_event(tag, by, rival, term, pid)
+			return True, f"{self._person_name(by)} sends you terms."
+		chance = self.terms_chance(rival_id, term, by)
+		rng = random.Random(f"terms-{tag}-{by.id}-{rival.id}-{term}-{self._state_today()}")
+		if rng.random() * 100 < chance:
+			return True, self._accept_terms(tag, state, feud, by, rival, term, pid)
+		return False, self._refuse_terms(tag, state, feud, by, rival, term, chance)
+
+	def _terms_label(self, by, rival, term, pid):
+		if term == "tribute":
+			return (f"tribute ({self.tribute_amount(rival):,} a month now, {int(TRIBUTE_SHARE * 100)}% of the money, "
+					f"for {TRIBUTE_MONTHS} months)")
+		if term == "fealty":
+			return f"to swear fealty to {self._person_name(by)}"
+		return f"{self.province_label(pid)}"
+
+	def _accept_terms(self, tag, state, feud, by, rival, term, pid):
+		player = self.people_manager.get_player()
+		if feud in state["feuds"]:
+			state["feuds"].remove(feud)
+		state["raids"] = [r for r in state["raids"] if {r["raider"], r["rival"]} != {by.id, rival.id}]
+		by.influence = min(100, by.influence + 3)
+		rival.influence = max(0, rival.influence - 3)
+		if term == "tribute":
+			state["tributes"].append({"payer": rival.id, "payee": by.id, "until": self._state_today() + 30 * TRIBUTE_MONTHS})
+			self.politics.add_opinion_modifier(rival, by.id, "Makes us pay tribute", -15, months=TRIBUTE_MONTHS)
+			text = f"{self._person_name(rival)} yields to {self._person_name(by)} and will pay tribute for {TRIBUTE_MONTHS} months."
+		elif term == "fealty":
+			old = self.liege_of(tag, rival.id)
+			if state["lieges"].get(str(by.id)) == rival.id:      # the vassal humbles their liege
+				state["lieges"][str(by.id)] = old.id if old is not None and old.id != by.id else state["governor"]
+			self._swear(state, rival, old, by)
+			self.politics.add_opinion_modifier(rival, by.id, "Forced me to kneel", -20, months=36)
+			text = f"{self._person_name(rival)} yields and swears fealty to {self._person_name(by)}."
+		else:
+			self.grant_fief(tag, pid, by, why=f"ceded by {self._person_name(rival)} to end the feud")
+			text = f"{self._person_name(rival)} yields {self.province_label(pid)} to {self._person_name(by)} to end the feud."
+		self._state_log(tag, state, text, tell=player is not None and player.id in (by.id, rival.id))
+		return text
+
+	def _refuse_terms(self, tag, state, feud, by, rival, term, chance):
+		player = self.people_manager.get_player()
+		feud.setdefault("wait", {})[str(by.id)] = self._state_today() + TERMS_WAIT
+		self.politics.add_opinion_modifier(rival, by.id, "Demanded too much", -10, months=12)
+		text = f"{self._person_name(rival)} refuses {self._person_name(by)}'s terms" + (f" ({chance}%)." if by is player else ".")
+		self._state_log(tag, state, text, tell=player is not None and player.id in (by.id, rival.id))
+		return text
+
+	def _offer_terms_event(self, tag, by, rival, term, pid):
+		events = getattr(self, "events", None)
+		if events is None or not hasattr(events, "offer"):
+			return
+		from events import Event, EventOption
+		what = self._terms_label(by, rival, term, pid)
+		spec = {"kind": "feud_terms", "state": tag, "by": by.id, "rival": rival.id, "term": term, "pid": pid}
+		accept = EventOption("Yield", {"state": dict(spec, accept=True, label=f"End the feud: {what}")})
+		refuse = EventOption("Fight on", {"state": dict(spec, accept=False, label="The feud goes on; they think less of you")})
+		events.offer(Event(id=f"feud_terms_{by.id}_{rival.id}_{self._state_today()}", title="Terms in the feud",
+						   text=f"{self._person_name(by)} is ahead in the feud and offers to end it: they demand {what}.",
+						   nation=self.player_nation, options=[accept, refuse]), self.player_nation)
+
+	def answer_feud_terms(self, spec):
+		"""The player's answer to an AI lord's terms (the event)."""
+		tag = spec.get("state")
+		state = self._rivalry(tag)
+		by = self.people_manager.get_person(spec.get("by") or 0)
+		rival = self.people_manager.get_person(spec.get("rival") or 0)
+		feud = self.feud_between(tag, spec.get("by"), spec.get("rival")) if state else None
+		if feud is None or by is None or rival is None:
+			return "The feud is over already."
+		term, pid = spec.get("term"), int(spec.get("pid") or 0)
+		if term == "fief" and (self.fief(tag, pid) is None or self.fief(tag, pid)["lord"] != rival.id):
+			return "That fief isn't yours to give any more."
+		if spec.get("accept"):
+			return self._accept_terms(tag, state, feud, by, rival, term, pid)
+		return self._refuse_terms(tag, state, feud, by, rival, term, 0)
+
+	def monthly_tributes(self, tag, state):
+		player = self.people_manager.get_player()
+		today = self._state_today()
+		for tribute in list(state["tributes"]):
+			payer = self.people_manager.get_person(tribute["payer"])
+			payee = self.people_manager.get_person(tribute["payee"])
+			if (payer is None or payee is None or not payer.alive or not payee.alive or today > tribute["until"]
+					or not self.fiefs_of(tag, payer.id)):
+				state["tributes"].remove(tribute)
+				if payer is not None and payee is not None:
+					self._state_log(tag, state, f"{self._person_name(payer)}'s tribute to {self._person_name(payee)} ends.",
+									tell=player is not None and player.id in (payer.id, payee.id))
+				continue
+			amount = min(int(getattr(payer, "wealth", 0) or 0), self.tribute_amount(payer))
+			payer.wealth = int(getattr(payer, "wealth", 0) or 0) - amount
+			payee.wealth = int(getattr(payee, "wealth", 0) or 0) + amount
+			tribute["paid"] = int(tribute.get("paid", 0)) + amount
+
+	def tributes_of(self, tag, person_id):
+		"""(paid to the person, paid by the person) tribute entries."""
+		state = self._rivalry(tag)
+		if not state:
+			return [], []
+		return ([t for t in state["tributes"] if t["payee"] == person_id],
+				[t for t in state["tributes"] if t["payer"] == person_id])
+
+	def _ai_terms(self, tag, state, rng):
+		player = self.people_manager.get_player()
+		for feud in list(state["feuds"]):
+			for side in (feud["a"], feud["b"]):
+				lord = self.people_manager.get_person(side)
+				if lord is None or lord is player or not lord.alive or lord.Personality == 0:
+					continue
+				rival = feud["b"] if side == feud["a"] else feud["a"]
+				found = self.terms_open(rival, lord)
+				if not found or rng.random() >= AI_TERMS_CHANCE:
+					continue
+				order = ("fief", "fealty", "tribute") if lord.Personality == 1 else ("fealty", "tribute", "fief")
+				term = next(t for t in order if t in found)
+				self.demand_terms(rival, term, by=lord)
+				break
 
 	def grant_fief(self, tag, pid, person, why=""):
 		"""The fief passes to person: they lead its militia (or name one of their family) and its
@@ -685,7 +897,9 @@ class FiefRivalryMixin:
 			self._rivalry(tag)
 			rng = random.Random(f"rivalry-{tag}-{self.current_year}-{self.current_month}")
 			self._vacant_month(tag, state, rng)
+			self.monthly_tributes(tag, state)
 			self._ai_feuds(tag, state, rng)
+			self._ai_terms(tag, state, rng)
 			self._ai_bosses(tag, state, rng)
 
 	def _ai_feuds(self, tag, state, rng):

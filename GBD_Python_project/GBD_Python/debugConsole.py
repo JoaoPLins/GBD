@@ -226,6 +226,9 @@ class DebugConsole:
             lines += sim.border_lines(tag) + sim.crisis_lines(tag) + sim.state_navy_lines(tag)
             for feud in (sim._rivalry(tag) or {}).get("feuds", []):
                 lines.append(f"Feud {feud['a']} v {feud['b']} (claim {feud.get('claim')}): {feud['score']}")
+            for tribute in (sim._rivalry(tag) or {}).get("tributes", []):
+                lines.append(f"Tribute {tribute['payer']} -> {tribute['payee']} until day {tribute['until']}, "
+                             f"paid {tribute.get('paid', 0)}")
         for line in lines:
             self.write(f"  {line}", LOG_COLOR)
 

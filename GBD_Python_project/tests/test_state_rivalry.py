@@ -221,6 +221,95 @@ def test_peace_ends_a_feud(rgs):
     assert ok and not rgs.feuds_of("RGS", player(rgs).id)
 
 
+def _lead(sim, rival, points):
+    me = player(sim)
+    feud = sim.feud_between("RGS", me.id, rival.id)
+    feud["score"][str(me.id)] = points
+    return feud
+
+
+def test_terms_open_with_the_lead_tribute_then_fealty_then_a_fief(rgs):
+    me = player(rgs)
+    rival = next(r for r in rgs.feud_targets() if rgs.claimable_fiefs(me, r))
+    quiet(rgs.declare_feud, rival.id)
+    assert rgs.terms_open(rival.id) == {}
+    _lead(rgs, rival, 1)
+    assert set(rgs.terms_open(rival.id)) == {"tribute"}
+    assert not quiet(rgs.demand_terms, rival.id, "fealty")[0]
+    _lead(rgs, rival, 2)
+    assert set(rgs.terms_open(rival.id)) == {"tribute", "fealty"}
+    _lead(rgs, rival, 3)
+    assert rgs.terms_open(rival.id)["fief"] in rgs.claimable_fiefs(me, rival)
+    assert rgs.terms_chance(rival.id, "fief") < rgs.terms_chance(rival.id, "tribute")
+
+
+def test_a_rival_who_yields_pays_tribute_every_month(rgs, monkeypatch):
+    import fiefRivalry
+    me = player(rgs)
+    rival = rgs.feud_targets()[0]
+    quiet(rgs.declare_feud, rival.id)
+    _lead(rgs, rival, 1)
+    monkeypatch.setattr(rgs, "terms_chance", lambda *a, **k: 100)
+    rival.wealth, me.wealth = 2000, 0
+    ok, text = quiet(rgs.demand_terms, rival.id, "tribute")
+    assert ok, text
+    assert rgs.feud_between("RGS", me.id, rival.id) is None
+    paid_to, _ = rgs.tributes_of("RGS", me.id)
+    assert len(paid_to) == 1
+    state = rgs._rivalry("RGS")
+    quiet(rgs.monthly_tributes, "RGS", state)
+    assert me.wealth == 200 and rival.wealth == 1800
+    rgs.tick_count += 24 * 30 * (fiefRivalry.TRIBUTE_MONTHS + 1)
+    quiet(rgs.monthly_tributes, "RGS", state)
+    assert not state["tributes"]
+
+
+def test_a_rival_who_yields_swears_fealty_or_gives_up_a_fief(rgs, monkeypatch):
+    me = player(rgs)
+    monkeypatch.setattr(rgs, "terms_chance", lambda *a, **k: 100)
+    rival = next(r for r in rgs.feud_targets() if rgs.claimable_fiefs(me, r))
+    quiet(rgs.declare_feud, rival.id)
+    _lead(rgs, rival, 2)
+    ok, text = quiet(rgs.demand_terms, rival.id, "fealty")
+    assert ok, text
+    assert rgs.liege_of("RGS", rival.id) is me
+    assert rival in rgs.vassals_of("RGS", me.id)
+    quiet(rgs.declare_feud, rival.id)
+    pid = rgs.claimable_fiefs(me, rival)[0]
+    _lead(rgs, rival, 3)
+    ok, text = quiet(rgs.demand_terms, rival.id, "fief")
+    assert ok, text
+    assert rgs.fief("RGS", pid)["lord"] == me.id
+
+
+def test_a_refusal_angers_the_rival_and_closes_terms_for_a_while(rgs, monkeypatch):
+    me = player(rgs)
+    rival = rgs.feud_targets()[0]
+    quiet(rgs.declare_feud, rival.id)
+    _lead(rgs, rival, 1)
+    monkeypatch.setattr(rgs, "terms_chance", lambda *a, **k: 0)
+    ok, _ = quiet(rgs.demand_terms, rival.id, "tribute")
+    assert not ok
+    assert rgs.feud_between("RGS", me.id, rival.id) is not None
+    assert rgs.terms_open(rival.id) == {}
+
+
+def test_an_ai_lord_ahead_sends_the_player_terms_in_an_event(rgs):
+    me = player(rgs)
+    rival = rgs.feud_targets()[0]
+    quiet(rgs.declare_feud, rival.id)
+    feud = rgs.feud_between("RGS", me.id, rival.id)
+    feud["score"][str(rival.id)] = 1
+    offered = []
+    rgs.events.offer = lambda event, nation: offered.append(event)
+    ok, _ = quiet(rgs.demand_terms, me.id, "tribute", by=rival)
+    assert ok and offered
+    yield_option = offered[0].options[0]
+    text = quiet(rgs.state_event_choice, yield_option.effects["state"])
+    assert "tribute" in text
+    assert rgs.tributes_of("RGS", me.id)[1]
+
+
 def test_an_heirless_fief_next_door_can_be_seized(rgs):
     me = player(rgs)
     near = rgs._land_within(SANTA_MARIA, 1)

@@ -220,6 +220,22 @@ class StateWindow(LogisticsWindow):
             items.append((f"Challenge for the post ({sim.boss_chance()}%, {fiefRivalry.CHALLENGE_AP} AP, "
                           f"{fiefRivalry.CHALLENGE_IP} IP)", lambda: self._do(sim.challenge_boss),
                           mine >= 0.8 * theirs and player.influence_points >= fiefRivalry.CHALLENGE_IP))
+        paid_to, paid_by = sim.tributes_of(tag, player.id)
+        if paid_to or paid_by:
+            lines.append(("Tribute: " + "; ".join(
+                [f"{sim._person_name(sim.people_manager.get_person(t['payer']))} pays you" for t in paid_to]
+                + [f"you pay {sim._person_name(sim.people_manager.get_person(t['payee']))} "
+                   f"{sim.tribute_amount(player):,} a month" for t in paid_by]) + ".", theme.PANEL_TEXT))
+        names = {"tribute": "tribute from", "fealty": "fealty of", "fief": "from"}
+        for feud in sim.feuds_of(tag, player.id):
+            rival_id = feud["b"] if feud["a"] == player.id else feud["a"]
+            rival = sim.people_manager.get_person(rival_id)
+            for term, pid in sim.terms_open(rival_id).items():
+                what = (f"Demand {sim.province_label(pid)} from {sim._person_name(rival)}" if term == "fief"
+                        else f"Demand {names[term]} {sim._person_name(rival)}")
+                items.append((f"{what} ({sim.terms_chance(rival_id, term)}%, {fiefRivalry.TERMS_AP} AP)",
+                              lambda r=rival_id, t=term: self._do(sim.demand_terms, r, t),
+                              player.action_points >= fiefRivalry.TERMS_AP))
         for pid in sim.seizable_fiefs():
             items.append((f"Seize {sim.province_label(pid)} ({fiefRivalry.SEIZE_AP} AP, {fiefRivalry.SEIZE_IP} IP)",
                           lambda p=pid: self._do(sim.seize_fief, p), player.influence_points >= fiefRivalry.SEIZE_IP))
@@ -272,9 +288,9 @@ class StateWindow(LogisticsWindow):
         widths = [font_w * 20, font_w * 8, font_w * 15, font_w * 8, area.width - font_w * 51]
         self._list(area, "state_rivals", ["Lord", "Party", "Fiefs", "Of you", ""], widths, rows,
                    ["left", "left", "left", "right", "left"])
-        self._text(f"Feud {fiefRivalry.FEUD_AP} AP, {fiefRivalry.FEUD_IP} IP; raid {fiefRivalry.RAID_AP} AP (your men v theirs); "
-                   f"peace {fiefRivalry.PEACE_IP} IP; court {fiefRivalry.APPROACH_AP} AP, then protection "
-                   f"({fiefRivalry.OFFER_AP} AP, {fiefRivalry.PROTECTION_IP} IP) or money.",
+        self._text(f"Feud {fiefRivalry.FEUD_AP} AP, {fiefRivalry.FEUD_IP} IP; raid {fiefRivalry.RAID_AP} AP; peace "
+                   f"{fiefRivalry.PEACE_IP} IP; terms {fiefRivalry.TERMS_AP} AP (tribute 1 ahead, fealty 2, fief 3); "
+                   f"court {fiefRivalry.APPROACH_AP} AP, protect {fiefRivalry.PROTECTION_IP} IP.",
                    (area.left + 4, area.bottom - self.graphics.ui_font.get_linesize() - 2), theme.PANEL_TEXT_DIM,
                    width=area.width - 8)
 
