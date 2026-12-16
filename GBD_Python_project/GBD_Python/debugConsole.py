@@ -16,7 +16,12 @@ Type DEBUG on first; the other commands only work in debug mode.
     PEACE [terms]  end your first war now, on these terms (release_prisoners enemy_surrenders
                    we_surrender amnesty power_sharing); none for a white peace
     DIP [on|off|auto]   who holds diplomacy: you, the government, or the rule (your faction
-                   must lead your party)
+                   must hold the foreign ministry)
+    GOV [nation]   the legislature (seats by house, next elections) and the cabinet
+    MINISTRY <key>   your faction takes a ministry now (war, navy, interior, economy, foreign)
+    ELECTION [nation]   elect every house of a nation now
+    RELATIONS [nation]   how each government regards that one (default: yours) and why, its
+                   pacts, claims and regimes, and what it would answer to each request
     MORALE [nation] [value]   a nation's morale; with a value, set all its units to it
     AIPEACE        every AI at war weighs peace now (it does so weekly)
     DIPLOLOG [n] [nation]   the last n diplomacy attempts (default 20): talks, offers,
@@ -28,6 +33,11 @@ Type DEBUG on first; the other commands only work in debug mode.
     SHIPS [nation]  task forces and ships (default: yours): where, mission, crew, voyage, log
     INCURSIONS [n] [nation]   troops on neutral land now, border clashes, border guards,
                    pressure, interned men, and the last n incursions (default 20)
+    SCHEMES [nation]   what commanders are up to (default: everyone): stalled, lost and
+                   held orders, commanders off sick, glory attacks, truces, leaks, inflated
+                   reports, hoarders and the last border incidents
+    COUP           the plot: phase, goal, exposure, forces, conspirators and past coups
+    STATE [tag]    a state of fiefs: president, assembly, every fief's lord, liege, deputy, militia
     CLEAR          clear the console
 """
 from gamePaths import WRITE_DIR
@@ -86,6 +96,13 @@ class DebugConsole:
             "PLAN": self.cmd_plan,
             "INCURSIONS": self.cmd_incursions,
             "SHIPS": self.cmd_ships,
+            "GOV": self.cmd_gov,
+            "MINISTRY": self.cmd_ministry,
+            "ELECTION": self.cmd_election,
+            "RELATIONS": self.cmd_relations,
+            "SCHEMES": self.cmd_schemes,
+            "COUP": self.cmd_coup,
+            "STATE": self.cmd_state,
             "CLEAR": self.cmd_clear,
         }
         self.write("Debug console. Type DEBUG on to use commands, HELP for the list.", DIM)
@@ -201,6 +218,90 @@ class DebugConsole:
     def cmd_help(self, args):
         self.write(__doc__.split("\n\n", 2)[2].rstrip(), INFO)
 
+    def cmd_state(self, args):
+        tag = args[0].upper() if args else "RGS"
+        sim = self.sim
+        lines = list(sim.state_debug_lines(tag))
+        if sim.feudal_state(tag):
+            lines += sim.border_lines(tag) + sim.crisis_lines(tag) + sim.state_navy_lines(tag)
+            for feud in (sim._rivalry(tag) or {}).get("feuds", []):
+                lines.append(f"Feud {feud['a']} v {feud['b']} (claim {feud.get('claim')}): {feud['score']}")
+            for tribute in (sim._rivalry(tag) or {}).get("tributes", []):
+                lines.append(f"Tribute {tribute['payer']} -> {tribute['payee']} until day {tribute['until']}, "
+                             f"paid {tribute.get('paid', 0)}")
+        for line in lines:
+            self.write(f"  {line}", LOG_COLOR)
+
+    def cmd_coup(self, args):
+        sim = self.sim
+        state = sim.coup_state()
+        why = sim.coup_refusal()
+        if why:
+            self.write(f"  Can't plot: {why}", LOG_COLOR)
+        if not state:
+            self.write("  No plot.", LOG_COLOR)
+        else:
+            ours, total, share = sim.coup_forces()
+            self.write(f"  {state['phase']} {state['goal']} coup in {state['nation']}: exposure {state['exposure']:.0f}, "
+                       f"forces {ours:,}/{total:,} ({share:.0%})", LOG_COLOR)
+            points = sim.coup_points()
+            self.write(f"  Coup points {points['total']:.0f}: army {points['army']:.0f}, navy {points['navy']:.0f}, "
+                       f"places {points['sites']:.0f}; places held: {', '.join(state.get('sites_held', [])) or 'none'}; "
+                       f"ships {len(state.get('ships', []))}", LOG_COLOR)
+            self.write(f"  Objectives: {', '.join(state.get('objectives', [])) or 'none'}", LOG_COLOR)
+            for person in sim.coup_members():
+                self.write(f"    {person.name} {person.familyName}: promised {state['members'][str(person.id)]}", LOG_COLOR)
+        for row in sim.__dict__.get("coup_history", []):
+            self.write(f"  {row[0]} {row[1]} {row[2]} coup: {row[3]} ({row[4]} conspirators)", LOG_COLOR)
+        for tag in sorted(sim.politics.nations):
+            kind, regime = sim.coup_regime(tag)
+            if kind is not None:
+                self.write(f"  {tag}: {kind} ({'yours' if regime.get('by_player') else 'not yours'}), "
+                           f"support {regime.get('support', 0):.0f}", LOG_COLOR)
+        for line in sim.ai_coups_summary():
+            self.write(f"  Officers' plot, {line}", LOG_COLOR)
+
+    def cmd_schemes(self, args):
+        sim = self.sim
+        tag = args[0].upper() if args else None
+        sim._schemes_state()
+        sim._initiative_state()
+        sim._graft_state()
+        person = lambda pid: sim.people_manager.get_person(pid)
+        name = lambda pid: (f"{person(pid).name} {person(pid).familyName}" if person(pid) is not None else "?")
+        unit_of = lambda uid: sim._find_unit_by_id(uid)
+        mine = lambda uid: unit_of(uid) is not None and (tag is None or sim._get_root_nation_tag(unit_of(uid).nation) == tag)
+        label = lambda uid: unit_of(uid).name if unit_of(uid) is not None else uid
+        hours = lambda tick: max(0, tick - sim.tick_count)
+        for uid, order in sorted(sim.stalled_orders.items()):
+            if mine(uid):
+                kind = "demobilization held" if order.get("kind") == "demobilize" else "stalled"
+                self.write(f"  {label(uid)}: {kind} by {name(order['commander'])}, {order['reason']} "
+                           f"({hours(order['due'])} h left)", LOG_COLOR)
+        for uid, order in sorted(sim.lost_orders.items()):
+            if mine(uid):
+                self.write(f"  {label(uid)}: order 'lost' by {name(order['commander'])}", LOG_COLOR)
+        for uid, absent in sorted(sim.absent_commanders.items()):
+            if mine(uid):
+                self.write(f"  {label(uid)}: {name(absent['person'])} {absent['why']} ({hours(absent['until'])} h)", LOG_COLOR)
+        for uid, glory in sorted(sim.glory_attacks.items()):
+            if mine(uid):
+                self.write(f"  {label(uid)}: {name(glory['person'])} attacks province {glory['target']} without orders", LOG_COLOR)
+        for uid, truce in sorted(sim.truces.items()):
+            if mine(uid):
+                self.write(f"  {label(uid)}: local truce with {truce['rebels']}", LOG_COLOR)
+        for uid, enemy in sorted(sim.leakers.items()):
+            if mine(uid):
+                self.write(f"  {label(uid)}: {name(unit_of(uid).leader_id)} leaks our positions to {enemy}", BAD)
+        for report in sim.inflated_reports:
+            self.write(f"  {report['battle']}: {name(report['person'])} reported {report['reported']} enemy losses "
+                       f"(really {report['real']})", LOG_COLOR)
+        hoarders = [u for u in sim._all_units() if mine(u.id) and sim.hoards(u)]
+        self.write(f"  Hoarders: {len(hoarders)}" + (": " + ", ".join(u.name for u in hoarders[:8]) if hoarders else ""), DIM)
+        for incident in sim.provocations[-8:]:
+            if tag is None or incident["nation"] == tag:
+                self.write(f"  Incident ({incident['kind']}) by {name(incident['by'])}: {incident['text']}", LOG_COLOR)
+
     def cmd_clear(self, args):
         self.lines = []
 
@@ -305,6 +406,82 @@ class DebugConsole:
         politics = self.sim.politics
         politics.debug_eye = self._switch(args, politics.debug_eye)
         self.write(f"Eye {'on: you see everything about everyone' if politics.debug_eye else 'off'}.", GOOD)
+
+    def _politics_tag(self, args):
+        politics = self.sim.politics
+        tag = politics.country_of(args[0].upper() if args else self.sim.player_nation)
+        return tag if tag in politics.nations else None
+
+    def cmd_gov(self, args):
+        politics = self.sim.politics
+        tag = self._politics_tag(args)
+        if tag is None:
+            self.write("That nation has no politics.", BAD)
+            return
+        state = politics.nations[tag]
+        self.write(f"{tag}: balance {state.balance:+.0f} (target {politics.balance_target(tag):+.0f}), "
+                   f"tension {state.tension:.0f}/{state.revolt_tension:.0f}", GOOD)
+        for key, house in sorted(state.houses.items()):
+            seats = ", ".join(f"{politics.party_name(p)} {n}" for p, n in house["seats"].items())
+            self.write(f"  {house['name']}: {seats} (of {house['total']}); next {house['next'][1]}/{house['next'][0]}")
+        head = self.sim.people_manager.get_person(state.head_of_state)
+        presidency = getattr(state, "presidency", None) or {}
+        nxt = presidency.get("next") or []
+        self.write(f"  President: {head.name + ' ' + head.familyName if head else 'none'}"
+                   + (f"; next election {nxt[1]}/{nxt[0]}" if len(nxt) == 2 else ""))
+        if hasattr(politics, "college_text") and politics.college_text(tag):
+            self.write(f"  {politics.college_text(tag)}")
+        for spec in politics.ministry_specs(tag):
+            minister = politics.minister(tag, spec["key"])
+            who = f"{minister.name} {minister.familyName} ({minister.id}, {politics.faction_name(minister.faction)})" \
+                if minister is not None else "vacant"
+            mine = " - yours" if politics.player_holds(spec["key"], tag) and politics.country_of(self.sim.player_nation) == tag else ""
+            self.write(f"  {spec['name']}: {who}{mine}")
+
+    def cmd_relations(self, args):
+        d = self.sim.diplomacy
+        tag = d._root(args[0].upper()) if args else d._root(self.sim.player_nation)
+        if not d.can_deal_with(tag):
+            self.write("Not a government on the map.", BAD)
+            return
+        others = sorted(n.tag for n in self.sim.nation_manager.get_all_nations()
+                        if d.can_deal_with(n.tag) and n.tag != tag and n.type != "rebel")
+        self.write(f"{tag}: power {d.power(tag):.0f} (navy {d.naval_power(tag)} t)", GOOD)
+        for other in others:
+            why = ", ".join(f"{r} {v:+.0f}" for r, v in d.relation_breakdown(other, tag))
+            self.write(f"  {other} regards {tag} {d.relation(other, tag):+.0f}: {why or 'nothing'}")
+            asks = []
+            for kind in ("access", "basing", "alliance"):
+                score, need, _ = d.request_score(kind, tag, other)
+                asks.append(f"{kind} {score:+.0f}/{need}")
+            self.write(f"    if {tag} asked: " + ", ".join(asks), DIM)
+        for pact in d.pacts_of(tag):
+            self.write(f"  pact: {pact['kind']} {pact['a']} from {pact['b']} since {pact['since'] or 'start'}")
+        for regime in d.regimes:
+            if tag in (regime["by"], regime["nation"]):
+                self.write(f"  regime in {regime['nation']}: " + d.regime_text(regime), DIM)
+        for claim in d.claims:
+            if tag in (claim["by"], d._root(getattr(self.sim.game_map.get_province_object_by_id(claim["province"]), "owner", None))):
+                self.write(f"  claim: {claim['by']} on {claim['province']} {claim.get('note', '')}")
+
+    def cmd_ministry(self, args):
+        if not args:
+            self.write("MINISTRY <war|navy|interior|economy|foreign>", BAD)
+            return
+        with self.sim.state_lock:
+            ok, text = self.sim.politics.give_player_ministry(args[0].lower())
+        self.write(text, GOOD if ok else BAD)
+
+    def cmd_election(self, args):
+        politics = self.sim.politics
+        tag = self._politics_tag(args)
+        if tag is None or not politics.nations[tag].houses:
+            self.write("That nation has no legislature.", BAD)
+            return
+        with self.sim.state_lock:
+            for key in sorted(politics.nations[tag].houses):
+                politics.hold_election(tag, key)
+        self.cmd_gov([tag])
 
     def cmd_act(self, args):
         self.show_act = self._switch(args, self.show_act)

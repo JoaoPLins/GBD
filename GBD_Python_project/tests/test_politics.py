@@ -53,12 +53,12 @@ def test_balance_drifts_toward_target_and_ranges_move_tension(sim, monkeypatch):
     politics.tension = 50.0
     random.seed(4)
     quiet(sim.politics.monthly_tick)
-    assert politics.balance < 80.0          # pulled back toward the Colorado-leaning target
-    assert politics.current_range().name == "Blanco hegemony"
-    assert politics.tension == pytest.approx(56.0)
+    assert politics.balance < 80.0          # pulled back toward the target set by the legislature
+    assert politics.current_range().name == "Parliamentary rule"
+    assert politics.tension == pytest.approx(54.0)
     politics.balance = 0.0
     quiet(sim.politics.monthly_tick)
-    assert politics.tension < 56.0          # co-participation calms things
+    assert politics.tension < 54.0          # balanced powers calm things
 
 
 def test_opinions_and_modifiers(sim):

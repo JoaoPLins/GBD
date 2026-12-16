@@ -35,6 +35,11 @@ class building(Saveable):
         # Military industry: points put toward each equipment id that don't yet make a whole piece.
         self.production_progress = {}
         self.suply_storage = 0
+        # Economy (economy.py): who owns it (a person id; 0 the state), and what the army took
+        # from it since the economy last paid: ammo points and {equipment_id: pieces}.
+        self.owner_id = 0
+        self.bill_ammo = 0
+        self.bill_equipment = {}
 
         if self.building_type == 5 : 
             self.soldier_capacity= 1000 * self.building_level
@@ -47,6 +52,13 @@ class building(Saveable):
         if self.building_type == 10:
             self.storage_capacity = 1000 * self.building_level
         
+    def after_load(self, ctx=None):
+        for name, value in (("owner_id", 0), ("bill_ammo", 0)):
+            if not hasattr(self, name):
+                setattr(self, name, value)
+        if not hasattr(self, "bill_equipment"):
+            self.bill_equipment = {}
+
     @property
     def name(self):
         return BUILDING_NAMES.get(self.building_type, f"Building {self.building_type}")
@@ -214,6 +226,8 @@ class Province(Saveable):
         self.maxsuply = 0
         self.suply = 0
         self.target_suply = 0
+        # Ammo the logistics planner keeps stockpiled here (trains bring it up to this).
+        self.target_ammo = 0
 
         #self explanatory; 
         self.fuel = 0
@@ -241,6 +255,18 @@ class Province(Saveable):
 
         # What the military industry makes besides ammo: {equipment_id: percent of output}.
         self.equipment_production = {}
+
+        # Economy (economy.py): supply and food made here by privately owned buildings and not
+        # yet taken (fresh), and what the army took of it since the economy last paid (bill).
+        self.fresh_suply = 0
+        self.fresh_food = 0
+        self.bill_suply = 0
+        self.bill_food = 0
+
+    def after_load(self, ctx=None):
+        for name in ("fresh_suply", "fresh_food", "bill_suply", "bill_food"):
+            if not hasattr(self, name):
+                setattr(self, name, 0)
 
     # --- Military production mix ---------------------------------------------
     # equipment_production is {equipment_id: percent}; ammo gets what's left of 100%.
@@ -308,9 +334,14 @@ class Province(Saveable):
         produced_suply = 0
         recruits = 0
 
+        private_food = 0
+        private_suply = 0
         ammo_percent = self.ammo_production_percent
         for building in self.buildings:
             food_gain, fuel_gain, suply_gain  = building.production_update(ammo_percent)
+            if getattr(building, "owner_id", 0):
+                private_food += food_gain
+                private_suply += suply_gain
             if equipment_types and self.equipment_production:
                 building.produce_equipment(self.equipment_production, equipment_types)
             produced_food += food_gain
@@ -342,6 +373,9 @@ class Province(Saveable):
         self.ammo = sum(b.ammo_storage for b in self.buildings) + int(getattr(self, "ammo_depot", 0) or 0)
         self.suply += produced_suply
         self.spoil_excess_suply()
+        # What private owners made is theirs until the army takes it (and pays: economy.py).
+        self.fresh_suply = max(0, min(int(self.suply), int(getattr(self, "fresh_suply", 0) or 0) + private_suply))
+        self.fresh_food = max(0, min(int(self.food), int(getattr(self, "fresh_food", 0) or 0) + private_food))
 
     # Share of the supply above storage capacity that spoils each day (whole numbers: 1 in 20 = 5%).
     SUPLY_SPOIL_DIVISOR = 20
@@ -397,6 +431,8 @@ class Province(Saveable):
             if take > 0:
                 building.ammo_storage = stored - take
                 taken += take
+                if getattr(building, "owner_id", 0):
+                    building.bill_ammo = int(getattr(building, "bill_ammo", 0) or 0) + take
         self.ammo = sum(int(getattr(b, "ammo_storage", 0) or 0) for b in self.buildings) + self.ammo_depot
         return taken
 
@@ -408,7 +444,24 @@ class Province(Saveable):
         return amount
 
     def transfer_suply(self, suply):
-        self.suply -= suply        
+        """Supply taken out of the province (by units, trains, columns, ships). What private
+        owners made here is billed to the army (economy.py)."""
+        self.suply -= suply
+        self._bill("suply", suply)
+
+    def take_food(self, amount):
+        """Take up to amount of the province's food; returns what was taken."""
+        taken = min(max(0, int(amount)), max(0, int(getattr(self, "food", 0) or 0)))
+        self.food -= taken
+        self._bill("food", taken)
+        return taken
+
+    def _bill(self, what, amount):
+        fresh = int(getattr(self, f"fresh_{what}", 0) or 0)
+        billed = min(fresh, max(0, int(amount)))
+        if billed > 0:
+            setattr(self, f"fresh_{what}", fresh - billed)
+            setattr(self, f"bill_{what}", int(getattr(self, f"bill_{what}", 0) or 0) + billed)
 
     def calculate_max_suply(self):
         #this is where we calculate the max suply of the province based on the buildings it has. (lvls will mutiply the value by the level)
@@ -510,6 +563,9 @@ class Province(Saveable):
     def set_target_suply(self, target_suply):
         self.target_suply = target_suply
 
+    def set_target_ammo(self, target_ammo):
+        self.target_ammo = max(0, int(target_ammo))
+
     def return_buildings(self):
         return self.buildings
     
@@ -521,7 +577,7 @@ class Province(Saveable):
         self.suply += suply_amount
 
     # Equipment is kept in buildings; the province's stock is the total of its buildings.
-    EQUIPMENT_STORAGE_PREFERENCE = (10, 5, 9)  # warehouse, army base, fort
+    EQUIPMENT_STORAGE_PREFERENCE = (10, 5, 9, 1)  # warehouse, army base, fort, port (its sheds)
 
     @property
     def equipment(self):
@@ -533,7 +589,8 @@ class Province(Saveable):
         return total
 
     def equipment_storage_building(self):
-        """The building new equipment goes into: a warehouse, else an army base, else a fort."""
+        """The building new equipment goes into: a warehouse, else an army base, else a fort,
+        else a port's sheds (weapons landed from ships)."""
         for building_type in self.EQUIPMENT_STORAGE_PREFERENCE:
             for built in self.buildings:
                 if built.building_type == building_type:
@@ -554,7 +611,14 @@ class Province(Saveable):
         for built in self.buildings:
             if taken >= count:
                 break
-            taken += remove_stock(built.equipment, equipment_id, count - taken)
+            got = remove_stock(built.equipment, equipment_id, count - taken)
+            taken += got
+            if got and built.building_type == 7 and getattr(built, "owner_id", 0):
+                # Fresh from a private arms works: the army pays for it (economy.py).
+                bill = getattr(built, "bill_equipment", None)
+                if bill is None:
+                    bill = built.bill_equipment = {}
+                bill[equipment_id] = bill.get(equipment_id, 0) + got
         return taken
 
     def set_logistic_hub(self, enabled=True):

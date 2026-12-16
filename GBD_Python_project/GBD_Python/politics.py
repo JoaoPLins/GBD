@@ -33,6 +33,8 @@ import random
 from dataclasses import dataclass, field
 from pathlib import Path
 from savegame import Saveable
+from government import GovernmentMixin
+from elections import ElectionsMixin
 
 DATA_DIR = PROJECT_DIR / "QgizFiles"
 DEFAULT_POLITICS_JSON = DATA_DIR / "politics.json"
@@ -125,6 +127,7 @@ FACTION_DOMINANCE = 0.35
 # Campaigning: spend influence to move the balance of power toward your party.
 CAMPAIGN_COST = 50
 CAMPAIGN_SHIFT = 4
+CAMPAIGN_BOOST_MAX = 20       # support a party's campaigns can add before an election
 # Party leaders campaign on their own (free for them), each month with LEADER_CAMPAIGN_CHANCE.
 # Any campaign may stir things up: CAMPAIGN_TENSION_CHANCE of +CAMPAIGN_TENSION tension.
 LEADER_CAMPAIGN_CHANCE = 0.3
@@ -160,6 +163,7 @@ class Party(Saveable):
     rebel_tag: str = ""
     rebel_name: str = ""
     leader_id: int = 0
+    abstains: bool = False    # stays out of elections (Argentina's UCR): no seats, more tension
 
 
 @dataclass
@@ -206,6 +210,26 @@ class NationPolitics(Saveable):
     head_of_state: int = 0
     civil_war: object = None          # War, while a civil war is on
     last_target: float = 0.0
+    own_rolls: bool = False           # setup rolls on each person's own seed (government.py)
+    houses: dict = field(default_factory=dict)       # house key -> seats and terms (government.py)
+    ministries: dict = field(default_factory=dict)   # ministry key -> minister's person id
+    campaign_boost: dict = field(default_factory=dict)  # party id -> support added at the next election
+    coalition: list = field(default_factory=list)       # other parties in the government (a peace's power sharing)
+    campaigners: list = field(default_factory=list)     # [district key, party id, person id] (elections.py)
+    presidency: dict = field(default_factory=dict)      # term, next and last presidential election (elections.py)
+    junta: object = None                                # {leader, members, since} after a long coup (coups.py)
+    general_election: object = None                     # [year, month] of the election a short coup promised
+    interim: object = None                              # {leader, since, support, ...} until a short coup's election (junta.py)
+
+    def after_load(self, ctx=None):
+        for name in ("junta", "general_election", "interim"):
+            if not hasattr(self, name):
+                setattr(self, name, None)
+        for name, default in (("own_rolls", False), ("houses", {}), ("ministries", {}),
+                              ("campaign_boost", {}), ("coalition", []),
+                              ("campaigners", []), ("presidency", {})):
+            if not hasattr(self, name) or getattr(self, name) is None:
+                setattr(self, name, type(default)(default))
 
     @property
     def left_party(self):
@@ -216,24 +240,19 @@ class NationPolitics(Saveable):
         return self.parties[-1]
 
     def side_of(self, party_id):
-        if party_id == self.left_party:
+        """Which end of the bar the party pulls toward: the parties in government toward the
+        executive (-1), the others toward parliament (+1); 0 for no party of ours."""
+        if party_id not in self.parties:
+            return 0
+        if party_id == self.ruling_party or party_id in (self.coalition or []):
             return -1
-        if party_id == self.right_party:
-            return 1
-        return 0
+        return 1
 
     def current_range(self):
         for balance_range in self.ranges:
             if balance_range.holds(self.balance):
                 return balance_range
         return None
-
-    def power_share(self, party_id):
-        """A party's share of power (0-100) read off the bar."""
-        side = self.side_of(party_id)
-        if side == 0:
-            return 0.0
-        return (100 + side * self.balance) / 2
 
     def opposition(self):
         return [p for p in self.parties if p != self.ruling_party]
@@ -272,15 +291,27 @@ class War(Saveable):
         return None
 
 
-class PoliticsManager(Saveable):
+class PoliticsManager(GovernmentMixin, ElectionsMixin, Saveable):
     SAVE_KIND = "politics"
     NOT_SAVED = {
         "_leader_specs": "static leader rows from politics.json, read by every new game",
         "_player_factions": "static start factions from politics.json, read by every new game",
+        "_gov_specs": "static houses and ministries from politics.json, read by every new game",
     }
 
     def save_key(self):
         return "politics"
+
+    def after_load(self, ctx=None):
+        """A save from before the government (government.py) gets its houses and cabinet now."""
+        if not hasattr(self, "_faction_shares"):
+            self._faction_shares = None
+        for tag in sorted(self.nations):
+            politics = self.nations[tag]
+            politics.after_load(ctx)
+            spec = (getattr(self, "_gov_specs", None) or {}).get(tag) or {}
+            if not politics.houses and not politics.ministries and (spec.get("legislature") or spec.get("ministries")):
+                self.setup_government(only=tag)
 
     def __init__(self, simulation=None):
         self.simulation = simulation
@@ -291,6 +322,7 @@ class PoliticsManager(Saveable):
         self.nations = {}            # tag -> NationPolitics
         self.log = []                # (date text, nation tag, message), newest last
         self._leader_specs = {}      # tag -> leader rows from politics.json
+        self._gov_specs = {}         # tag -> {"legislature", "ministries", "start_ministries"} from politics.json
         self._faction_shares = None  # {faction id: share of its nation's influence}, rebuilt on demand
 
     # --- Loading ------------------------------------------------------------
@@ -314,6 +346,7 @@ class PoliticsManager(Saveable):
                 base_support=_to_int(row.get("base_support"), 50),
                 rebel_tag=str(row.get("rebel_tag", "")).strip(),
                 rebel_name=str(row.get("rebel_name", "")).strip(),
+                abstains=bool(row.get("abstains", False)),
             )
             if party.id <= 0 or party.id in self.parties:
                 print(f"Politics: skipping party row {row} (missing or repeated id).")
@@ -358,8 +391,13 @@ class PoliticsManager(Saveable):
                 revolt_tension=float(row.get("revolt_tension", 75)),
                 rising_rate=float(row.get("rising_rate", 0.04)),
                 ranges=ranges,
+                own_rolls=bool(row.get("own_rolls", False)),
             )
             self._leader_specs[tag] = list(row.get("leaders", []))
+            self._gov_specs[tag] = {"legislature": dict(row.get("legislature") or {}),
+                                    "ministries": list(row.get("ministries") or []),
+                                    "start_ministries": dict(row.get("start_ministries") or {}),
+                                    "presidency": dict(row.get("presidency") or {})}
             self._player_factions[tag] = _to_int(row.get("player_faction"))
         return self
 
@@ -386,7 +424,7 @@ class PoliticsManager(Saveable):
                         entry["control"] = _to_int(row.get("control"))
 
         for province in getattr(game_map, "provinceObjects", []):
-            politics = self.nations.get(getattr(province, "owner", None))
+            politics = self.politics_of(getattr(province, "owner", None))
             if politics is None or province.iswater:
                 province.party_support = {}
                 province.political_control = 0
@@ -410,36 +448,49 @@ class PoliticsManager(Saveable):
         """Create the parties' leaders and give everyone a party that fits their home."""
         for tag, specs in self._leader_specs.items():
             politics = self.nations[tag]
-            for spec in specs:
-                party_id = _to_int(spec.get("party"))
-                if party_id not in politics.parties:
-                    continue
-                person = people_manager.create_person(
-                    str(spec.get("name", "Leader")), str(spec.get("family", "")),
-                    _to_int(spec.get("born"), 1860), _to_int(spec.get("month"), 1), tag,
-                    _to_int(spec.get("home"), 1), party_id, _to_int(spec.get("loyalty"), 50),
-                    _to_int(spec.get("influence"), 50), _to_int(spec.get("type"), 3),
-                    _to_int(spec.get("personality"), 3),
-                    gender=str(spec.get("gender", "m")),
-                )
-                people_manager.important_people.append(person.id)
-                person.party_loyalty = 100
-                faction_id = _to_int(spec.get("faction"))
-                if self.factions.get(faction_id) is not None and self.factions[faction_id].party == party_id:
-                    person.faction = faction_id
-                    if not self.factions[faction_id].leader_id:
-                        self.factions[faction_id].leader_id = person.id
-                party = self.parties[party_id]
-                if not party.leader_id:
-                    party.leader_id = person.id
-                if spec.get("role") == "head_of_state":
-                    politics.head_of_state = person.id
+            # A nation marked own_rolls makes its leaders on a seed of its own and puts the
+            # game's random numbers back, so adding its politics changes nothing else.
+            saved_state = random.getstate() if politics.own_rolls else None
+            if saved_state is not None:
+                random.seed(f"leaders-{tag}")
+            self._create_leaders(people_manager, politics, specs)
+            if saved_state is not None:
+                random.setstate(saved_state)
+        self._setup_parties(people_manager, game_map)
 
+    def _create_leaders(self, people_manager, politics, specs):
+        tag = politics.tag
+        for spec in specs:
+            party_id = _to_int(spec.get("party"))
+            if party_id not in politics.parties:
+                continue
+            person = people_manager.create_person(
+                str(spec.get("name", "Leader")), str(spec.get("family", "")),
+                _to_int(spec.get("born"), 1860), _to_int(spec.get("month"), 1), str(spec.get("nation") or tag),
+                _to_int(spec.get("home"), 1), party_id, _to_int(spec.get("loyalty"), 50),
+                _to_int(spec.get("influence"), 50), _to_int(spec.get("type"), 3),
+                _to_int(spec.get("personality"), 3),
+                gender=str(spec.get("gender", "m")),
+            )
+            people_manager.important_people.append(person.id)
+            person.party_loyalty = 100
+            faction_id = _to_int(spec.get("faction"))
+            if self.factions.get(faction_id) is not None and self.factions[faction_id].party == party_id:
+                person.faction = faction_id
+                if not self.factions[faction_id].leader_id:
+                    self.factions[faction_id].leader_id = person.id
+            party = self.parties[party_id]
+            if not party.leader_id:
+                party.leader_id = person.id
+            if spec.get("role") == "head_of_state":
+                politics.head_of_state = person.id
+
+    def _setup_parties(self, people_manager, game_map):
         provinces = {p.province_id: p for p in getattr(game_map, "provinceObjects", [])}
         for person in people_manager.people_list[1:]:
             if person is None or person.id in people_manager.important_people:
                 continue
-            politics = self.nations.get(person.nation)
+            politics = self.politics_of(person.nation)
             if politics is None:
                 person.party = 0
                 continue
@@ -447,7 +498,7 @@ class PoliticsManager(Saveable):
                 if person.party not in politics.parties:
                     person.party = politics.ruling_party
                 own = self.factions.get(person.faction)
-                start = self.factions.get(self._player_factions.get(person.nation, 0))
+                start = self.factions.get(self._player_factions.get(politics.tag, 0))
                 if own is not None and own.party == person.party:
                     pass                     # set by player_characters.json
                 elif start is not None and start.party == person.party:
@@ -457,8 +508,11 @@ class PoliticsManager(Saveable):
                 continue
             support = getattr(provinces.get(person.home), "party_support", {}) or {}
             weights = [max(0.1, support.get(pid, 100 / len(politics.parties))) for pid in politics.parties]
-            person.party = random.choices(politics.parties, weights=weights)[0]
-            person.faction = self.pick_faction(person)
+            # A nation marked own_rolls rolls on each person's own seed, so adding its politics
+            # takes nothing from the game's random numbers.
+            rng = random.Random(f"party-{person.id}-{person.name}") if politics.own_rolls else random
+            person.party = rng.choices(politics.parties, weights=weights)[0]
+            person.faction = self.pick_faction(person, rng=rng)
 
         # The player may lead their faction (player_characters.json "leads_faction").
         player = people_manager.get_player()
@@ -475,17 +529,19 @@ class PoliticsManager(Saveable):
             if members:
                 faction.leader_id = max(members, key=lambda p: p.influence).id
 
-    def pick_faction(self, person, party_id=None, aligned=False):
+    def pick_faction(self, person, party_id=None, aligned=False, rng=None):
         """A faction of the person's party (or party_id), weighted by their type. 0 if the party has
-        none, or (unless aligned) for the share of their type that stays out of factions."""
+        none, or (unless aligned) for the share of their type that stays out of factions.
+        rng: the generator to roll with (the game's random by default)."""
+        rng = rng or random
         party_id = person.party if party_id is None else party_id
-        if not aligned and random.random() < UNALIGNED_SHARE.get(person.type, 0.3):
+        if not aligned and rng.random() < UNALIGNED_SHARE.get(person.type, 0.3):
             return 0
         options = [f for f in self.factions.values() if f.party == party_id and not getattr(f, "navy", False)]
         if not options:
             return 0
         weights = [max(0.01, f.weights.get(person.type, 1.0)) for f in options]
-        return random.choices(options, weights=weights)[0].id
+        return rng.choices(options, weights=weights)[0].id
 
     def faction(self, faction_id):
         return self.factions.get(faction_id)
@@ -506,6 +562,18 @@ class PoliticsManager(Saveable):
         party = self.parties.get(party_id)
         return party.short if party else "None"
 
+    def country_of(self, tag):
+        """The country a nation tag belongs to (a state or province counts with its nation:
+        Corrientes with Argentina)."""
+        sim = self.simulation
+        root = getattr(sim, "_get_root_nation_tag", None) if sim is not None else None
+        return root(tag) if root is not None and tag else tag
+
+    def politics_of(self, tag):
+        """The NationPolitics a nation tag answers to: its own, or its country's."""
+        politics = self.nations.get(tag)
+        return politics if politics is not None or not tag else self.nations.get(self.country_of(tag))
+
     def nation_politics(self, tag):
         return self.nations.get(tag)
 
@@ -523,7 +591,7 @@ class PoliticsManager(Saveable):
         totals = {pid: 0.0 for pid in politics.parties}
         population = 0
         for province in getattr(self.simulation.game_map, "provinceObjects", []):
-            if province.owner != tag or province.iswater:
+            if self.country_of(province.owner) != tag or province.iswater:
                 continue
             weight = max(1, int(getattr(province, "population", 0) or 0))
             population += weight
@@ -539,7 +607,7 @@ class PoliticsManager(Saveable):
         politics = self.nations[tag]
         totals = {pid: 0.0 for pid in politics.parties}
         for person in self._people():
-            if person.nation == tag and person.party in totals and person.type in ELITE_TYPES and person.age >= ADULT_AGE:
+            if self.country_of(person.nation) == tag and person.party in totals and person.type in ELITE_TYPES and person.age >= ADULT_AGE:
                 totals[person.party] += max(0, person.influence)
         total = sum(totals.values())
         if total <= 0:
@@ -547,7 +615,12 @@ class PoliticsManager(Saveable):
         return {pid: value * 100 / total for pid, value in totals.items()}
 
     def balance_target(self, tag):
+        """Where the bar heads: executive (-100) to parliament (+100) where the nation has a
+        legislature (government.py); else, the old party bar: popular, elite and government
+        support of the right party."""
         politics = self.nations[tag]
+        if politics.houses:
+            return self.legislature_target(tag)
         popular = self.popular_support(tag)
         elite = self.elite_support(tag)
         right = politics.right_party
@@ -560,7 +633,7 @@ class PoliticsManager(Saveable):
         """This month's tension change from the range the bar is in."""
         politics = self.nations[tag]
         current = politics.current_range()
-        return current.tension if current else 0.0
+        return (current.tension if current else 0.0) + self.exclusion_tension(tag)
 
     # --- Opinions (Crusader Kings style) --------------------------------------
 
@@ -569,7 +642,7 @@ class PoliticsManager(Saveable):
         if person is None or target is None or person.id == target.id:
             return []
         reasons = []
-        politics = self.nations.get(person.nation)
+        politics = self.politics_of(person.nation)
         if person.party and person.party == target.party:
             reasons.append(("Same party", 20))
             if person.faction and person.faction == target.faction:
@@ -650,6 +723,7 @@ class PoliticsManager(Saveable):
         self._faction_shares = None
         people = self._people()
         for tag, politics in self.nations.items():
+            self.government_month(tag)
             target = self.balance_target(tag)
             politics.last_target = target
             if politics.civil_war is None:
@@ -662,7 +736,7 @@ class PoliticsManager(Saveable):
                     self.add_log(tag, f"Balance of power: {after.name}.")
 
             for person in people:
-                if person.nation != tag or person.Personality == 0 or person.age < ADULT_AGE:
+                if self.country_of(person.nation) != tag or person.Personality == 0 or person.age < ADULT_AGE:
                     continue
                 if person.party not in politics.parties:
                     continue
@@ -679,6 +753,8 @@ class PoliticsManager(Saveable):
         if politics.tension < politics.revolt_tension:
             return
         for party_id in politics.opposition():
+            if not self.parties[party_id].rebel_tag:
+                continue                     # a party with no rising in it (Argentina's Socialists)
             leader = self._person(self.parties[party_id].leader_id)
             if leader is None or not leader.alive or leader.Personality == 0:
                 continue
@@ -697,7 +773,7 @@ class PoliticsManager(Saveable):
         strengths = {f.id: 0 for f in self.factions.values()
                      if self.parties[f.party].nation == tag}
         for person in self._people():
-            if person.nation == tag and person.faction in strengths and person.age >= ADULT_AGE:
+            if self.country_of(person.nation) == tag and person.faction in strengths and person.age >= ADULT_AGE:
                 strengths[person.faction] += max(0, person.influence)
         return strengths
 
@@ -729,7 +805,7 @@ class PoliticsManager(Saveable):
 
     def ip_breakdown(self, person):
         """(from members' political skill, from faction size x party leader's regard, regard opinion)."""
-        if not person.faction or self.nations.get(person.nation) is None:
+        if not person.faction or self.politics_of(person.nation) is None:
             return 0.0, 0.0, 0
         skill_part = self.faction_politics_points(person.faction) / IP_POLITICS_DIVISOR
         party = self.parties.get(person.party)
@@ -744,7 +820,9 @@ class PoliticsManager(Saveable):
     def ip_per_day(self, person):
         """Influence a day: members' political skill + faction size x the party leader's regard for you."""
         skill_part, size_part, _ = self.ip_breakdown(person)
-        return skill_part + size_part
+        sim = self.simulation
+        extra = sim.state_ip_per_day(person) if hasattr(sim, "state_ip_per_day") else 0.0   # statePolitics
+        return skill_part + size_part + extra
 
     # --- Lobbying the party leader (ongoing) ----------------------------------------
 
@@ -790,9 +868,10 @@ class PoliticsManager(Saveable):
         self._run_ongoing(player)
 
     def campaign(self, person, roll=None):
-        """Push the balance of power CAMPAIGN_SHIFT toward the person's party. The player pays
-        CAMPAIGN_COST influence; party leaders campaign for free. Tension may rise."""
-        politics = self.nations.get(person.nation)
+        """Campaign for the person's party: CAMPAIGN_SHIFT more support everywhere at the next
+        election (where the nation has a legislature; else the bar moves toward the party). The
+        player pays CAMPAIGN_COST influence; party leaders campaign for free. Tension may rise."""
+        politics = self.politics_of(person.nation)
         is_player = person.Personality == 0
         if politics is None or politics.side_of(person.party) == 0:
             return ActionResult(False, "You have no party to campaign for.")
@@ -802,9 +881,14 @@ class PoliticsManager(Saveable):
             return ActionResult(False, f"Campaigning needs {CAMPAIGN_COST} influence.")
         if is_player:
             person.influence_points -= CAMPAIGN_COST
-        politics.balance = max(-100.0, min(100.0, politics.balance + CAMPAIGN_SHIFT * politics.side_of(person.party)))
         who = "You campaign" if is_player else f"{person.name} {person.familyName} campaigns"
         message = f"{who} for the {self.party_name(person.party)}."
+        if politics.houses:
+            boost = politics.campaign_boost
+            boost[person.party] = min(CAMPAIGN_BOOST_MAX, boost.get(person.party, 0) + CAMPAIGN_SHIFT)
+            message += f" +{CAMPAIGN_SHIFT}% support at the next election."
+        else:
+            politics.balance = max(-100.0, min(100.0, politics.balance + CAMPAIGN_SHIFT * politics.side_of(person.party)))
         if (roll if roll is not None else random.random()) < CAMPAIGN_TENSION_CHANCE:
             politics.tension = min(100.0, politics.tension + CAMPAIGN_TENSION)
             message += f" Tempers flare: tension +{CAMPAIGN_TENSION}."
@@ -873,7 +957,7 @@ class PoliticsManager(Saveable):
         if politics is None:
             return []
         people = [p for p in (people if people is not None else self._people())
-                  if p.nation == tag and p.Personality != 0 and p.age >= ADULT_AGE and p.party in politics.parties]
+                  if self.country_of(p.nation) == tag and p.Personality != 0 and p.age >= ADULT_AGE and p.party in politics.parties]
         if not people:
             return []
         leaders = {f.leader_id for f in self.factions.values()}
@@ -1146,6 +1230,15 @@ class PoliticsManager(Saveable):
             return 0
         return max(0, CHARACTER_ACTIONS[action]["cooldown"] - (self._today() - last))
 
+    def same_country(self, a, b):
+        """Are they of the same country (a state counts with its nation: Rio Grande do Sul with Brazil)?
+        Character actions work only on our own people; others can be looked at from a name link."""
+        sim = self.simulation
+        root = getattr(sim, "_get_root_nation_tag", None) if sim is not None else None
+        if root is None:
+            return a.nation == b.nation
+        return root(a.nation) == root(b.nation)
+
     def action_available(self, action, actor, target):
         """(can do it, why not)."""
         if action not in CHARACTER_ACTIONS:
@@ -1156,10 +1249,12 @@ class PoliticsManager(Saveable):
             return False, "They are dead."
         if target.age < ADULT_AGE:
             return False, "Too young for politics."
+        if not self.same_country(actor, target):
+            return False, "Not one of our people: we can only look."
         if action == "convert":
             if not actor.party or target.party == actor.party:
                 return False, "Already in your party."
-            if self.nations.get(target.nation) is None or actor.party not in self.nations[target.nation].parties:
+            if self.politics_of(target.nation) is None or actor.party not in self.politics_of(target.nation).parties:
                 return False, "Your party isn't theirs to join."
             if self.leaders_of(target):
                 return False, "Leaders don't change party."
@@ -1273,7 +1368,7 @@ class PoliticsManager(Saveable):
         for person in self._people():
             if person.faction == dismissed.faction and person.id != by.id:
                 self.add_opinion_modifier(person, by.id, "Dismissed one of ours", DISMISSAL_OPINION, months=12)
-        politics = self.nations.get(dismissed.nation)
+        politics = self.politics_of(dismissed.nation)
         if politics is not None:
             politics.tension = min(100.0, politics.tension + DISMISSAL_TENSION)
         self.add_log(dismissed.nation, f"The {self.faction_name(dismissed.faction)} resent the dismissal of "
@@ -1282,7 +1377,7 @@ class PoliticsManager(Saveable):
 
     def read_person(self, person):
         """What a conversation reveals about where someone stands."""
-        politics = self.nations.get(person.nation)
+        politics = self.politics_of(person.nation)
         if politics is None or not person.party:
             return "They have little interest in politics."
         parts = []

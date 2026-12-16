@@ -13,12 +13,29 @@ from nations import Nation
 from politics import PoliticsManager, War
 from events import EventManager
 from combat import CombatManager
+from equipmentLogistics import EquipmentLogisticsMixin
 from diplomacy import DiplomacyManager
 from morale import MoraleManager
 from prisoners import PrisonManager
 from incursions import IncursionManager
 from navy import NavyManager
+from economy import EconomyManager
 from shipLogistics import ShipLogisticsMixin
+from troopMoves import TroopMovesMixin
+from startingOOB import build_starting_oob
+from commandRights import CommandRightsMixin
+from commanderSchemes import CommanderSchemesMixin
+from commanderInitiative import CommanderInitiativeMixin
+from commanderGraft import CommanderGraftMixin
+from coups import CoupsMixin
+from coupStrike import CoupStrikeMixin
+from junta import JuntaMixin
+from aiCoups import AiCoupsMixin
+from statePolitics import StatePoliticsMixin, load_state_spec
+from borderWar import BorderWarMixin
+from fiefRivalry import FiefRivalryMixin
+from stateCrisis import StateCrisisMixin
+from stateNavy import StateNavyMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -40,6 +57,10 @@ HOME_ARMY_HQ_NAME = "Home Army HQ"
 MILITARY_BUILDING_TYPES = (5, 6, 9)    # army base (quarters), airbase, fort
 BUILDING_COMMAND_SHARE = 2             # a building's soldiers count this many times less than a unit's
 COMMISSION_IP = 20                     # influence to commission someone with no job
+# Province targets (province panel, Logistics window): each step raised costs this much of
+# the player's action points and influence (asking the depots to hold more ahead of a fight);
+# lowering a target is free. {what: (step, AP, IP)}.
+TARGET_STEPS = {"suply": 500, "ammo": 1000}   # a - or + on a province's target
 COMMISSION_OPINION = -15               # what the officer corps thinks of a bought commission
 RANKS_RISE_IP = 10                     # influence to raise a soldier to lieutenant
 RANKS_RISE_OPINION = -5                # the academy men look down on him
@@ -74,7 +95,9 @@ REBEL_SUPPORT_TO_FLIP = 60
 # Every month a rising holds a province, this share of the party's supporters there volunteers.
 VOLUNTEER_RATE = 0.003
 
-class Simulation(threading.Thread, Saveable):
+class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, CommanderInitiativeMixin,
+				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, JuntaMixin, AiCoupsMixin, StatePoliticsMixin,
+				 BorderWarMixin, FiefRivalryMixin, StateCrisisMixin, StateNavyMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -86,6 +109,7 @@ class Simulation(threading.Thread, Saveable):
 		"on_player_nation_changed": "callback into the UI (set by Game)",
 		"debug_sink": "callback into the debug console",
 		"equipment_types": "static catalog from equipment.csv, loaded by every new game",
+		"_feud_unit_cache": "fiefRivalry's hourly cache of who fights for which lord",
 	}
 
 	def save_key(self):
@@ -99,6 +123,12 @@ class Simulation(threading.Thread, Saveable):
 			self.pause()
 		else:
 			self.resume()
+
+	def after_load(self, ctx):
+		# A save from before the economy: owners, wealth and treasuries are set up as in a new game.
+		if getattr(self, "economy", None) is None:
+			self.economy = EconomyManager(self)
+			self.economy.setup()
 
 	def __init__(self, nation_manager, game_map, armies, trains=None, tick_seconds: float = 1.0, speed_multiplier: float = 1.0, equipment_types=None, player_nation="URU"):
 		super().__init__(daemon=True)
@@ -159,8 +189,18 @@ class Simulation(threading.Thread, Saveable):
 		self.navy = NavyManager(self).load()
 		self.navy.assign_crews()
 		self.navy.build_hq_units()
+		# Armies that aren't in starting_units.json (Argentina's): made after everything else so
+		# the other units keep their ids, and rolled on their own seed (startingOOB.py).
+		built = build_starting_oob(self)
+		if self.player_nation in built:
+			self.set_player_job()
 		self.fill_officer_pool()
 		self._fit_player_rank()
+		# The legislatures are elected and the cabinets named once the navy has its officers
+		# (the Marina names the navy minister).
+		self.politics.setup_government()
+		# Brazil's states as fiefs (statePolitics.py): families, lords, lieges and the assembly.
+		self.setup_state_politics()
 		for unit in self._all_units():
 			if hasattr(unit, "officers"):         # tests may use stand-in units
 				self.update_leadership(unit)
@@ -173,6 +213,9 @@ class Simulation(threading.Thread, Saveable):
 		self.demobilizing = {}          # unit id -> status it takes when it reaches home (demobilize)
 		self.path_refusal = None        # why the last pathing() call found no route, for the player
 		self.diplomacy = DiplomacyManager(self).load()
+		# Owners, wealth and treasuries: after the people, the navy's merchant ships and the units.
+		self.economy = EconomyManager(self)
+		self.economy.setup()
 		self.nation_ais = create_nation_ais(self)
 
 		self.debug_logistics()
@@ -228,6 +271,12 @@ class Simulation(threading.Thread, Saveable):
 				self.current_hour = 0
 				self.current_day += 1
 				run_daily_province_tick = True
+				self.daily_player_posting()           # the Main HQ answers to the War ministry
+				self.daily_staff_hqs()                # no HQ left without a commander (coups)
+				self.daily_commanders()               # glory, truces, leaks, reports (commanderInitiative)
+				self.daily_state_politics()           # influence from fiefs (statePolitics)
+				self.daily_border()                   # the war across the border (borderWar)
+				self.daily_rivalry()                  # raids between feuding lords (fiefRivalry)
 				if self.current_day % 7 == 0:
 					self._weekly_hq_logistics()
 				if self.current_day > 30:
@@ -238,10 +287,24 @@ class Simulation(threading.Thread, Saveable):
 					self._monthly_ranks()
 					self._monthly_officers()
 					self._monthly_hq_commanders()
+					self.monthly_player_posting()
+					self.monthly_provocations()
+					self.monthly_commanders()             # truces, graft (commanderInitiative, commanderGraft)
+					self.monthly_coup()                   # a plot's exposure (coups)
+					self.monthly_junta()                  # a coup government's support (junta)
+					self.monthly_ai_coups()               # the officers' own plots (aiCoups)
+					self.monthly_state_politics()         # heirs, posts, fealty, the state's election
+					self.monthly_border()                 # smuggling, patrols, the family's stance
+					self.monthly_rivalry()                # feuds, heirless fiefs, boss posts (fiefRivalry)
+					self.monthly_state_crisis()           # tension, risings, the plot, succession
+					self.monthly_state_navy()             # the squadron a family won
 					self.events.monthly_tick()
 					self.prisons.monthly_tick()
 					self.incursions.monthly_tick()
 					self._monthly_volunteers()
+					economy = getattr(self, "economy", None)
+					if economy is not None:
+						economy.monthly_tick()
 					self.current_day = 1
 					self.current_month += 1
 					if self.current_month > 12:
@@ -262,15 +325,26 @@ class Simulation(threading.Thread, Saveable):
 				self.morale.daily_tick()
 				self.diplomacy.daily_tick()
 				self.incursions.daily_tick()
+				economy = getattr(self, "economy", None)
+				if economy is not None:
+					economy.daily_tick()
 
 		self._process_mobilization()
+		self.hourly_orders()                      # stalled and lost orders (commanderSchemes)
 		self._process_movements()
 		self._process_train_movements()
 		navy = getattr(self, "navy", None)
 		if navy is not None:
 			with self._state_lock:
 				navy.hourly_tick()
+				self.sea_moves_tick()
+		economy = getattr(self, "economy", None)
+		if economy is not None:
+			with self._state_lock:
+				economy.hourly_tick()
 		self.Unit_spotting()
+		self.hourly_coup()                        # a coup must win within a day (coups)
+		self.hourly_leaks()                       # commanders telling the enemy where we are
 		with self._state_lock:
 			self.combat.tick()
 		self.Unit_tick()
@@ -346,6 +420,7 @@ class Simulation(threading.Thread, Saveable):
 		person.rank = ranks.rank_from_title(person.title)
 		person.bio = str(spec.get("bio", ""))
 		person.faction = int(spec.get("faction", 0) or 0)
+		self.player_start_party = (int(spec.get("party", 0) or 0), person.faction)   # for statePolitics
 		person.party_loyalty = int(spec.get("party_loyalty", 80))
 		person.action_points = float(spec.get("action_points", 3))
 		person.influence_points = float(spec.get("influence_points", 25))
@@ -890,8 +965,11 @@ class Simulation(threading.Thread, Saveable):
 		"""Daily meal at home: the province's food stock, then what the town spares today, then
 		the province's supply stock; whatever is still missing comes from the unit's own supply."""
 		needed = max(0, int(unit.suply_consumption))
-		from_food = min(needed, max(0, int(getattr(province, "food", 0) or 0)))
-		province.food -= from_food
+		if hasattr(province, "take_food"):
+			from_food = province.take_food(needed)
+		else:
+			from_food = min(needed, max(0, int(getattr(province, "food", 0) or 0)))
+			province.food -= from_food
 		needed -= from_food
 		if needed and hasattr(province, "daily_town_food"):
 			day = (self.current_year, self.current_month, self.current_day)
@@ -903,7 +981,10 @@ class Simulation(threading.Thread, Saveable):
 			needed -= from_town
 		if needed:
 			from_stock = min(needed, max(0, int(getattr(province, "suply", 0) or 0)))
-			province.suply -= from_stock
+			if hasattr(province, "transfer_suply"):
+				province.transfer_suply(from_stock)
+			else:
+				province.suply -= from_stock
 			needed -= from_stock
 		unit.use_suply(needed)
 
@@ -1079,14 +1160,19 @@ class Simulation(threading.Thread, Saveable):
 			stack.extend(self.oob_children(child))
 		return found
 
-	def attach_unit(self, unit_id, parent_id):
-		"""Put a unit under another unit of its nation. Returns (ok, message)."""
+	def attach_unit(self, unit_id, parent_id, by=None):
+		"""Put a unit under another unit of its nation. by: the person doing it (the player: within
+		what they command, commandRights). Returns (ok, message)."""
 		unit = self._find_unit_by_id(unit_id)
 		parent = self._find_unit_by_id(parent_id) if parent_id else None
 		if unit is None:
 			return False, "No such unit."
 		if parent_id and parent is None:
 			return False, "No such unit to attach to."
+		if by is not None and getattr(by, "Personality", None) == 0 and self._same_country_as_player(unit):
+			refusal = self.command_refusal(unit, "reorganize", parent)
+			if refusal:
+				return False, refusal
 		if parent is not None:
 			if parent.id == unit.id:
 				return False, "A unit can't command itself."
@@ -1111,8 +1197,22 @@ class Simulation(threading.Thread, Saveable):
 		party_id = nation.extra.get("party_id") if nation is not None else None
 		return {rebel_of or nation_tag}, party_id
 
-	def commander_candidates(self, unit):
-		"""Army people of the unit's side who could lead it: free, or already an officer of this unit."""
+	def player_can_lead(self, unit):
+		"""Whether the player may appoint themselves to lead the unit: with the War ministry,
+		any army unit of their nation they don't lead already."""
+		player = self.people_manager.get_player()
+		if player is None or not player.alive or unit is None or unit.nation != self.player_nation:
+			return False
+		if self._naval_unit(unit) or getattr(unit, "leader_id", 0) == player.id:
+			return False
+		return self.holds_war_ministry()
+
+	def commander_candidates(self, unit, include_player=False):
+		"""Army people of the unit's side who could lead it: free, or already an officer of this unit.
+		include_player: the player too, first, where they may take the command themselves."""
+		if include_player and self.player_can_lead(unit):
+			player = self.people_manager.get_player()
+			return [player] + self.commander_candidates(unit)
 		tags, party_id = self._nation_people_tags(unit.nation)
 		main = self.main_hq_for(unit.nation)
 		free_postings = {0, None, "", unit.id} | ({main.id} if main is not None else set())   # staff officers too
@@ -1126,6 +1226,8 @@ class Simulation(threading.Thread, Saveable):
 				continue
 			if getattr(person, "Unit", 0) not in free_postings:
 				continue
+			if main is not None and person.Unit == main.id and person.id == getattr(main, "leader_id", 0) and unit.id != main.id:
+				continue                 # the Main HQ's commander isn't one of its free staff officers
 			candidates.append(person)
 		needed = self.required_rank(unit)
 		candidates.sort(key=lambda p: ((p.rank or 0) < needed, -p.skill_army, -p.loyalty))
@@ -1158,6 +1260,21 @@ class Simulation(threading.Thread, Saveable):
 
 	def required_rank(self, unit):
 		return ranks.required_rank(self.command_men(unit))
+
+	def change_province_target(self, province_id, what, steps):
+		"""Raise (steps > 0) or lower a province's supply ("suply") or ammo target by whole
+		steps (TARGET_STEPS). Returns (ok, text)."""
+		province = self.game_map.get_province_object_by_id(province_id)
+		if province is None or what not in TARGET_STEPS:
+			return False, "No such province."
+		attr = "target_suply" if what == "suply" else "target_ammo"
+		current = max(0, int(getattr(province, attr, 0) or 0))
+		label = "supply" if what == "suply" else "ammo"
+		if int(steps) == 0:
+			return False, "Nothing to change."
+		new = max(0, current + int(steps) * TARGET_STEPS[what])
+		(province.set_target_suply if what == "suply" else province.set_target_ammo)(new)
+		return True, f"{province.name}: target {label} set to {new:,}."
 
 	def dismissal_cost(self, unit):
 		"""Influence it costs to remove a unit's commander: more for bigger commands."""
@@ -1439,14 +1556,17 @@ class Simulation(threading.Thread, Saveable):
 	# finds officers, commissioning civilians or raising sergeants when the staff runs dry.
 
 	def hq_commanders_over(self, unit):
-		"""NPC commanders of the HQs above this unit, nearest first."""
+		"""NPC commanders of the HQs above this unit, nearest first, up to the player's own HQ
+		(what is under the player's command is theirs to change)."""
 		found, seen = [], set()
 		parent = self.oob_parent(unit.id)
 		while parent is not None and parent.id not in seen:
 			seen.add(parent.id)
 			if getattr(parent, "type", None) == 5:
 				leader = self.people_manager.get_person(getattr(parent, "leader_id", 0) or 0)
-				if leader is not None and leader.Personality != 0:
+				if leader is not None and leader.Personality == 0:
+					break
+				if leader is not None:
 					found.append(leader)
 			parent = self.oob_parent(parent.id)
 		return found
@@ -1602,11 +1722,13 @@ class Simulation(threading.Thread, Saveable):
 				yield unit, leader
 
 	def _monthly_hq_commanders(self):
+		players = self.player_command_ids()          # the player's own command is theirs to staff
 		for hq, leader in list(self._hq_units()):
 			if random.random() >= HQ_ACTION_CHANCE:
 				continue
 			under = [self._find_unit_by_id(i) for i in self._oob_descendant_ids(hq)]
-			under = [u for u in under if u is not None and u.nation == hq.nation]
+			under = [u for u in under if u is not None and u.nation == hq.nation and u.id not in players
+					 and self.fief_of_unit(u) is None]      # a fief's militia is its lord's
 			if self._hq_fill_command(hq, leader, under):
 				continue
 			if self._hq_replace_command(hq, leader, under):
@@ -1658,6 +1780,7 @@ class Simulation(threading.Thread, Saveable):
 				self._relieved_to_staff(unit, current)
 				self.politics.add_opinion_modifier(current, leader.id, "Relieved me of command", RELIEVED_OPINION, months=12)
 			self._hq_appoint(hq, leader, unit, pick)
+			self.commander_removed(current, by=leader)                  # a plotter may strike (aiCoups)
 			tag = self._get_root_nation_tag(hq.nation)
 			if players_man:
 				self.politics.add_log(tag, f"{self._person_name(leader)} defies you: your appointee {self._person_name(current)} "
@@ -1931,14 +2054,25 @@ class Simulation(threading.Thread, Saveable):
 			return False, "No such unit or person."
 		if self._naval_unit(unit):
 			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
+		if by is not None and getattr(by, "Personality", None) == 0 and self._same_country_as_player(unit):
+			refusal = self.command_refusal(unit, "appoint")
+			if refusal:
+				return False, refusal
 		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 		if current is not None and current.Personality == 0:
 			return False, "You command this unit yourself."
-		if person not in self.commander_candidates(unit):
+		himself = person.Personality == 0
+		if person not in self.commander_candidates(unit, include_player=himself):
 			return False, f"{person.name} {person.familyName} can't take this command."
 		ok, why = self.can_command(person, unit)
 		if not ok:
 			return False, why
+		if himself:
+			answer, sick_days, unwanted = "", 0, ""
+		else:
+			answer, sick_days, unwanted = self.posting_reluctance(person, unit, by)     # commanderSchemes
+		if answer == "excused":
+			return False, f"{person.name} {person.familyName} asks to be excused from {unit.name} ({unwanted})."
 		with self._state_lock:
 			ok, why = self._pay_for_command_change(by, self.dismissal_cost(unit) if current is not None else 0)
 			if not ok:
@@ -1954,10 +2088,15 @@ class Simulation(threading.Thread, Saveable):
 			person.give_job(1)
 			self.update_leadership(unit)
 			unit.appointed_by = by.id if by is not None else 0
-			if by is not None:
+			if by is not None and by is not person:
 				self.politics.add_opinion_modifier(person, by.id, "Gave me a command", APPOINTED_OPINION, months=12)
 			angry = self._meddled(unit, by)
-		return True, f"{person.name} {person.familyName} takes command of {unit.name}.{self._meddle_note(angry)}"
+		sick = self.report_sick(person, unit, sick_days, unwanted) if answer == "sick" else ""
+		if current is not None:
+			self.commander_removed(current, by=by)
+		if himself:
+			return True, f"You take command of {unit.name}.{self._meddle_note(angry)}"
+		return True, f"{person.name} {person.familyName} takes command of {unit.name}.{self._meddle_note(angry)}{sick}"
 
 	def relieve_commander(self, unit_id, by=None):
 		unit = self._find_unit_by_id(unit_id)
@@ -1965,6 +2104,10 @@ class Simulation(threading.Thread, Saveable):
 			return False, "No such unit."
 		if self._naval_unit(unit):
 			return False, "The navy appoints its own commanders: see the Navy window's Officers tab."
+		if by is not None and getattr(by, "Personality", None) == 0 and self._same_country_as_player(unit):
+			refusal = self.command_refusal(unit, "relieve")
+			if refusal:
+				return False, refusal
 		current = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 		if current is None:
 			return False, "The unit has no commander."
@@ -1979,6 +2122,7 @@ class Simulation(threading.Thread, Saveable):
 				self.politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
 				self.politics.dismissal_backlash(current, by)
 			angry = self._meddled(unit, by)
+		self.commander_removed(current, by=by)
 		return True, f"{current.name} {current.familyName} is relieved of command.{self._meddle_note(angry)}"
 
 	def _relieved_to_staff(self, unit, person):
@@ -2051,7 +2195,7 @@ class Simulation(threading.Thread, Saveable):
 			by_home = {}
 			for unit in units:
 				by_home.setdefault(unit.home, []).append(unit)
-			marching = quartered = reserve = 0
+			marching = quartered = reserve = held = 0
 			for home, group in by_home.items():
 				staying = [u for u in self._all_units() if u.location == home and u.status == 2
 						   and u not in group]
@@ -2069,17 +2213,31 @@ class Simulation(threading.Thread, Saveable):
 					else:
 						status = 0
 						reserve += 1
-					if unit.location == home:
-						self.demobilizing[unit.id] = status
-						self._demobilized_home(unit)
-					elif self.pathing(unit.id, home):
-						self.demobilizing[unit.id] = status
+					balk = self.demobilization_balk(unit)       # commanderSchemes: keeps the men in the field
+					if balk:
+						self.hold_demobilization(unit, status, balk)
+						held += 1
+						continue
+					if self._demobilize_one(unit, status):
 						marching += 1
 			militia = sum(1 for u in units if u.type == 6)
 			text = (f"{hq.name} stands down {len(units)} units ({militia} militia): {marching} march home, "
-					f"{quartered} quartered, {reserve} to reserve.")
+					f"{quartered} quartered, {reserve} to reserve."
+					+ (f" {held} commanders keep their men in the field for now." if held else ""))
 			self.politics.add_log(hq.nation, text)
 			return True, text
+
+	def _demobilize_one(self, unit, status):
+		"""The unit goes home to stand down with that status. True if it marches there."""
+		home = unit.home
+		if unit.location == home:
+			self.demobilizing[unit.id] = status
+			self._demobilized_home(unit)
+			return False
+		if self.pathing(unit.id, home):
+			self.demobilizing[unit.id] = status
+			return True
+		return False
 
 	def _demobilized_home(self, unit):
 		"""A demobilizing unit that reached home takes its peace-time status."""
@@ -2094,15 +2252,49 @@ class Simulation(threading.Thread, Saveable):
 		unit.update_status(status)
 
 	def player_commands(self, unit):
-		"""Does the player command this unit? Only their own nation's units: playing Brazil
-		doesn't give them Rio Grande do Sul's."""
+		"""Does the player command this unit? Their own nation's units by their ministries:
+		playing Brazil doesn't give them Rio Grande do Sul's. Of a sibling nation (a state and its
+		country) only what they lead in person and what is under it (a commission), and in a state
+		of fiefs their fief's militia and their vassals' called-up levies (statePolitics)."""
 		nation = getattr(unit, "nation", None)
-		if not nation or nation != self.player_nation:
+		if not nation:
 			return False
+		if nation != self.player_nation:
+			if self._get_root_nation_tag(nation) != self._get_root_nation_tag(self.player_nation):
+				return False
+			return self.under_player_command(unit) or self.fief_commands(unit)
 		navy = getattr(self, "navy", None)
-		if navy is not None and navy.is_naval_unit(unit) and not navy.player_controls_navy(nation):
-			return False             # naval HQs, guards and brigades answer to the navy's chief
-		return True
+		if navy is not None and navy.is_naval_unit(unit):
+			return navy.player_controls_navy(nation)    # naval HQs, guards and brigades: the navy's
+		return (self.player_holds_ministry(self.ministry_of_unit(unit)) or self.under_player_command(unit)
+				or self.fief_commands(unit))
+
+	def _same_country_as_player(self, unit):
+		return self._get_root_nation_tag(getattr(unit, "nation", None)) == self._get_root_nation_tag(self.player_nation)
+
+	def ministry_of_unit(self, unit):
+		"""The ministry a unit answers to: the Interior for the Home Army HQ and the militia, the
+		War ministry for the rest of the army (the navy's units go by the navy's own rules)."""
+		if getattr(unit, "type", None) == 6 or str(getattr(unit, "name", "")) == HOME_ARMY_HQ_NAME:
+			return "interior"
+		return "war"
+
+	def player_holds_ministry(self, key):
+		"""Does the player's faction hold this ministry (politics: government.py)? True where there
+		is no cabinet above the player. In a state of fiefs only its president holds them."""
+		if self.feudal_player():
+			return False
+		politics = getattr(self, "politics", None)
+		return politics is None or not hasattr(politics, "player_holds") or politics.player_holds(key)
+
+	def ministry_refusal(self, key):
+		"""Why the player can't do what that ministry does, or '' if they can."""
+		if self.player_holds_ministry(key):
+			return ""
+		if self.feudal_player():
+			governor = self.state_governor(self.player_nation)
+			return f"The state government ({self._person_name(governor)}) commands that."
+		return self.politics.ministry_text(key)
 
 	def at_war(self, tag_a, tag_b):
 		"""True when the two nations (or their parent nations) are on opposite sides of an active war."""
@@ -2592,6 +2784,8 @@ class Simulation(threading.Thread, Saveable):
 		if player is None:
 			return False
 
+		if self.player_nation in load_state_spec():
+			return False          # a family of a state of fiefs leads its own militia (statePolitics)
 		main_hq_unit = self._find_main_hq_unit_for_nation(self.player_nation)
 		if main_hq_unit is None:
 			print(f"No Main HQ unit found for nation {self.player_nation}.")
@@ -2708,6 +2902,8 @@ class Simulation(threading.Thread, Saveable):
 	def start_logistics(self):
 		identifier = 0
 		for nation in self.nation_manager.get_all_nations():
+			if getattr(nation, "offmap", False):
+				continue          # a foreign power beyond the map: no logistics of its own
 			print(f"Initializing logistics for nation {nation.tag}...")
 			logistics_manager = logisticsManager(nation.tag, simulation=self)
 			print(f"Logistics manager created for nation {nation.tag}.")
@@ -2874,7 +3070,11 @@ class Simulation(threading.Thread, Saveable):
 		for manager in self.logistic_man:
 			manager.routine()
 
-class logisticsManager(ShipLogisticsMixin, Saveable):
+COLUMN_WAIT_HOPS = 2         # a unit this close to a hub with supply on the way waits for it
+COLUMN_WAIT_DAYS = 2         # unless it has less than this many days of supply left
+
+
+class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 	SAVE_KIND = "logistics"
 
 	def save_key(self):
@@ -3308,7 +3508,9 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			province = self._get_province_object(province_id)
 			target_suply = max(0, int(getattr(province, "target_suply", 0) or 0)) if province is not None else 0
 			current_suply = max(0, int(current_suply or 0))
-			reservable_surplus = max(0, current_suply - (target_suply + self.source_surplus_buffer))
+			# A port that ships feed for a railway beyond (chained_hub_needs) passes on all it has.
+			buffer = 0 if province_id in (getattr(self, "chained_gateways", None) or []) else self.source_surplus_buffer
+			reservable_surplus = max(0, current_suply - (target_suply + buffer))
 			stock_by_hub[province_id] = reservable_surplus
 		self._debug(
 			f"Planner hub reservable surplus snapshot (buffer={self.source_surplus_buffer}): {stock_by_hub}"
@@ -3403,6 +3605,14 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		reserved_stock[source] = max(0, spare - assignment["target_amount"])
 		self._debug(f"  Hub refill: train {train.id} {source}->{front_hub} carries {assignment['target_amount']} (need {needed})")
 		return assignment["target_amount"]
+
+	def _supply_coming_near(self, location, hubs):
+		"""Is a train or ship bringing supply to the hub nearest location (within
+		COLUMN_WAIT_HOPS)? Then a column needn't march off to a far hub for it."""
+		hub_id, hops = self._nearest_hub(location, hubs)
+		if hub_id is None or hops is None or hops > COLUMN_WAIT_HOPS:
+			return False
+		return self._in_transit_to_hub(hub_id) > 0
 
 	def _in_transit_to_hub(self, hub_id):
 		"""Supply open train and ship orders will still unload at the hub."""
@@ -3626,6 +3836,9 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			if self._has_open_delivery_for_unit(unit_id):
 				self._debug(f"  Skipped: unit {unit_id} already has open delivery assignment")
 				continue
+			if self._supply_coming_near(unit_location, available_hubs) and days_left(request) >= COLUMN_WAIT_DAYS:
+				self._debug(f"  Skipped: a train or ship is bringing supply to a hub beside unit {unit_id}")
+				continue
 
 			if self._assign_logistics_delivery(
 				destination_location=unit_location,
@@ -3680,9 +3893,10 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			"ship_assignments": ship_created,
 		}
 
-	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player", ammo=0):
+	def create_manual_train_supply_assignment(self, train_id, source_province_id, destination_province_id, amount, created_by="player", ammo=0, equipment=None):
 		"""Create a train supply transfer order. ammo: ammunition to carry as well (an order
-		may carry only ammo, with amount 0).
+		may carry only ammo, with amount 0); equipment: weapons by kind, {"arms": n, "guns": n}
+		(equipmentLogistics.py).
 
 		created_by is "player" or "planner". The planner may only use automatic,
 		idle trains. A player order may use any train: it replaces the train's
@@ -3700,7 +3914,8 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		destination = int(destination_province_id)
 		amount = max(0, int(amount or 0))
 		ammo = max(0, int(ammo or 0))
-		if amount <= 0 and ammo <= 0:
+		equipment = self._clean_equipment_request(equipment)
+		if amount <= 0 and ammo <= 0 and not equipment:
 			self._debug("Train assignment rejected: amount <= 0")
 			return None
 
@@ -3711,7 +3926,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		if ammo > 0:
 			ammo_room = max(0, int(getattr(train, "ammoCapacity", 0) or 0) - int(getattr(train, "ammo", 0) or 0))
 			ammo = min(ammo, ammo_room)
-		if amount <= 0 and ammo <= 0:
+		if amount <= 0 and ammo <= 0 and not equipment:
 			self._debug("Train assignment rejected: no available train capacity")
 			return None
 
@@ -3724,8 +3939,11 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		if amount > 0 and not self._source_is_train_eligible(source):
 			self._debug(f"Train assignment rejected: source {source} is not eligible")
 			return None
-		if amount <= 0 and self._province_ammo_value(self._get_province_object(source)) <= 0:
+		if amount <= 0 and ammo > 0 and self._province_ammo_value(self._get_province_object(source)) <= 0:
 			self._debug(f"Train assignment rejected: source {source} has no ammo")
+			return None
+		if amount <= 0 and ammo <= 0 and not self._source_has_equipment(source, equipment):
+			self._debug(f"Train assignment rejected: source {source} has no weapons")
 			return None
 		if not self._rail_path_exists(source, destination):
 			self._debug(f"Train assignment rejected: no rail path {source}->{destination}")
@@ -3744,6 +3962,9 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			"ammo_target": ammo,
 			"ammo_loaded": 0,
 			"ammo_delivered": 0,
+			"equipment_target": equipment,
+			"equipment_loaded": {},
+			"equipment_delivered": {},
 			"phase": "to_source",
 			"status": "planned",
 		}
@@ -3762,9 +3983,10 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		)
 		return assignment
 
-	def create_manual_logistics_supply_assignment(self, logistics_unit_id, source_hub_province_id, amount, destination_unit_id=None, destination_province_id=None, created_by="player", ammo=0):
+	def create_manual_logistics_supply_assignment(self, logistics_unit_id, source_hub_province_id, amount, destination_unit_id=None, destination_province_id=None, created_by="player", ammo=0, equipment=None):
 		"""Create a logistics-company supply order. ammo: ammunition to carry as well (an
-		order may carry only ammo, with amount 0).
+		order may carry only ammo, with amount 0); equipment: weapons by kind, handed to the
+		destination unit (equipmentLogistics.py).
 
 		created_by is "player" or "planner". The planner may only use automatic
 		companies. A player order may use any logistics company: it replaces the
@@ -3810,15 +4032,20 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 
 		amount = max(0, int(amount or 0))
 		ammo = max(0, int(ammo or 0))
-		if amount <= 0 and ammo <= 0:
+		equipment = self._clean_equipment_request(equipment)
+		if amount <= 0 and ammo <= 0 and not equipment:
 			self._debug("Logistics assignment rejected: amount <= 0")
 			return None
 		if amount > 0 and not self._source_is_logistics_eligible(source):
 			self._debug(f"Logistics assignment rejected: source hub {source} not eligible")
 			return None
-		if amount <= 0 and (source not in self.logistics_hubs
+		if amount <= 0 and ammo > 0 and (source not in self.logistics_hubs
 							or self._province_ammo_value(self._get_province_object(source)) <= 0):
 			self._debug(f"Logistics assignment rejected: source hub {source} has no ammo")
+			return None
+		if amount <= 0 and ammo <= 0 and not self._source_has_equipment(source, equipment):
+			# Weapons alone load wherever our buildings store them, a hub or not.
+			self._debug(f"Logistics assignment rejected: source {source} has no weapons")
 			return None
 
 		assignment = {
@@ -3837,6 +4064,9 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			"ammo_target": ammo,
 			"ammo_loaded": 0,
 			"ammo_delivered": 0,
+			"equipment_target": equipment,
+			"equipment_loaded": {},
+			"equipment_delivered": {},
 			"phase": "to_source",
 			"status": "planned",
 		}
@@ -3909,6 +4139,9 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 				self._debug(f"Train assignment {assignment.get('assignment_id')} failed: source province missing")
 				return
 			self._load_ammo(train, "ammo", int(getattr(train, "ammoCapacity", 0) or 0), province, assignment)
+			self._stow_leftover_equipment(train, province)
+			self._load_equipment(train, int(getattr(train, "ammoCapacity", 0) or 0) - int(getattr(train, "ammo", 0) or 0)
+								 - self._cargo_weight(train), province, assignment)
 
 			remaining_to_load = max(0, int(assignment["target_amount"] - assignment["loaded_amount"]))
 			if remaining_to_load <= 0:
@@ -3972,6 +4205,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 				self._debug(f"Train assignment {assignment.get('assignment_id')} failed: destination province missing")
 				return
 			self._unload_ammo(train, "ammo", province, assignment)
+			self._unload_equipment(train, province, assignment)
 
 			remaining_to_deliver = max(0, int(assignment["loaded_amount"] - assignment["delivered_amount"]))
 			train_suply = max(0, int(getattr(train, "suply", 0) or 0))
@@ -4080,7 +4314,8 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 				self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: source province missing")
 				return
 
-			if not self._source_is_logistics_eligible(source):
+			if assignment["target_amount"] > 0 and not self._source_is_logistics_eligible(source):
+				# (An order for ammo or weapons alone loads whatever the hub has of those.)
 				assignment["status"] = "failed"
 				assignment["reason"] = "source-not-eligible"
 				self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: source {source} not eligible")
@@ -4090,13 +4325,17 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			current_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			capacity = max(0, int(getattr(logistics_unit, "logistics_value", 0) or 0))
 			self._load_ammo(logistics_unit, "ammo_cargo", capacity, province, assignment)
-			free_capacity = max(0, capacity - current_suply)
+			self._stow_leftover_equipment(logistics_unit, province)
+			self._load_equipment(logistics_unit, capacity - current_suply - int(getattr(logistics_unit, "ammo_cargo", 0) or 0)
+								 - self._cargo_weight(logistics_unit), province, assignment)
+			free_capacity = max(0, capacity - current_suply - self._cargo_weight(logistics_unit))
 			remaining_to_load = max(0, int(assignment["target_amount"] + assignment.get("ration_amount", 0) - assignment["loaded_amount"]))
 			source_available = self._province_suply_value(province)
 
 			load_amount = min(1000, remaining_to_load, free_capacity, source_available)
 			if load_amount <= 0:
-				if assignment["loaded_amount"] <= 0 and assignment.get("ammo_loaded", 0) <= 0:
+				if (assignment["loaded_amount"] <= 0 and assignment.get("ammo_loaded", 0) <= 0
+						and not any((assignment.get("equipment_loaded") or {}).values())):
 					assignment["status"] = "failed"
 					assignment["reason"] = "nothing-loaded"
 					self._debug(f"Logistics assignment {assignment.get('assignment_id')} failed: nothing loaded")
@@ -4144,6 +4383,8 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			logistics_unit.status = 15  # Logistics work
 			# Ammo is dropped in the province: the unit there draws it once a day.
 			self._unload_ammo(logistics_unit, "ammo_cargo", self._get_province_object(destination), assignment)
+			# Weapons go straight to the unit they were asked for.
+			self._unload_equipment(logistics_unit, self._get_province_object(destination), assignment, unit=destination_unit)
 			remaining_to_deliver = max(0, int(min(assignment["target_amount"], assignment["loaded_amount"]) - assignment["delivered_amount"]))
 			carrier_suply = max(0, int(getattr(logistics_unit, "suply", 0) or 0))
 			unload_amount = min(1000, remaining_to_deliver, carrier_suply)
@@ -4244,7 +4485,9 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 				continue
 			load = combat.ammo_load(unit)
 			short = load - int(getattr(unit, "ammo", 0) or 0)
-			if load <= 0 or short < load * self.AMMO_REQUEST_SHARE:
+			hoards = getattr(self.simulation, "hoards", None)
+			share = 0.1 if hoards is not None and hoards(unit) else self.AMMO_REQUEST_SHARE
+			if load <= 0 or short < load * share:
 				continue
 			province = self._get_province_object(unit.location)
 			if province is not None and self.simulation._get_root_nation_tag(getattr(province, "controller", None)) == root:
@@ -4259,7 +4502,10 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		supply they already carry when they can; trains bring ammo from arsenals to the
 		hubs that can't cover what their units ask for."""
 		requests = self._generate_ammo_requests()
-		if not requests or not self.logistics_hubs:
+		targets = self._ammo_target_shortfalls()
+		if not self.logistics_hubs:
+			requests = []                # columns load at hubs: without one only the targets count
+		if not targets and not requests:
 			return 0
 		hubs = list(self.logistics_hubs)
 		hub_stock = {h: self._province_ammo_value(self._get_province_object(h)) for h in hubs}
@@ -4305,8 +4551,31 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 				if hub_id is not None:
 					hub_short[hub_id] = hub_short.get(hub_id, 0) + need
 
+		# Provinces kept stocked ahead of a fight: their ammo target on top of what units asked.
+		for province_id, short in targets.items():
+			hub_short[province_id] = hub_short.get(province_id, 0) + short
 		created += self._plan_hub_ammo(hub_short)
 		return created
+
+	def _ammo_target_shortfalls(self):
+		"""{hub: ammo below its target}, for our logistics hubs with an ammo target (trains
+		deliver only to hubs, so a target elsewhere waits until the province is made one)."""
+		short = {}
+		for province_id in sorted(self.logistics_hubs):
+			province = self._get_province_object(province_id)
+			if province is None or getattr(province, "controller", None) not in self.served_nation_tags():
+				continue
+			target = max(0, int(getattr(province, "target_ammo", 0) or 0))
+			missing = target - self._province_ammo_value(province)
+			if target > 0 and missing > 0:
+				short[province_id] = missing
+		return short
+
+	def _province_spare_ammo(self, province):
+		"""Ammo a province can send away: what it holds above its own ammo target."""
+		if province is None:
+			return 0
+		return max(0, self._province_ammo_value(province) - max(0, int(getattr(province, "target_ammo", 0) or 0)))
 
 	def _plan_hub_ammo(self, hub_short):
 		"""Trains bring ammo to hubs: on supply trains already going there, then on their own."""
@@ -4320,7 +4589,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 				if (self._assignment_is_open(a) and a.get("phase") == "to_source"
 						and a.get("destination_province_id") == hub_id):
 					train = self._get_train(a.get("train_id"))
-					source = self._province_ammo_value(self._get_province_object(a.get("source_province_id")))
+					source = self._province_spare_ammo(self._get_province_object(a.get("source_province_id")))
 					room = max(0, int(getattr(train, "ammoCapacity", 0) or 0) - int(getattr(train, "ammo", 0) or 0)
 							   - int(a.get("ammo_target", 0) or 0)) if train is not None else 0
 					take = min(need, source, room)
@@ -4332,7 +4601,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			if trains is None:
 				trains = self._available_trains_for_planning()
 			# The richest store of ammo the rails reach.
-			sources = sorted(((self._province_ammo_value(self._get_province_object(p)), p) for p, _, _ in self.provinces
+			sources = sorted(((self._province_spare_ammo(self._get_province_object(p)), p) for p, _, _ in self.provinces
 							  if p != hub_id), reverse=True)
 			for stock, source in sources:
 				if need <= 0 or not trains or stock <= 0:
@@ -4426,7 +4695,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		served = self.served_nation_tags()
 		for army in self.simulation.armies.values():
 			for unit in army.units.values():
-				if getattr(unit, "nation", None) in served:
+				if getattr(unit, "nation", None) in served and getattr(unit, "status", None) != 18:
 					yield unit
 
 	def _next_request_id(self):
@@ -4460,13 +4729,19 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 			daily_consumption = max(0, int(entry[3] or 0))
 			projected_after_daily = max(0, int(entry[4] or 0))
 
-			if not self._is_low_supply(current_suply, daily_consumption, projected_after_daily):
-				continue
 			requesting_unit = self._get_unit(unit_id)
+			hoards = getattr(self.simulation, "hoards", None)
+			hoarding = bool(hoards(requesting_unit)) if hoards is not None and requesting_unit is not None else False
+			if hoarding:
+				# A hoarding commander asks sooner and for more (commanderGraft).
+				if not (daily_consumption > 0 and projected_after_daily < daily_consumption * 4):
+					continue
+			elif not self._is_low_supply(current_suply, daily_consumption, projected_after_daily):
+				continue
 			if requesting_unit is not None and getattr(requesting_unit, "type", None) == 4:
 				continue  # logistics units feed themselves at the hubs they load from
 
-			target_buffer = daily_consumption * 3
+			target_buffer = daily_consumption * (6 if hoarding else 3)
 			requested_amount = max(0, target_buffer - projected_after_daily)
 			if requested_amount <= 0:
 				continue
@@ -4495,8 +4770,12 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 
 	def defers_to_root(self):
 		"""A state's logistics are planned by its parent nation (BRA plans for RGS),
-		unless the player controls the state."""
-		if self.simulation is None or self.nation == self._player_nation():
+		unless the player controls the state (a family of a state of fiefs doesn't: the
+		state's logistics aren't theirs, statePolitics)."""
+		if self.simulation is None:
+			return False
+		if self.nation == self._player_nation() and not (
+				hasattr(self.simulation, "feudal_player") and self.simulation.feudal_player()):
 			return False
 		root_tag = self.simulation._get_root_nation_tag(self.nation)
 		return root_tag != self.nation and self.simulation._get_logistics_manager(root_tag) is not None
@@ -4554,6 +4833,7 @@ class logisticsManager(ShipLogisticsMixin, Saveable):
 		self._generate_province_target_requests()
 		planner_result = self._run_daily_logistics_planner()
 		planner_result["ammo_assignments"] = self._plan_ammo()
+		planner_result["equipment_assignments"] = self._plan_equipment()
 		total_suply = sum(entry[1] for entry in self.provinces)
 		total_ammo = sum(entry[2] for entry in self.provinces)
 		factory_output = self._daily_factory_output()

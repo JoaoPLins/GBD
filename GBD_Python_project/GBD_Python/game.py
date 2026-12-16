@@ -12,6 +12,10 @@ from gameGraphics import Graphics
 from debugConsole import DebugConsole
 import savegame
 from savegame import SaveError
+from screenMode import open_screen, toggle_fullscreen
+
+# Ammo is counted in rounds: a soldier carries 10, so 1,000 is a basic load for 100 men.
+TARGET_AMMO_STEP = 1000
 
 
 class Game:
@@ -19,7 +23,7 @@ class Game:
         pygame.init()
 
         # Window/screen setup
-        self.screen = pygame.display.set_mode((width, height))
+        self.screen = open_screen(width, height)
         pygame.display.set_caption("GBD")
         print("Game initialized with screen size:", width, "x", height)
         # Load game data
@@ -134,6 +138,14 @@ class Game:
         if navy is not None and navy.player_messages:
             text = navy.player_messages.pop(0)
             self._message(text)
+            return
+        economy = getattr(self.simulation, "economy", None)
+        if economy is not None and economy.player_messages:
+            self._message(economy.player_messages.pop(0))
+            return
+        notes = getattr(self.simulation, "player_messages", None)       # command, commanders' schemes
+        if notes:
+            self._message(notes.pop(0))
 
     def _message(self, text, error=False):
         menu = getattr(self.graphics, "save_menu", None)
@@ -211,7 +223,7 @@ class Game:
         graphics = self.graphics
         for name in ("logistics_window", "industry_window", "politics_window", "people_window",
                      "hq_window", "war_window", "diplomacy_window", "port_window", "ship_design_window",
-                     "naval_battle_window"):
+                     "naval_battle_window", "economy_window", "junta_window", "state_window"):
             window = getattr(graphics, name, None)
             if window is not None and getattr(window, "open", False) and hasattr(window, "close"):
                 window.close()
@@ -368,6 +380,10 @@ class Game:
         if recruit_count <= 0:
             return None, "No recruits available in this province."
         sim = getattr(self, "simulation", None)
+        refuse = getattr(sim, "ministry_refusal", None)
+        refusal = refuse("interior" if int(type_of_unit) == 6 else "war") if refuse is not None else ""
+        if refusal:
+            return None, refusal
         player = sim.people_manager.get_player() if sim is not None else None
         cost = sim.unit_creation_cost(target_size, type_of_unit) if sim is not None else 0
         if player is not None and player.influence_points < cost:
@@ -513,10 +529,21 @@ class Game:
         if not self.graphics.can_toggle_logistic_hub_in_selected_province(province, province_obj):
             return False, "Only player-side provinces can change target supply."
 
-        current_target = int(getattr(province_obj, "target_suply", 0) or 0)
-        new_target = max(0, current_target + int(delta))
-        province_obj.set_target_suply(new_target)
-        return True, f"Province {self.province_selected} target supply set to {new_target}."
+        with self.simulation._state_lock:
+            return self.simulation.change_province_target(self.province_selected, "suply", delta // 500)
+
+    def change_selected_province_target_ammo(self, delta: int):
+        """Adjust the selected province's ammo target: trains keep that much stockpiled there."""
+        if not self.province_selected:
+            return False, "Select a province first."
+        province = self.map.get_province_by_id(self.province_selected)
+        province_obj = self.map.get_province_object_by_id(self.province_selected)
+        if province is None or province_obj is None:
+            return False, "Selected province is unavailable."
+        if not self.graphics.can_toggle_logistic_hub_in_selected_province(province, province_obj):
+            return False, "Only player-side provinces can change target ammo."
+        with self.simulation._state_lock:
+            return self.simulation.change_province_target(self.province_selected, "ammo", delta // TARGET_AMMO_STEP)
 
     def key_handler(self) -> None:
         if self.debug_console.open:
@@ -571,6 +598,12 @@ class Game:
                         continue
                     if self.graphics.diplomacy_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
+                    if self.graphics.economy_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
+                    if self.graphics.junta_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
+                    if self.graphics.state_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
+                        continue
                     if self.graphics.port_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     if self.graphics.ship_design_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
@@ -593,6 +626,9 @@ class Game:
                 if creation_window.open:
                     if event.button == 1:
                         creation_window.handle_click(*event.pos)
+                    continue
+                if event.button == 1 and self.graphics.handle_person_link_click(*event.pos):
+                    self._drag_select_active = False
                     continue
                 sea_battle_window = self.graphics.naval_battle_window
                 if event.button == 1 and sea_battle_window.handle_click(*event.pos):
@@ -644,6 +680,21 @@ class Game:
                     continue
                 if diplomacy_window.rect is not None and diplomacy_window.rect.collidepoint(event.pos):
                     continue
+                economy_window = self.graphics.economy_window
+                if event.button == 1 and economy_window.handle_click(*event.pos):
+                    continue
+                if economy_window.rect is not None and economy_window.rect.collidepoint(event.pos):
+                    continue
+                junta_window = self.graphics.junta_window
+                if event.button == 1 and junta_window.handle_click(*event.pos):
+                    continue
+                if junta_window.rect is not None and junta_window.rect.collidepoint(event.pos):
+                    continue
+                state_window = self.graphics.state_window
+                if event.button == 1 and state_window.handle_click(*event.pos):
+                    continue
+                if state_window.rect is not None and state_window.rect.collidepoint(event.pos):
+                    continue
                 if self.graphics.battle_panel.blocks(event.pos):
                     continue
                 if event.button == 1 and self.graphics.handle_map_mode_click(*event.pos):
@@ -667,13 +718,25 @@ class Game:
 
                     if self.graphics.is_province_target_suply_minus_point(mx, my):
                         changed, message = self.change_selected_province_target_suply(-500)
-                        print(message)
+                        self.graphics.save_menu.show_message(message, error=not changed)
                         self._drag_select_active = False
                         continue
 
                     if self.graphics.is_province_target_suply_plus_point(mx, my):
                         changed, message = self.change_selected_province_target_suply(500)
-                        print(message)
+                        self.graphics.save_menu.show_message(message, error=not changed)
+                        self._drag_select_active = False
+                        continue
+
+                    if self.graphics.is_province_target_ammo_minus_point(mx, my):
+                        changed, message = self.change_selected_province_target_ammo(-TARGET_AMMO_STEP)
+                        self.graphics.save_menu.show_message(message, error=not changed)
+                        self._drag_select_active = False
+                        continue
+
+                    if self.graphics.is_province_target_ammo_plus_point(mx, my):
+                        changed, message = self.change_selected_province_target_ammo(TARGET_AMMO_STEP)
+                        self.graphics.save_menu.show_message(message, error=not changed)
                         self._drag_select_active = False
                         continue
 
@@ -877,6 +940,18 @@ class Game:
                 if diplomacy_rect is not None and diplomacy_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
                     continue
+                economy_rect = self.graphics.economy_window.rect
+                if economy_rect is not None and economy_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
+                junta_rect = self.graphics.junta_window.rect
+                if junta_rect is not None and junta_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
+                state_rect = self.graphics.state_window.rect
+                if state_rect is not None and state_rect.collidepoint(event.pos) and not self._drag_select_active:
+                    self._drag_select_active = False
+                    continue
                 design_rect = self.graphics.ship_design_window.rect
                 if design_rect is not None and design_rect.collidepoint(event.pos) and not self._drag_select_active:
                     self._drag_select_active = False
@@ -964,15 +1039,26 @@ class Game:
 
                                 if not self.simulation.player_commands(unit):
                                     continue           # someone else's unit: look, don't touch
-                                if unit.status in (0, 11, 13):
+                                if unit.status in (0, 11, 13, 18):
+                                    if unit.status == 18:
+                                        self._message(f"{unit.name} is at sea: new orders once it lands.", error=True)
                                     blocked_ids.append(unit.id)
                                     continue
 
-                                route = self.simulation.pathing(unit.id, province["id"])
-                                if route:
-                                    queued_count += 1
+                                self.simulation.cancel_sea_move(unit.id)
+                                # Through its commander, who may stall, lose or refuse it (commanderSchemes);
+                                # with no way by land, by troop ship between friendly ports (troopMoves).
+                                outcome, text = self.simulation.order_unit_move(unit.id, province["id"])
+                                if outcome == "none":
+                                    if text and not getattr(self.simulation, "path_refusal", None):
+                                        self._message(text, error=True)
+                                        blocked_ids.append(unit.id)
+                                    else:
+                                        failed_ids.append(unit.id)
                                 else:
-                                    failed_ids.append(unit.id)
+                                    queued_count += 1
+                                    if text and outcome == "moving":
+                                        self._message(text)
 
                             if queued_count > 0:
                                 print(f"Queued movement for {queued_count} unit(s) to province {province['id']}.")
@@ -990,6 +1076,8 @@ class Game:
                     else:
                         print("Select a unit first with left click.")
                     
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                toggle_fullscreen()
             elif event.type == pygame.KEYDOWN:
                 if self.debug_console.handle_key(event):
                     continue
@@ -1042,6 +1130,9 @@ class Game:
                 elif event.key == pygame.K_4:
                     self.simulation.set_speed(5.0)
                     print("Simulation speed set to 5.0x")
+                elif event.key == pygame.K_5:
+                    self.simulation.set_speed(24.0)
+                    print("Simulation speed set to 24.0x (a day a second)")
                 elif event.key == pygame.K_l:
                     self.graphics.logistics_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.logistics_window.open:
@@ -1070,6 +1161,18 @@ class Game:
                     self.graphics.diplomacy_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.diplomacy_window.open:
                     self.graphics.diplomacy_window.close()
+                elif event.key == pygame.K_e:
+                    self.graphics.economy_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.economy_window.open:
+                    self.graphics.economy_window.close()
+                elif event.key == pygame.K_j:
+                    self.graphics.junta_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.junta_window.open:
+                    self.graphics.junta_window.close()
+                elif event.key == pygame.K_f:
+                    self.graphics.state_window.toggle()
+                elif event.key == pygame.K_ESCAPE and self.graphics.state_window.open:
+                    self.graphics.state_window.close()
                 elif event.key == pygame.K_n:
                     self.graphics.ship_design_window.toggle()
                 elif event.key == pygame.K_ESCAPE and self.graphics.ship_design_window.open:

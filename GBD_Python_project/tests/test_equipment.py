@@ -131,14 +131,14 @@ def test_province_equipment_is_kept_in_a_building(sim):
 
 def test_province_without_storage_building_cannot_hold_equipment(sim):
     province = sim.game_map.get_province_object_by_id(1)
-    province.buildings = [b for b in province.buildings if b.building_type not in (10, 5, 9)]
+    province.buildings = [b for b in province.buildings if b.building_type not in (10, 5, 9, 1)]
     assert province.add_equipment(1, 50) == 0
     assert province.equipment == {}
 
 
 def test_game_starting_equipment_csv(sim):
     applied = load_starting_equipment(sim.equipment_types, sim.armies, sim.game_map, DEFAULT_EQUIPMENT_START_CSV)
-    assert applied == 12
+    assert applied == 17
     assert sim._find_unit_by_id("unit6").equipment == {1: 400, 2: 5}   # rifles and Canet guns
     assert sim._find_unit_by_id("unit4").equipment == {1: 1000}        # the RGS infantry
     assert sim.game_map.get_province_object_by_id(1).equipment == {1: 6495}
@@ -146,6 +146,10 @@ def test_game_starting_equipment_csv(sim):
     uruguay = sim.equipment_stock("URU")
     assert uruguay[1] == {"units": 3400, "provinces": 6495, "total": 9895}
     assert uruguay[2]["units"] == 5 and uruguay[4]["units"] == 100
+    # Argentina's arsenals: Buenos Aires and Bahia Blanca, and the states' own.
+    assert sim.game_map.get_province_object_by_id(94).equipment == {14: 12000, 6: 30}
+    assert sim.equipment_stock("ARG")[14]["provinces"] == 14000
+    assert sim.game_map.get_province_object_by_id(73).equipment == {3: 1500}
 
 
 def test_bad_starting_rows_are_skipped(sim, tmp_path, capsys):
@@ -163,3 +167,54 @@ def test_bad_starting_rows_are_skipped(sim, tmp_path, capsys):
     assert load_starting_equipment(sim.equipment_types, sim.armies, sim.game_map, path) == 1
     assert capsys.readouterr().out.count("skipping") == 5
     assert sim._find_unit_by_id("unit1").equipment == {1: 10}
+
+
+# --- Arming units from the stores where they stand (combat.arm_units) -----------------------
+
+def _raised(sim, nation, province_id, men, unit_type=1):
+    from units import create_unit
+    army = next(iter(sim.armies))
+    return create_unit(sim.armies, name="Test Unit", nation=nation, location=province_id, home=province_id,
+                       army=army, soldiers=men, type_of_unit=unit_type, leader_id=0, reserve=0, logistics=0,
+                       suply=10, status=1)
+
+
+def test_a_raised_unit_draws_the_best_rifles_where_it_stands(sim):
+    buenos_aires = sim.game_map.get_province_object_by_id(94)
+    buenos_aires.add_equipment(3, 500)          # Remingtons
+    buenos_aires.add_equipment(14, 300)         # Mausers
+    unit = _raised(sim, "ARG", 94, 600)
+    assert sim.combat.armed_men(unit) == 0
+    sim.combat.arm_units()
+    assert unit.equipment == {14: 300, 3: 300}  # the Mausers first
+    assert sim.combat.armed_men(unit) == 600
+    sim.combat.arm_units()
+    assert unit.equipment == {14: 300, 3: 300}  # nothing more once armed
+
+
+def test_artillery_takes_guns_and_nobody_draws_from_enemy_stores(sim):
+    buenos_aires = sim.game_map.get_province_object_by_id(94)
+    buenos_aires.add_equipment(6, 30)
+    buenos_aires.add_equipment(14, 1000)
+    guns = _raised(sim, "ARG", 94, 400, unit_type=3)
+    sim.combat.arm_units()
+    assert guns.equipment.get(6) == 400 // 80 and guns.equipment.get(14) == 400
+    intruder = _raised(sim, "URU", 94, 200)
+    sim.combat.arm_units()
+    assert intruder.equipment == {}
+
+
+def test_militia_draw_rifles_from_their_province_after_the_army(sim):
+    ba = sim.game_map.get_province_object_by_id(94)
+    guard = next(u for u in sim._all_units() if u.location == 94 and u.type == 6)
+    guard.equipment = {}
+    for built in ba.buildings:
+        built.equipment.clear()
+    army = next(u for u in sim._all_units() if u.nation == "ARG" and u.type == 1)
+    army.location, army.equipment = 94, {}
+    ba.add_equipment(14, army.soldiers + 100)          # rifles for the army and 100 more
+    sim.combat.arm_units()
+    assert sim.combat.armed_men(army) == army.soldiers   # the army draws first
+    assert sim.combat.armed_men(guard) == 100
+    manager = next(m for m in sim.logistic_man if m.nation == "ARG")
+    assert all(r["unit_id"] != guard.id for r in manager._generate_equipment_requests())

@@ -9,11 +9,19 @@ Right, bottom: your wars, with each side's morale and strength and who holds dip
 talk, pick the terms and see what the deal is worth against what they'd give before you
 propose it. A counter-offer to an AI's peace offer opens the talks with their terms ticked.
 "Ask ... for arms" requests rifles and ammo from the major backing your side.
+Picking another government shows Relations in place of the influence index (Influence tab to go
+back): how they regard us and why, the pacts between us, requests for military access, naval
+basing rights and an alliance (with the score they weigh against what each needs), the claims on
+their border provinces, declaring war over our claims (treaties.py), and a war for regime change:
+pick a faction of theirs to put in power (regimes.py); the regime it installs is shown with its
+stability and the garrison it needs.
 """
 import pygame
 
 import uiTheme as theme
 import diplomacy
+import regimes
+import treaties
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, BAD, WARN
 
 TAB_ACCENT = (70, 84, 104)
@@ -40,6 +48,9 @@ class DiplomacyWindow(LogisticsWindow):
         self.message = ""
         self._counter_loaded = None  # the counter-offer whose terms are already ticked
         self.aid_message = ""
+        self.view = "relations"      # the top right box for another government: relations or influence
+        self.treaty_message = ""
+        self.regime_pick = {}        # nation -> faction id picked for a regime change
 
     def simulation(self):
         return getattr(self.game, "simulation", None)
@@ -69,12 +80,65 @@ class DiplomacyWindow(LogisticsWindow):
             return f"Rebels in {nation.extra.get('rebel_of', '?')}"
         if nation.parent:
             return f"State of {nation.parent}"
+        if getattr(nation, "offmap", False):
+            return "Foreign power (off the map)"
         return CLASS_NAMES.get(self.manager().nation_class(nation.tag), "Small nation")
 
     # --- Actions -------------------------------------------------------------
 
     def pick_nation(self, tag):
+        if tag != self.nation_tag:
+            self.treaty_message = ""
         self.nation_tag = tag
+
+    def other_government(self):
+        """The government picked on the left when it isn't ours and we can treat with it (a state:
+        its nation), else None."""
+        manager = self.manager()
+        if manager is None or not self.nation_tag:
+            return None
+        root = manager._root(self.nation_tag)
+        if root == self.player_root() or not manager.can_deal_with(root) or not manager.can_deal_with(self.player_root()):
+            return None
+        return root
+
+    def _act(self, fn, *args):
+        sim = self.simulation()
+        with sim.state_lock:
+            _, self.treaty_message = fn(*args)
+
+    def ask(self, kind, other):
+        self._act(self.manager().request, kind, self.player_root(), other)
+
+    def end_pact(self, kind, a, b):
+        self._act(lambda: (True, self.manager().end_pact(kind, a, b, by=self.player_root())))
+
+    def claim(self, province_id):
+        self._act(self.manager().make_claim, self.player_root(), province_id)
+
+    def drop_claim(self, province_id):
+        self._act(self.manager().drop_claim, self.player_root(), province_id)
+
+    def press_claims(self, other):
+        self._act(self.manager().press_claims, self.player_root(), other)
+
+    def regime_faction(self, other):
+        """The faction picked for a regime change in other (the first one until the player picks)."""
+        factions = self.manager().regime_factions(self.player_root(), other)
+        ids = [f.id for f in factions]
+        if self.regime_pick.get(other) not in ids:
+            self.regime_pick[other] = ids[0] if ids else None
+        return self.regime_pick[other], factions
+
+    def next_regime_faction(self, other, step=1):
+        picked, factions = self.regime_faction(other)
+        ids = [f.id for f in factions]
+        if ids:
+            self.regime_pick[other] = ids[(ids.index(picked) + step) % len(ids)]
+
+    def declare_regime_change(self, other):
+        picked, _ = self.regime_faction(other)
+        self._act(self.manager().declare_regime_change, self.player_root(), other, picked)
 
     def pick_war(self, war_id):
         self.war_id = war_id
@@ -169,8 +233,15 @@ class DiplomacyWindow(LogisticsWindow):
             self.nation_tag = manager.home_of(self.graphics.player_nation_tag)
         self._draw_nations(pygame.Rect(inner.left, inner.top, left_w, inner.height), manager)
         right = pygame.Rect(inner.left + left_w + pad, inner.top, inner.width - left_w - pad, inner.height)
-        top_h = int(right.height * 0.48)
-        self._draw_influence(pygame.Rect(right.left, right.top, right.width, top_h), manager)
+        other = self.other_government()
+        top_h = int(right.height * (0.6 if other is not None and self.view == "relations" else 0.48))
+        top = pygame.Rect(right.left, right.top, right.width, top_h)
+        if other is not None:
+            top = self._draw_view_tabs(top)
+        if other is not None and self.view == "relations":
+            self._draw_relations(top, manager, other)
+        else:
+            self._draw_influence(top, manager)
         self._draw_wars(pygame.Rect(right.left, right.top + top_h + pad, right.width, right.height - top_h - pad),
                         manager)
 
@@ -264,6 +335,163 @@ class DiplomacyWindow(LogisticsWindow):
             if y > area.bottom - line_h:
                 break
 
+    def _draw_view_tabs(self, rect):
+        line_h = self.graphics.ui_font.get_linesize()
+        x = rect.left
+        for key, label in (("relations", "Relations"), ("influence", "Influence")):
+            self._button(pygame.Rect(x, rect.top, 110, line_h + 6), label, lambda k=key: setattr(self, "view", k),
+                         accent=TAB_ON if self.view == key else TAB_ACCENT)
+            x += 116
+        return pygame.Rect(rect.left, rect.top + line_h + 10, rect.width, rect.height - line_h - 10)
+
+    def _draw_relations(self, rect, manager, other):
+        mine = self.player_root()
+        name = getattr(manager._nation(other), "name", other)
+        area = self._box(rect, f"Relations: {name}")
+        font = self.graphics.ui_font
+        line_h = font.get_linesize()
+        half = area.width // 2 - 8
+        left = pygame.Rect(area.left, area.top, half, area.height)
+        right = pygame.Rect(area.left + half + 16, area.top, area.width - half - 16, area.height)
+        controls, why_control = manager.player_controls()
+
+        # Left: regard both ways, then the pacts in force.
+        y = left.top
+        theirs = manager.relation(other, mine)
+        self._text(f"Their regard for us: {theirs:+.0f}", (left.left, y), self._regard_color(theirs))
+        self._text(f"ours for them {manager.relation(mine, other):+.0f}", (left.left, y), theme.PANEL_TEXT_DIM,
+                   width=left.width, align="right")
+        y += line_h + 4
+        for reason, value in manager.relation_breakdown(other, mine):
+            self._text(reason, (left.left + 8, y), theme.PANEL_TEXT_DIM, width=left.width - 60)
+            self._text(f"{value:+.0f}", (left.left, y), GOOD if value > 0 else BAD, width=left.width, align="right")
+            y += line_h + 1
+            if y > left.top + left.height * 0.55:
+                break
+        y += 8
+        self._text("Pacts", (left.left, y), theme.PANEL_HEADER)
+        y += line_h + 4
+        pacts = [p for p in manager.pacts_of(mine) if other in (p["a"], p["b"])]
+        if not pacts:
+            self._text("None.", (left.left + 8, y), theme.PANEL_TEXT_DIM)
+        for pact in pacts:
+            kind = pact["kind"]
+            if kind == "alliance":
+                text = "Alliance"
+            elif pact["a"] == mine:
+                text = f"{treaties.PACT_NAMES[kind]}: ours in their land"
+            else:
+                text = f"{treaties.PACT_NAMES[kind]}: theirs in ours"
+            self._text(f"{text}  (since {pact['since'] or 'the start'})", (left.left + 8, y + 2), theme.PANEL_TEXT,
+                       width=left.width - 100)
+            label = "Revoke" if pact["b"] == mine and kind != "alliance" else "Cancel"
+            self._button(pygame.Rect(left.right - 84, y, 84, line_h + 4), label,
+                         lambda k=kind, a=pact["a"], b=pact["b"]: self.end_pact(k, a, b), accent=CANCEL_ACCENT,
+                         enabled=controls)
+            y += line_h + 8
+        for regime in (manager.regime_of(other), manager.regime_of(mine)):
+            if regime is not None:
+                y += 6
+                self._text(manager.regime_text(regime) + ("" if regime["nation"] == other else " (in our country)"),
+                           (left.left, y), WARN, width=left.width)
+                y += line_h + 4
+
+        if self.simulation().politics.nation_politics(other) is not None:
+            self._draw_regime_row(pygame.Rect(left.left, left.bottom - 2 * line_h - 30, left.width, 2 * line_h + 30),
+                                  manager, mine, other)
+
+        # Right: requests, claims and war.
+        y = right.top
+        self._text("Ask them for", (right.left, y), theme.PANEL_HEADER)
+        y += line_h + 4
+        for kind, label in (("access", "Military access"), ("basing", "Naval basing rights"), ("alliance", "Alliance")):
+            ok, why = manager.can_request(kind, mine, other)
+            self._button(pygame.Rect(right.left, y, 170, line_h + 6), label, lambda k=kind: self.ask(k, other),
+                         accent=TAB_ON, enabled=ok)
+            if ok:
+                score, need, parts = manager.request_score(kind, mine, other)
+                agree = score >= need
+                note = f"{score:+.0f} of {need}: " + ("they would agree" if agree else "they would refuse")
+                color = GOOD if agree else BAD
+            else:
+                note, color = why, theme.PANEL_TEXT_DIM
+            self._text(note, (right.left + 178, y + 3), color, width=right.width - 178)
+            y += line_h + 8
+        if self.treaty_message:
+            self._text(self.treaty_message, (right.left, y), WARN, width=right.width)
+            y += line_h + 4
+        if not controls:
+            self._text(why_control, (right.left, y), theme.PANEL_HEADER, width=right.width)
+            y += line_h + 4
+
+        y += 4
+        claims = manager.claims_by(mine, on=other)
+        border = manager.claimable(mine, other)
+        self._text(f"Claims (on their provinces next to ours; {treaties.CLAIM_IP} IP each)", (right.left, y),
+                   theme.PANEL_HEADER, width=right.width)
+        y += line_h + 2
+        war_ok, war_why = manager.can_press_claims(mine, other)
+        war_h = line_h + 12
+        rows = []
+        game_map = self.simulation().game_map
+        for pid in claims + [p.province_id for p in border]:
+            province = game_map.get_province_object_by_id(pid)
+            claimed = pid in claims
+            note = next((c.get("note", "") for c in manager.claims if c["by"] == mine and c["province"] == pid), "")
+
+            def hook(row_rect, cols, pid=pid, claimed=claimed):
+                button = pygame.Rect(row_rect.right - 70, row_rect.top + 1, 66, row_rect.height - 2)
+                if claimed:
+                    self._button(button, "Drop", lambda: self.drop_claim(pid), accent=CANCEL_ACCENT, enabled=controls)
+                else:
+                    self._button(button, "Claim", lambda: self.claim(pid), accent=TAB_ON,
+                                 enabled=manager.can_claim(mine, pid)[0])
+
+            label = getattr(province, "name", str(pid)) + (f" ({note})" if note else "")
+            rows.append(([label, "claimed" if claimed else ""], [theme.PANEL_TEXT, WARN], hook))
+        widths = [int(right.width * 0.6), right.width - int(right.width * 0.6)]
+        list_area = pygame.Rect(right.left, y, right.width, max(line_h * 2, right.bottom - y - war_h))
+        self._list(list_area, "claims", ["Province", ""], widths, rows)
+        label = "Declare war over our claims"
+        button = pygame.Rect(right.left, right.bottom - line_h - 6, font.size(label)[0] + 28, line_h + 6)
+        self._button(button, label, lambda: self.press_claims(other), accent=CANCEL_ACCENT, enabled=war_ok)
+        if not war_ok:
+            self._text(war_why, (button.right + 10, button.top + 3), theme.PANEL_TEXT_DIM,
+                       width=right.right - button.right - 10)
+        else:
+            self._text(f"{treaties.WAR_AP} AP, {treaties.WAR_IP} IP", (button.right + 10, button.top + 3), BAD,
+                       width=right.right - button.right - 10)
+
+    def _draw_regime_row(self, box, manager, mine, other):
+        """Regime change: < faction >, then the war button with why it can't be declared."""
+        font = self.graphics.ui_font
+        line_h = font.get_linesize()
+        politics = self.simulation().politics
+        picked, factions = self.regime_faction(other)
+        self._text("Regime change: put a faction of theirs in power", (box.left, box.top), theme.PANEL_HEADER,
+                   width=box.width)
+        row = pygame.Rect(box.left, box.top + line_h + 4, box.width, line_h + 6)
+        self._button(pygame.Rect(row.left, row.top, 26, row.height), "<", lambda: self.next_regime_faction(other, -1),
+                     accent=TAB_ACCENT, enabled=len(factions) > 1)
+        faction = politics.faction(picked) if picked is not None else None
+        name = f"{faction.name} ({politics.party_name(faction.party)})" if faction is not None else "Nobody to back"
+        width = min(260, row.width - 64)
+        self._text(name, (row.left + 30, row.top + 3), theme.PANEL_TEXT, width=width, align="center")
+        self._button(pygame.Rect(row.left + 34 + width, row.top, 26, row.height), ">",
+                     lambda: self.next_regime_faction(other, 1), accent=TAB_ACCENT, enabled=len(factions) > 1)
+        row = row.move(0, row.height + 6)
+        label = "War for regime change"
+        ok, why = manager.can_regime_change(mine, other, picked) if picked is not None else (False, "")
+        button = pygame.Rect(row.left, row.top, font.size(label)[0] + 28, row.height)
+        self._button(button, label, lambda: self.declare_regime_change(other), accent=CANCEL_ACCENT, enabled=ok)
+        note = why if not ok else f"{regimes.REGIME_AP} AP, {regimes.REGIME_IP} IP; then a garrison to hold it"
+        self._text(note, (button.right + 10, row.top + 3), theme.PANEL_TEXT_DIM if not ok else BAD,
+                   width=max(0, row.right - button.right - 10))
+
+    @staticmethod
+    def _regard_color(value):
+        return GOOD if value >= 25 else BAD if value < 0 else WARN
+
     def _pressure_bar(self, bar, entry, parts):
         screen = self.graphics.screen
         pygame.draw.rect(screen, theme.PANEL_EDGE_DARK, bar)
@@ -301,7 +529,8 @@ class DiplomacyWindow(LogisticsWindow):
         war = next(w for w in wars if w.id == self.war_id)
         root = self.player_root()
         ours, theirs = war.sides_of(root)
-        score, parts = manager.war_score(war, ours)
+        reported = getattr(manager.sim, "reported_war_score", None)    # as the player's reports have it
+        score, parts = reported(war, ours) if reported is not None else manager.war_score(war, ours)
         y = area.top + line_h + 14
         self._text(f"{', '.join(ours)} against {', '.join(theirs)}  -  {manager.months_at_war(war)} months",
                    (area.left, y), theme.PANEL_TEXT)

@@ -1,24 +1,256 @@
 {
-  "_comment": "Politics data. Faction colours follow a colour-blind-checked order (pie chart slices sit in faction id order). Parties sit on the two ends of a nation's balance of power bar: 'left' is -100, 'right' is +100. Ranges are checked in order; the first one that holds the balance is active. Numbers are per month.",
+  "_comment": "Politics data. Faction colours follow a colour-blind-checked order (pie chart slices sit in faction id order). The balance of power bar runs from the executive (-100) to parliament (+100); parties' 'side' only orders them on screen. Ranges are checked in order; the first one that holds the balance is active. Numbers are per month.",
   "parties": [
-    {"id": 1, "nation": "URU", "name": "Partido Colorado", "short": "Colorados", "color": [176, 52, 46], "side": "left",
-     "base_support": 50, "rebel_tag": "COL", "rebel_name": "Colorado Revolution"},
-    {"id": 2, "nation": "URU", "name": "Partido Nacional", "short": "Blancos", "color": [236, 236, 228], "side": "right",
-     "base_support": 50, "rebel_tag": "BLA", "rebel_name": "Blanco Revolution"}
+    {
+      "id": 1,
+      "nation": "URU",
+      "name": "Partido Colorado",
+      "short": "Colorados",
+      "color": [
+        176,
+        52,
+        46
+      ],
+      "side": "left",
+      "base_support": 50,
+      "rebel_tag": "COL",
+      "rebel_name": "Colorado Revolution"
+    },
+    {
+      "id": 2,
+      "nation": "URU",
+      "name": "Partido Nacional",
+      "short": "Blancos",
+      "color": [
+        236,
+        236,
+        228
+      ],
+      "side": "right",
+      "base_support": 50,
+      "rebel_tag": "BLA",
+      "rebel_name": "Blanco Revolution"
+    },
+    {
+      "id": 3,
+      "nation": "ARG",
+      "name": "Partido Autonomista Nacional",
+      "short": "PAN",
+      "color": [
+        96,
+        150,
+        206
+      ],
+      "side": "left",
+      "base_support": 64,
+      "rebel_tag": "",
+      "rebel_name": ""
+    },
+    {
+      "id": 4,
+      "nation": "ARG",
+      "name": "Unión Cívica Radical",
+      "short": "Radicales",
+      "color": [
+        232,
+        232,
+        222
+      ],
+      "side": "right",
+      "base_support": 28,
+      "rebel_tag": "RAD",
+      "rebel_name": "Radical Revolution",
+      "abstains": true
+    },
+    {
+      "id": 5,
+      "nation": "ARG",
+      "name": "Partido Socialista",
+      "short": "Socialistas",
+      "color": [
+        196,
+        48,
+        64
+      ],
+      "side": "right",
+      "base_support": 8,
+      "rebel_tag": "",
+      "rebel_name": ""
+    },
+    {"id": 6, "nation": "RGS", "name": "Partido Republicano Rio-Grandense", "short": "PRR", "color": [64, 128, 84], "side": "right", "base_support": 60},
+    {"id": 7, "nation": "RGS", "name": "Partido Federalista", "short": "Federalistas", "color": [188, 56, 52], "side": "left", "base_support": 40}
   ],
   "factions": [
-    {"id": 1, "party": 1, "name": "Batllistas", "color": [51, 140, 237], "militancy": 0,
-     "weights": {"3": 3, "5": 2, "2": 1}, "text": "José Batlle's reformers: a strong state from Montevideo."},
-    {"id": 2, "party": 1, "name": "Army faction", "color": [231, 102, 36], "militancy": -15,
-     "weights": {"1": 6, "5": 1}, "text": "Colorado officers: order, the army's budget, no deals with the caudillos."},
-    {"id": 3, "party": 1, "name": "Colectivistas", "color": [0, 168, 136], "militancy": 0,
-     "weights": {"5": 3, "3": 2, "2": 1}, "text": "The old Colorado oligarchy of Herrera y Obes, wary of Batlle."},
-    {"id": 4, "party": 2, "name": "Saravistas", "color": [210, 142, 5], "militancy": 25,
-     "weights": {"4": 5, "1": 3, "5": 1}, "text": "Aparicio Saravia's riders: the countryside's caudillo politics, ready to fight."},
-    {"id": 5, "party": 2, "name": "Doctores", "color": [226, 77, 139], "militancy": -15,
-     "weights": {"3": 3, "2": 2, "5": 2}, "text": "Montevideo's Blanco lawyers: win by votes and pacts, not by the lance."},
-    {"id": 6, "party": 1, "name": "Marina", "color": [150, 170, 235], "militancy": -25, "navy": true,
-     "weights": {}, "text": "The navy's officers: a small Colorado faction that keeps its ships out of the army's hands."}
+    {
+      "id": 1,
+      "party": 1,
+      "name": "Batllistas",
+      "color": [
+        51,
+        140,
+        237
+      ],
+      "militancy": 0,
+      "weights": {
+        "3": 3,
+        "5": 2,
+        "2": 1
+      },
+      "text": "José Batlle's reformers: a strong state from Montevideo."
+    },
+    {
+      "id": 2,
+      "party": 1,
+      "name": "Army faction",
+      "color": [
+        231,
+        102,
+        36
+      ],
+      "militancy": -15,
+      "weights": {
+        "1": 6,
+        "5": 1
+      },
+      "text": "Colorado officers: order, the army's budget, no deals with the caudillos."
+    },
+    {
+      "id": 3,
+      "party": 1,
+      "name": "Colectivistas",
+      "color": [
+        0,
+        168,
+        136
+      ],
+      "militancy": 0,
+      "weights": {
+        "5": 3,
+        "3": 2,
+        "2": 1
+      },
+      "text": "The old Colorado oligarchy of Herrera y Obes, wary of Batlle."
+    },
+    {
+      "id": 4,
+      "party": 2,
+      "name": "Saravistas",
+      "color": [
+        210,
+        142,
+        5
+      ],
+      "militancy": 25,
+      "weights": {
+        "4": 5,
+        "1": 3,
+        "5": 1
+      },
+      "text": "Aparicio Saravia's riders: the countryside's caudillo politics, ready to fight."
+    },
+    {
+      "id": 5,
+      "party": 2,
+      "name": "Doctores",
+      "color": [
+        226,
+        77,
+        139
+      ],
+      "militancy": -15,
+      "weights": {
+        "3": 3,
+        "2": 2,
+        "5": 2
+      },
+      "text": "Montevideo's Blanco lawyers: win by votes and pacts, not by the lance."
+    },
+    {
+      "id": 6,
+      "party": 1,
+      "name": "Marina",
+      "color": [
+        150,
+        170,
+        235
+      ],
+      "militancy": -25,
+      "navy": true,
+      "weights": {},
+      "text": "The navy's officers: a small Colorado faction that keeps its ships out of the army's hands."
+    },
+    {
+      "id": 7,
+      "party": 3,
+      "name": "Roquistas",
+      "color": [
+        86,
+        180,
+        233
+      ],
+      "militancy": -10,
+      "weights": {
+        "1": 7,
+        "3": 3,
+        "5": 2
+      },
+      "text": "Julio Roca's machine: the governors, the army and the vote that is counted, not cast."
+    },
+    {
+      "id": 8,
+      "party": 3,
+      "name": "Modernistas",
+      "color": [
+        213,
+        94,
+        0
+      ],
+      "militancy": -15,
+      "weights": {
+        "3": 3,
+        "5": 3,
+        "2": 1
+      },
+      "text": "Carlos Pellegrini's reformers: keep the PAN in power by opening it up, before the Radicals force the door."
+    },
+    {
+      "id": 9,
+      "party": 4,
+      "name": "Yrigoyenistas",
+      "color": [
+        240,
+        228,
+        66
+      ],
+      "militancy": 30,
+      "weights": {
+        "1": 1,
+        "4": 3,
+        "3": 2,
+        "5": 1
+      },
+      "text": "Hipólito Yrigoyen's intransigents: no votes in a rigged system; the revolution of 1893 isn't over."
+    },
+    {
+      "id": 10,
+      "party": 5,
+      "name": "Socialistas",
+      "color": [
+        204,
+        121,
+        167
+      ],
+      "militancy": 0,
+      "weights": {
+        "2": 3,
+        "5": 2,
+        "3": 1
+      },
+      "text": "Juan B. Justo's party of the workers of Buenos Aires: unions, the eight-hour day and the ballot."
+    },
+    {"id": 11, "party": 6, "name": "Borgistas", "color": [92, 160, 110], "militancy": 0, "weights": {"3": 3, "5": 2, "1": 1}, "text": "Borges de Medeiros' Castilhista machine: the state governs, the coronéis obey."},
+    {"id": 12, "party": 6, "name": "Pinheiristas", "color": [150, 170, 80], "militancy": 0, "weights": {"3": 2, "1": 2, "5": 1}, "text": "Pinheiro Machado's men, who look to the federal Senate and Rio de Janeiro."},
+    {"id": 13, "party": 7, "name": "Maragatos", "color": [210, 90, 70], "militancy": 20, "weights": {"1": 3, "5": 2, "3": 1}, "text": "The Federalists of 1893: frontier ranchers who want a parliament and the coronéis' freedom."}
   ],
   "nations": [
     {
@@ -30,28 +262,459 @@
       "rising_rate": 0.04,
       "player_faction": 2,
       "leaders": [
-        {"party": 1, "name": "José", "family": "Batlle y Ordóñez", "born": 1856, "month": 5, "home": 1,
-         "type": 3, "personality": 3, "loyalty": 100, "influence": 100, "role": "head_of_state", "faction": 1, "gender": "m"},
-        {"party": 2, "name": "Aparicio", "family": "Saravia", "born": 1856, "month": 8, "home": 18,
-         "type": 4, "personality": 1, "loyalty": 15, "influence": 95, "role": "party_leader", "faction": 4, "gender": "m"}
+        {
+          "party": 1,
+          "name": "José",
+          "family": "Batlle y Ordóñez",
+          "born": 1856,
+          "month": 5,
+          "home": 1,
+          "type": 3,
+          "personality": 3,
+          "loyalty": 100,
+          "influence": 100,
+          "role": "head_of_state",
+          "faction": 1,
+          "gender": "m"
+        },
+        {
+          "party": 2,
+          "name": "Aparicio",
+          "family": "Saravia",
+          "born": 1856,
+          "month": 8,
+          "home": 18,
+          "type": 4,
+          "personality": 1,
+          "loyalty": 15,
+          "influence": 95,
+          "role": "party_leader",
+          "faction": 4,
+          "gender": "m"
+        }
       ],
       "ranges": [
-        {"name": "Colorado hegemony", "min": -100, "max": -60, "tension": 6,
-         "text": "The Blancos are shut out of power and look to the countryside for answers."},
-        {"name": "Colorado ascendancy", "min": -60, "max": -20, "tension": 2,
-         "text": "Montevideo pushes to centralise; Blanco departments resist."},
-        {"name": "Co-participation", "min": -20, "max": 20, "tension": -3,
-         "text": "Both parties share the country. Peace holds while the bargain does."},
-        {"name": "Blanco ascendancy", "min": 20, "max": 60, "tension": 2,
-         "text": "The Blancos demand more departments and a say in the government."},
-        {"name": "Blanco hegemony", "min": 60, "max": 100, "tension": 6,
-         "text": "The government can no longer govern without the Blancos' consent."}
-      ]
+        {
+          "name": "Executive dictatorship",
+          "min": -100,
+          "max": -60,
+          "tension": 5,
+          "text": "The president rules by decree; the opposition sees no road to power but the lance."
+        },
+        {
+          "name": "Strong presidency",
+          "min": -60,
+          "max": -20,
+          "tension": 2,
+          "text": "The government pushes its laws through; the opposition is heard and ignored."
+        },
+        {
+          "name": "Balanced powers",
+          "min": -20,
+          "max": 20,
+          "tension": -3,
+          "text": "Cabinet and chambers bargain. Peace holds while the bargain does."
+        },
+        {
+          "name": "Assertive parliament",
+          "min": 20,
+          "max": 60,
+          "tension": 1,
+          "text": "The chambers block the cabinet; ministers fall and budgets stall."
+        },
+        {
+          "name": "Parliamentary rule",
+          "min": 60,
+          "max": 100,
+          "tension": 4,
+          "text": "The government can't govern without the chambers' consent; officers talk of putting things right."
+        }
+      ],
+      "_comment_legislature": "Two houses (government.py). A house with 'seats' shares them among the districts by population (largest remainder, at least one each), with 'per_district' gives each district that many. Inside a district the seats go to the parties by support (D'Hondt). 'districts': 'provinces' (each department) or 'states' (each state on the map, plus 'offmap_districts' with fixed seats and support). 'next': the year and month of the next election; 'term' in years.",
+      "legislature": {
+        "districts": "provinces",
+        "deputies": {
+          "name": "Cámara de Representantes",
+          "seats": 75,
+          "term": 3,
+          "next": [
+            1905,
+            1
+          ]
+        },
+        "senate": {
+          "name": "Cámara de Senadores",
+          "per_district": 1,
+          "term": 6,
+          "next": [
+            1907,
+            2
+          ]
+        }
+      },
+      "_comment_ministries": "The cabinet. 'affinity': the faction with a claim to the ministry (kept unless the president turns on its leader). start_ministries: the faction each ministry starts with (the rest go to the president's picks).",
+      "ministries": [
+        {
+          "key": "war",
+          "name": "Ministerio de Guerra",
+          "affinity": 2
+        },
+        {
+          "key": "navy",
+          "name": "Ministerio de Marina",
+          "affinity": 6
+        },
+        {
+          "key": "interior",
+          "name": "Ministerio del Interior"
+        },
+        {
+          "key": "economy",
+          "name": "Ministerio de Hacienda"
+        },
+        {
+          "key": "foreign",
+          "name": "Ministerio de Relaciones Exteriores"
+        }
+      ],
+      "start_ministries": {
+        "war": 2,
+        "navy": 6,
+        "interior": 1,
+        "economy": 3,
+        "foreign": 1
+      },
+      "presidency": {
+        "term": 4,
+        "next": [
+          1907,
+          3
+        ],
+        "_comment": "The General Assembly elects the president (Batlle, March 1903)."
+      }
+    },
+    {
+      "tag": "ARG",
+      "ruling_party": 3,
+      "balance": -40,
+      "tension": 20,
+      "revolt_tension": 95,
+      "rising_rate": 0.02,
+      "player_faction": 0,
+      "own_rolls": true,
+      "_comment_own_rolls": "Argentina's parties are rolled on each person's own seed, so they change none of the game's other random numbers.",
+      "leaders": [
+        {
+          "party": 3,
+          "name": "Julio Argentino",
+          "family": "Roca",
+          "born": 1843,
+          "month": 7,
+          "home": 94,
+          "type": 3,
+          "personality": 4,
+          "loyalty": 100,
+          "influence": 100,
+          "role": "head_of_state",
+          "faction": 7,
+          "gender": "m"
+        },
+        {
+          "party": 3,
+          "name": "Carlos",
+          "family": "Pellegrini",
+          "born": 1846,
+          "month": 10,
+          "home": 94,
+          "type": 3,
+          "personality": 3,
+          "loyalty": 90,
+          "influence": 85,
+          "role": "faction_leader",
+          "faction": 8,
+          "gender": "m"
+        },
+        {
+          "party": 4,
+          "name": "Hipólito",
+          "family": "Yrigoyen",
+          "born": 1852,
+          "month": 7,
+          "home": 94,
+          "type": 3,
+          "personality": 1,
+          "loyalty": 20,
+          "influence": 70,
+          "role": "party_leader",
+          "faction": 9,
+          "gender": "m"
+        },
+        {
+          "party": 5,
+          "name": "Juan Bautista",
+          "family": "Justo",
+          "born": 1865,
+          "month": 6,
+          "home": 94,
+          "type": 3,
+          "personality": 2,
+          "loyalty": 55,
+          "influence": 35,
+          "role": "party_leader",
+          "faction": 10,
+          "gender": "m"
+        },
+        {
+          "party": 3,
+          "name": "Manuel",
+          "family": "Quintana",
+          "born": 1835,
+          "month": 10,
+          "home": 94,
+          "type": 3,
+          "personality": 3,
+          "loyalty": 90,
+          "influence": 75,
+          "role": "candidate",
+          "faction": 7,
+          "gender": "m"
+        }
+      ],
+      "legislature": {
+        "districts": "states",
+        "district_senators": {
+          "ARG": 4
+        },
+        "_comment_districts": "Each state on the map is a district (Buenos Aires with its capital sends 4 senators). The provinces off the map have their 1904 deputies and support fixed here.",
+        "deputies": {
+          "name": "Cámara de Diputados",
+          "seats": 120,
+          "term": 4,
+          "next": [
+            1906,
+            3
+          ]
+        },
+        "senate": {
+          "name": "Senado",
+          "per_district": 2,
+          "term": 9,
+          "next": [
+            1907,
+            5
+          ]
+        },
+        "offmap_districts": [
+          {
+            "name": "Santa Fe",
+            "deputies": 12,
+            "senators": 2,
+            "support": {
+              "3": 55,
+              "4": 38,
+              "5": 7
+            }
+          },
+          {
+            "name": "Córdoba",
+            "deputies": 11,
+            "senators": 2,
+            "support": {
+              "3": 62,
+              "4": 33,
+              "5": 5
+            }
+          },
+          {
+            "name": "Tucumán",
+            "deputies": 6,
+            "senators": 2,
+            "support": {
+              "3": 70,
+              "4": 26,
+              "5": 4
+            }
+          },
+          {
+            "name": "Santiago del Estero",
+            "deputies": 5,
+            "senators": 2,
+            "support": {
+              "3": 75,
+              "4": 23,
+              "5": 2
+            }
+          },
+          {
+            "name": "Mendoza",
+            "deputies": 3,
+            "senators": 2,
+            "support": {
+              "3": 65,
+              "4": 32,
+              "5": 3
+            }
+          },
+          {
+            "name": "San Juan",
+            "deputies": 3,
+            "senators": 2,
+            "support": {
+              "3": 68,
+              "4": 30,
+              "5": 2
+            }
+          },
+          {
+            "name": "Salta",
+            "deputies": 3,
+            "senators": 2,
+            "support": {
+              "3": 78,
+              "4": 20,
+              "5": 2
+            }
+          },
+          {
+            "name": "Catamarca",
+            "deputies": 3,
+            "senators": 2,
+            "support": {
+              "3": 76,
+              "4": 22,
+              "5": 2
+            }
+          },
+          {
+            "name": "La Rioja",
+            "deputies": 2,
+            "senators": 2,
+            "support": {
+              "3": 80,
+              "4": 18,
+              "5": 2
+            }
+          },
+          {
+            "name": "San Luis",
+            "deputies": 2,
+            "senators": 2,
+            "support": {
+              "3": 72,
+              "4": 26,
+              "5": 2
+            }
+          },
+          {
+            "name": "Jujuy",
+            "deputies": 2,
+            "senators": 2,
+            "support": {
+              "3": 80,
+              "4": 18,
+              "5": 2
+            }
+          }
+        ]
+      },
+      "ministries": [
+        {
+          "key": "war",
+          "name": "Ministerio de Guerra",
+          "affinity": 7
+        },
+        {
+          "key": "navy",
+          "name": "Ministerio de Marina"
+        },
+        {
+          "key": "interior",
+          "name": "Ministerio del Interior"
+        },
+        {
+          "key": "economy",
+          "name": "Ministerio de Hacienda"
+        },
+        {
+          "key": "foreign",
+          "name": "Ministerio de Relaciones Exteriores y Culto"
+        }
+      ],
+      "start_ministries": {
+        "war": 7,
+        "interior": 7,
+        "economy": 8
+      },
+      "ranges": [
+        {
+          "name": "Executive dictatorship",
+          "min": -100,
+          "max": -80,
+          "tension": 3,
+          "text": "The president and the governors decide; elections are a formality nobody believes."
+        },
+        {
+          "name": "Strong presidency",
+          "min": -80,
+          "max": -20,
+          "tension": 1,
+          "text": "The PAN's machine wins every election it counts; the Radicals plot in the barracks."
+        },
+        {
+          "name": "Balanced powers",
+          "min": -20,
+          "max": 20,
+          "tension": -3,
+          "text": "Congress bargains with the Casa Rosada; reform looks possible."
+        },
+        {
+          "name": "Assertive parliament",
+          "min": 20,
+          "max": 60,
+          "tension": 1,
+          "text": "Congress blocks the president; the provinces' governors pick sides."
+        },
+        {
+          "name": "Parliamentary rule",
+          "min": 60,
+          "max": 100,
+          "tension": 4,
+          "text": "The president can't govern without Congress; the army grows restless."
+        }
+      ],
+      "presidency": {
+        "term": 6,
+        "next": [
+          1904,
+          10
+        ],
+        "by": "electoral_college",
+        "gran_elector": true,
+        "_comment": "The 1853 constitution: each district elects electors (twice its deputies and senators, the winning list takes them all); an absolute majority elects, else Congress chooses between the two leaders. The outgoing president names his party's candidate. Roca's term ends in October 1904."
+      }
     }
   ],
   "_comment_foreign": "Foreign influence in small nations: which major nation backs which factions, its starting influence (0-100), the base it drifts toward (plus the backed factions' share of power) and the intervention threshold: in a war, once the major's pressure (influence plus the crisis) reaches it, the major joins.",
   "foreign_influence": [
-    {"nation": "URU", "major": "BRA", "backs": [1], "influence": 35, "base": 20, "threshold": 75},
-    {"nation": "URU", "major": "ARG", "backs": [4], "influence": 30, "base": 20, "threshold": 75}
+    {
+      "nation": "URU",
+      "major": "BRA",
+      "backs": [
+        1
+      ],
+      "influence": 35,
+      "base": 20,
+      "threshold": 75
+    },
+    {
+      "nation": "URU",
+      "major": "ARG",
+      "backs": [
+        4
+      ],
+      "influence": 30,
+      "base": 20,
+      "threshold": 75
+    }
   ]
 }

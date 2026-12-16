@@ -53,11 +53,13 @@ def test_factions_inside_parties(sim):
     assert politics.faction(player.faction).party == player.party == 1
     unaligned = 0
     for person in sim.people_manager.people_list[1:]:
-        if person.nation == "URU" and person.faction:
+        with_parties = politics.politics_of(person.nation) is not None     # Uruguay, Argentina and its states
+        with_parties = with_parties or bool(sim.feudal_state(person.nation))   # Rio Grande do Sul's fiefs
+        if with_parties and person.faction:
             assert politics.faction(person.faction).party == person.party
         elif person.nation == "URU":
             unaligned += 1
-        else:
+        elif not with_parties:
             assert person.faction == 0
     assert unaligned > 0                       # some people stay out of factions
     batlle = sim.people_manager.get_person(sim.politics.nation_politics("URU").head_of_state)
@@ -243,4 +245,26 @@ def test_lobbying_moves_the_balance(sim):
     assert not quiet(politics.campaign, player).success
     player.influence_points = 60
     assert quiet(politics.campaign, player).success
-    assert uru.balance == -4.0 and player.influence_points == 10       # Colorados are the left end
+    # A campaign wins votes at the next election; the bar follows the legislature.
+    assert uru.balance == 0.0 and player.influence_points == 10
+    assert uru.campaign_boost == {1: 4}
+
+
+def test_character_actions_work_only_on_our_own_people(sim):
+    """A name link can open anyone's card, but the actions are for our own nation's people."""
+    politics = sim.politics
+    player = funded(sim)
+    argentine = next(p for p in sim.people_manager.people_list[1:]
+                     if p is not None and p.alive and p.nation == "ARG" and p.age >= 18)
+    for action in ("talk", "approach", "convert", "recruit"):
+        ok, why = politics.action_available(action, player, argentine)
+        assert not ok and "our people" in why
+    before = (player.action_points, player.influence_points)
+    assert not quiet(politics.do_action, "talk", player, argentine).success
+    assert (player.action_points, player.influence_points) == before        # nothing spent
+    gaucho = next(p for p in sim.people_manager.people_list[1:]
+                  if p is not None and p.alive and p.nation == "RGS" and p.age >= 18)
+    brazilian = next(p for p in sim.people_manager.people_list[1:]
+                     if p is not None and p.alive and p.nation == "BRA" and p.age >= 18)
+    assert politics.same_country(gaucho, brazilian)                           # a state counts with its nation
+    assert politics.action_available("talk", player, blanco(sim))[0]          # our own opposition still can

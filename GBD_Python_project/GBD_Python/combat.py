@@ -34,6 +34,7 @@ import random
 from collections import defaultdict
 
 import lifecycle
+from equipment import remove_stock
 from savegame import Saveable, save_factory
 
 ATTACK, DEFEND, GUERRILLA, SECURE = 10, 5, 9, 7
@@ -47,7 +48,42 @@ PRISONER = "POW"          # person.Unit of a captured commander or officer
 
 # Units that never pick a fight: logistics columns and HQs only ever defend.
 NON_COMBAT_TYPES = (4, 5)
+# Units that draw weapons from the stores where they stand (arm_units): infantry, cavalry,
+# artillery and militia (militia after the rest; the logistics only bring them weapons the player
+# sends). Columns and HQs don't need them.
+ARMED_TYPES = (1, 2, 3, 6)
+MILITIA_TYPE = 6
+SMALL_ARMS_TYPES = (1, 4)  # rifles and pistols: one a man (machine guns are crewed)
+MEN_PER_GUN = 80           # an artillery unit wants a gun for this many men
 ARTILLERY_TYPE = 3        # equipment type of guns (equipment.csv)
+# The kinds of weapon a unit is armed with, by equipment type: rifles and pistols for every
+# man, guns for artillery. A unit may prefer one weapon of a kind (unit.preferred_equipment).
+WEAPON_KINDS = {"arms": SMALL_ARMS_TYPES, "guns": (ARTILLERY_TYPE,)}
+
+
+def weapon_kind(equipment_type):
+    """'arms', 'guns' or None for an EquipmentType (or None)."""
+    for kind, types in WEAPON_KINDS.items():
+        if getattr(equipment_type, "type", None) in types:
+            return kind
+    return None
+
+
+def weapons_needed(unit):
+    """{kind: pieces the unit is armed with when complete}: a rifle a man, a gun for every
+    MEN_PER_GUN men of artillery. Empty for units that don't draw weapons."""
+    if getattr(unit, "type", None) not in ARMED_TYPES:
+        return {}
+    men = max(0, int(getattr(unit, "soldiers", 0) or 0))
+    needed = {"arms": men}
+    if unit.type == 3:
+        needed["guns"] = men // MEN_PER_GUN
+    return needed
+
+
+def preferred_weapon(unit, kind):
+    """The equipment id the unit wants for a kind, or None (the best there is)."""
+    return (getattr(unit, "preferred_equipment", None) or {}).get(kind)
 
 # Distances, in rough tens of metres.
 DIRECT_RANGE = 100        # rifles reach under this
@@ -196,6 +232,7 @@ class Battle(Saveable):
         self.log = []                         # (battle hour, clock hour, phase, text, unit ids), newest last
         self.name = f"Battle of {province_id}"
         self.war_id = None
+        self.feud = None                      # a fight between two lords of a state: {"a": lord id, "b": lord id}
         self.started = ""                     # "day month/year"
         self.ended = ""
         self.killed = {"a": 0, "b": 0}        # deaths only (side_losses also counts prisoners)
@@ -301,7 +338,7 @@ class CombatManager(Saveable):
 
     @staticmethod
     def can_fight(unit):
-        return getattr(unit, "soldiers", 0) > 0 and getattr(unit, "status", 0) != 0
+        return getattr(unit, "soldiers", 0) > 0 and getattr(unit, "status", 0) not in (0, 18)   # 18 at sea
 
     def in_battle(self, unit_id):
         return unit_id in self.unit_battle
@@ -345,6 +382,82 @@ class CombatManager(Saveable):
                 continue
             unit.ammo = int(getattr(unit, "ammo", 0) or 0) + province.take_ammo(short)
 
+    def armed_men(self, unit):
+        """Soldiers who carry a rifle or pistol."""
+        types = self.sim.equipment_types
+        carried = sum(count for eq_id, count in (getattr(unit, "equipment", {}) or {}).items()
+                      if getattr(types.get(eq_id), "type", None) in SMALL_ARMS_TYPES)
+        return min(int(getattr(unit, "soldiers", 0) or 0), carried)
+
+    def arm_units(self):
+        """Once a day infantry, cavalry, artillery and then militia draw what they lack from the stores of the
+        own province they stand in: the best rifles first (a private works bills the army), and
+        for artillery a gun for every MEN_PER_GUN men. A raised unit is armed this way, at home
+        or wherever the weapons are (bought abroad, made, or left in a depot). A unit with a
+        chosen weapon (unit.preferred_equipment) takes it up where it is stored and leaves the
+        weapons it replaces in the store."""
+        units = self.sim._all_units()
+        for unit in [u for u in units if getattr(u, "type", None) != MILITIA_TYPE] + \
+                [u for u in units if getattr(u, "type", None) == MILITIA_TYPE]:     # the army first
+            self.arm_unit(unit)
+
+    def choose_weapon(self, unit, equipment_id):
+        """The player picks the weapon a unit should carry (None: the best there is). Where
+        it is stored the unit takes it up at once and leaves the old ones there; elsewhere the
+        logistics bring it. Returns (ok, text)."""
+        types = self.sim.equipment_types
+        if equipment_id is None:
+            return False, "Pick a weapon."
+        eq = types.get(int(equipment_id))
+        kind = weapon_kind(eq)
+        if kind is None or kind not in weapons_needed(unit):
+            return False, f"{unit.name} doesn't use {getattr(eq, 'name', 'that')}."
+        chosen = unit.__dict__.setdefault("preferred_equipment", {})
+        if chosen.get(kind) == eq.id:
+            chosen.pop(kind)
+            return True, f"{unit.name} takes the best {('rifles' if kind == 'arms' else 'guns')} there are again."
+        chosen[kind] = eq.id
+        self.arm_unit(unit)
+        return True, f"{unit.name} will carry the {eq.name}."
+
+    def arm_unit(self, unit):
+        if not self.can_fight(unit) or getattr(unit, "type", None) not in ARMED_TYPES:
+            return
+        province = self.sim.game_map.get_province_object_by_id(unit.location)
+        if province is None or getattr(province, "iswater", 0) or not hasattr(province, "remove_equipment"):
+            return
+        if self._root(getattr(province, "controller", None)) != self._root(unit.nation):
+            return
+        types = self.sim.equipment_types
+        for kind, need in sorted(weapons_needed(unit).items()):
+            carried = lambda: {e: n for e, n in unit.equipment.items() if n > 0 and weapon_kind(types.get(e)) == kind}
+            preferred = preferred_weapon(unit, kind)
+            stock = province.equipment
+            if preferred is not None and preferred in types:
+                missing = need - carried().get(preferred, 0)
+                if missing > 0 and stock.get(preferred, 0) > 0:
+                    unit.take_equipment_from(province, preferred, missing)
+            short = need - sum(carried().values())
+            if short > 0:
+                stock = province.equipment
+                best = sorted((e for e, n in stock.items() if n > 0 and weapon_kind(types.get(e)) == kind),
+                              key=lambda e: (-types[e].dd - types[e].ad, e))
+                for eq_id in best:
+                    short -= unit.take_equipment_from(province, eq_id, short)
+                    if short <= 0:
+                        break
+            extra = sum(carried().values()) - need
+            if preferred is not None and extra > 0:
+                # The weapons the chosen one replaced go into the store (the worst first).
+                old = sorted((e for e in carried() if e != preferred),
+                             key=lambda e: (types[e].dd + types[e].ad, e))
+                for eq_id in old:
+                    if extra <= 0:
+                        break
+                    stored = province.add_equipment(eq_id, min(extra, unit.equipment.get(eq_id, 0)))
+                    remove_stock(unit.equipment, eq_id, stored)
+                    extra -= stored
+
     # --- Organization -------------------------------------------------------
 
     def regain(self, hour):
@@ -376,7 +489,19 @@ class CombatManager(Saveable):
     # --- Finding battles ----------------------------------------------------
 
     def _enemy_pair(self, unit_a, unit_b):
-        return self.sim.at_war(unit_a.nation, unit_b.nation)
+        if self.sim.at_war(unit_a.nation, unit_b.nation):
+            return True
+        feud = getattr(self.sim, "feud_enemies", None)       # fiefRivalry: two feuding lords' men
+        return feud is not None and feud(unit_a, unit_b)
+
+    def _feud_lords(self, unit_a, unit_b):
+        """(lord of a, lord of b) when the two units fight a feud rather than a war, else None."""
+        if self.sim.at_war(unit_a.nation, unit_b.nation):
+            return None
+        lord_of = getattr(self.sim, "unit_lord", None)
+        if lord_of is None or not self.sim.feud_enemies(unit_a, unit_b):
+            return None
+        return lord_of(unit_a), lord_of(unit_b)
 
     def _next_province(self, unit):
         sim = self.sim
@@ -419,7 +544,12 @@ class CombatManager(Saveable):
         if battle is None:
             battle = Battle(self._next_id, province_id, self._root(defender.nation), self._root(newcomer.nation))
             battle.name = f"Battle of {self._province_name(province_id)}"
-            battle.war_id = self._war_for(battle.tags["a"], battle.tags["b"])
+            lords = self._feud_lords(defender, newcomer)
+            if lords is not None:
+                battle.feud = {"a": lords[0], "b": lords[1]}
+                battle.tags = {"a": defender.nation, "b": newcomer.nation}
+                battle.name = f"Fight at {self._province_name(province_id)}"
+            battle.war_id = self._war_for(battle.tags["a"], battle.tags["b"]) if lords is None else None
             battle.started = self._date()
             self._next_id += 1
             self.battles[province_id] = battle
@@ -439,6 +569,10 @@ class CombatManager(Saveable):
 
     def _side_for(self, battle, unit):
         sim = self.sim
+        feud = getattr(battle, "feud", None)
+        if feud is not None:
+            lord = sim.unit_lord(unit) if hasattr(sim, "unit_lord") else None
+            return next((side for side in ("a", "b") if lord is not None and feud[side] == lord), None)
         root = self._root(unit.nation)
         for side in ("a", "b"):
             if root == battle.tags[side]:
@@ -724,6 +858,7 @@ class CombatManager(Saveable):
         sim = self.sim
         self.regain(sim.current_hour)
         if getattr(sim, "Suply_tick", False):
+            self.arm_units()
             self.refill_ammo()
             self.repair_buildings()
         self.find_battles()
@@ -1090,7 +1225,7 @@ class CombatManager(Saveable):
         unit is struck off."""
         sim = self.sim
         side = battle.side_of(unit.id)
-        captor = battle.tags[battle.other(side)] if side is not None else None
+        captor = battle.tags[battle.other(side)] if side is not None and getattr(battle, "feud", None) is None else None
         origin = self._root(unit.nation)
         men = int(unit.soldiers)
         if side is not None:
@@ -1455,8 +1590,20 @@ class CombatManager(Saveable):
             self.take_train(train, captor)
 
     def take_train(self, train, captor):
-        sim = self.sim
         old = train.nation
+        train_id = str(train.id)
+        self.hand_over_train(train, captor)
+        war_id = self._war_for(captor, old)
+        self.war_stats[war_id]["trains"][self._root(captor)] += 1
+        name = self._province_name(train.location)
+        cargo = f" with {int(train.suply)} supply and {int(train.ammo)} ammo" if (train.suply or train.ammo) else ""
+        self.report(captor, f"Train {train_id} captured at {name}{cargo}.", public=True)
+        self.report(old, f"Train {train_id} lost to {captor} at {name}{cargo}.", public=True)
+
+    def hand_over_train(self, train, nation_tag):
+        """The train changes hands (captured, or back to the government when a rising ends): its
+        orders and journey are cancelled and the new owner's logistics take it on, automatic."""
+        sim = self.sim
         train_id = str(train.id)
         for manager in getattr(sim, "logistic_man", []):
             manager._cancel_open_assignments_for(manager.manual_train_assignments, "train_id", train_id, "captured")
@@ -1470,21 +1617,15 @@ class CombatManager(Saveable):
             idx = sim._find_train_timer_index(train_id)
             if idx is not None:
                 del sim.train_moviment_time[idx]
-        train.nation = captor
+        train.nation = nation_tag
         train.route = []
         train.status = 0
         train.manual_order = False
         train.automatic = True
-        for tag in sim._get_nation_family_tags(captor):
+        for tag in sim._get_nation_family_tags(nation_tag):
             manager = sim._get_logistics_manager(tag)
             if manager is not None:
                 manager.add_train(train_id, train.location)
-        war_id = self._war_for(captor, old)
-        self.war_stats[war_id]["trains"][self._root(captor)] += 1
-        name = self._province_name(train.location)
-        cargo = f" with {int(train.suply)} supply and {int(train.ammo)} ammo" if (train.suply or train.ammo) else ""
-        self.report(captor, f"Train {train_id} captured at {name}{cargo}.", public=True)
-        self.report(old, f"Train {train_id} lost to {captor} at {name}{cargo}.", public=True)
 
     def _apply(self, battle, deaths, shelled, fought=False):
         sim = self.sim
@@ -1578,6 +1719,9 @@ class CombatManager(Saveable):
         holder = self._root(getattr(province, "controller", None))
         strength = {side: self._strength(self._units(battle, side)) for side in ("a", "b")}
         intruder = next((s for s in ("a", "b") if self._root(battle.tags[s]) != holder), None)
+        feud = getattr(battle, "feud", None)
+        if feud is not None and hasattr(self.sim, "feud_intruder"):
+            intruder = self.sim.feud_intruder(battle)       # the lord who doesn't hold the fief
         if intruder is None:     # neither holds it: the weaker side gives way
             intruder = "a" if strength["a"] < strength["b"] else "b"
         outmatched = strength[battle.other(intruder)] >= STANDOFF_CLEAR_EDGE * strength[intruder]
@@ -1637,10 +1781,18 @@ class CombatManager(Saveable):
             if holders:
                 self.capture(battle.province_id, max(holders, key=lambda u: u.soldiers))
         lost_a, lost_b = battle.side_losses["a"], battle.side_losses["b"]
+        feud = getattr(battle, "feud", None)
+        inflation = getattr(sim, "battle_report_inflation", None)       # commanderGraft: inflated reports
+        inflated = inflation(battle) if inflation is not None and feud is None else {}
         for side in ("a", "b"):
             tag = battle.tags[side]
             enemy = battle.tags[battle.other(side)]
+            if feud is not None:
+                rival = sim.people_manager.get_person(feud[battle.other(side)])
+                enemy = sim._person_name(rival) if rival is not None and hasattr(sim, "_person_name") else "their rivals"
             ours, theirs = battle.side_losses[side], battle.side_losses[battle.other(side)]
+            if side in inflated:
+                ours, theirs = int(ours * inflated[side][0]), int(theirs * inflated[side][1])
             if battle.winner == side:
                 result = "won"
             elif battle.winner is None:
@@ -1651,4 +1803,7 @@ class CombatManager(Saveable):
                              f"we lost {ours}, they lost {theirs}.", public=True)
         self.finished.append(battle)
         del self.finished[:-50]
+        after = getattr(sim, "after_battle", None)           # commanders: glory, political generals
+        if after is not None and feud is None:
+            after(battle)
         return lost_a, lost_b

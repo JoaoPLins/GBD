@@ -22,6 +22,8 @@
 * A small nation at war can ask the major backing its side for arms. If the major's pressure
   is high enough it sends rifles and ammo, landed in a province on their shared border (or,
   with no border, by ship once shipping exists).
+* Treaties (access, basing rights, alliances, claims) are in treaties.py, regime change in
+  regimes.py, both mixed in here.
 * Every attempt (talks, offers, deals, interventions, arms requests) goes into history;
   the debug console's DIPLOLOG shows it.
 """
@@ -31,6 +33,8 @@ from pathlib import Path
 from events import Event, EventOption
 from politics import DEFAULT_POLITICS_JSON
 from savegame import Saveable
+from treaties import TreatyMixin
+from regimes import RegimeMixin
 
 MAJOR, MINOR = "major", "minor"
 
@@ -89,7 +93,7 @@ TERMS = {
     "enemy_surrenders": {"label": "Enemy surrenders", "text": "They lay down their arms."},
     "we_surrender": {"label": "We surrender", "text": "We lay down our arms."},
     "amnesty": {"label": "Amnesty", "text": "No reprisals against the side that surrenders: its leaders go free."},
-    "power_sharing": {"label": "Power sharing", "text": "The rebel party keeps the departments it holds and gains ground."},
+    "power_sharing": {"label": "Power sharing", "text": "The rebel party keeps the departments it holds and joins the cabinet (Interior and Finance)."},
 }
 CIVIL_TERMS = ("release_prisoners", "enemy_surrenders", "we_surrender", "amnesty", "power_sharing")
 WAR_TERMS = ("release_prisoners", "enemy_surrenders", "we_surrender")
@@ -99,7 +103,7 @@ def _clip(value, low, high):
     return max(low, min(high, value))
 
 
-class DiplomacyManager(Saveable):
+class DiplomacyManager(RegimeMixin, TreatyMixin, Saveable):
     SAVE_KIND = "diplomacy"
 
     def save_key(self):
@@ -117,8 +121,18 @@ class DiplomacyManager(Saveable):
         self.aid_cooldown = {}       # root tag -> day it may ask for arms again
         self.shipments = []          # arms waiting for ships: (date, major, to, rifles, ammo)
         self.refusals = {}           # (war id, tag) -> times in a row the AI sued and found no deal
+        self._treaty_state()         # pacts, claims, regard (treaties.py)
+        self._regime_state()         # regime change wars and the regimes they install (regimes.py)
+
+    NOT_SAVED = {"base_relations": "static starting relations from diplomacy.json, read by every game"}
+
+    def after_load(self, ctx=None):
+        """A save from before treaties gets empty pacts and claims, and the starting claims."""
+        self.load_treaties(start=not hasattr(self, "pacts"))
+        self._regime_state()
 
     def load(self, json_path=DEFAULT_POLITICS_JSON):
+        self.load_treaties()
         path = Path(json_path)
         if not path.exists():
             return self
@@ -227,6 +241,8 @@ class DiplomacyManager(Saveable):
         return sum(v for _, v in parts), parts
 
     def monthly_tick(self):
+        self.treaties_month()
+        self.regimes_month()
         for entry in self.influence:
             entry["influence"] += (self.target_influence(entry) - entry["influence"]) * INFLUENCE_DRIFT
             entry["influence"] = _clip(entry["influence"], 0, 100)
@@ -241,6 +257,7 @@ class DiplomacyManager(Saveable):
             value, _ = self.pressure(entry)
             if value >= entry["threshold"]:
                 self.intervene(entry, war)
+        self.check_calls()
         if getattr(self.sim, "current_day", 1) % 7 == 0:
             self.weekly_tick()
 
@@ -524,7 +541,8 @@ class DiplomacyManager(Saveable):
 
     def player_controls(self):
         """(does the player hold diplomacy, why). The government does, unless the player's
-        faction is the biggest in their party."""
+        faction holds the foreign ministry (government.py); where there is no cabinet, unless the
+        player's faction is the biggest in their party."""
         if self.player_override is not None:
             return self.player_override, "Debug: " + ("you hold diplomacy." if self.player_override
                                                       else "the government holds diplomacy.")
@@ -536,6 +554,11 @@ class DiplomacyManager(Saveable):
         home = self.home_of(sim.player_nation)
         if politics.nation_politics(home) is None:
             return True, "No government above you: you handle diplomacy."
+        # A rising has no cabinet: its biggest faction speaks for it (below).
+        if home == self._root(sim.player_nation) and hasattr(politics, "has_government") and politics.has_government(home):
+            if politics.player_holds("foreign", home):
+                return True, "Your faction holds the foreign ministry: you handle diplomacy."
+            return False, "The government handles diplomacy. " + politics.ministry_text("foreign", home)
         strengths = politics.faction_strengths(home)
         ours = {f.id: strengths.get(f.id, 0) for f in politics.factions.values() if f.party == player.party}
         if player.faction not in ours:
@@ -779,7 +802,9 @@ class DiplomacyManager(Saveable):
             if war.kind == "civil":
                 text = self._civil_peace(war, winners, "amnesty" in terms, "power_sharing" in terms)
             else:
-                text = self._war_peace(war, winners, losers)
+                text = (self.regime_peace(war, winners) if war.kind == "regime" else None) \
+                    or self._war_peace(war, winners, losers)
+                self.regime_aims.pop(str(war.id), None)
             self._revert_occupations(war)
             war.active = False
             war.ended = self._date()
@@ -885,12 +910,21 @@ class DiplomacyManager(Saveable):
                     unit.name = f"{party_name} HQ"
                 sim.transfer_unit(unit, nation)
             old_head = sim.people_manager.get_person(state.head_of_state) if state is not None else None
-            if state is not None:
+            coup = getattr(war, "coup", None)
+            text = f"The government gives in: the {party_name} take power."
+            if coup and state is not None:            # a coup turned revolt wins: its goal now
+                coup_state = sim.coup_state() or {}
+                ids = [int(k) for k in sorted(coup_state.get("members", {}), key=int)]
+                text = sim.coup_takes_power(nation, coup, ids, coup_state.get("members", {}))
+                old_head = None
+            elif state is not None:
                 state.ruling_party = war.party_id
                 if party is not None and party.leader_id:
                     state.head_of_state = party.leader_id
-                state.balance = side * 50
+                state.balance = -50.0             # a government made by the sword rules by decree
                 state.tension = 30.0
+                if hasattr(politics, "new_government"):
+                    politics.new_government(nation)
             # The rebels freed their own: the government's prisons open.
             self._free_held_by(nation, nation, war)
             self._free_held_by(rebels, nation, war)
@@ -898,7 +932,6 @@ class DiplomacyManager(Saveable):
                 old_head.influence = max(0, old_head.influence - 40)
                 if party is not None and party.leader_id:
                     politics.add_opinion_modifier(old_head, party.leader_id, "Overthrew my government", -40, months=60)
-            text = f"The government gives in: the {party_name} take power."
         else:
             government_won = winners is not None
             for person in self._people_on(rebel_ids):
@@ -923,6 +956,8 @@ class DiplomacyManager(Saveable):
                     for province in rebel_provinces:
                         province.political_control = war.party_id
                     state.balance = _clip(state.balance + side * 25, -100, 100)
+                    if hasattr(politics, "share_power"):
+                        politics.share_power(nation, war.party_id)    # they take ministries too
                     state.tension = max(0.0, state.tension - 20)
                     text = f"A pact: the {party_name} disband and keep {len(rebel_provinces)} departments."
                 else:
@@ -933,11 +968,39 @@ class DiplomacyManager(Saveable):
                 text = "The rising ends."
         for province in rebel_provinces:
             sim.game_map.set_province_controller(province.province_id, nation)
+        self._return_rebel_vehicles(rebels, nation)
         if state is not None:
             state.civil_war = None
+        if getattr(war, "coup", None) and hasattr(sim, "coup_ended"):
+            sim.coup_ended(war, winners is not None and rebels in winners)
+        if hasattr(sim, "state_rising_ended"):
+            sim.state_rising_ended(war, winners is not None and rebels in winners)    # stateCrisis
         if sim.player_nation == rebels:
             sim.set_player_nation(nation, message="The rising is over: you serve the government again.")
         return text
+
+    def _return_rebel_vehicles(self, rebels, nation):
+        """However a rising ends, the trains it took and the ships that went over (or were taken
+        as prizes) go back to the nation, with no orders."""
+        sim = self.sim
+        combat = getattr(sim, "combat", None)
+        for train_id in sorted(getattr(sim, "trains", {}), key=str):
+            train = sim.trains[train_id]
+            if getattr(train, "nation", None) != rebels:
+                continue
+            if combat is not None:
+                combat.hand_over_train(train, nation)
+            else:
+                train.nation = nation
+        navy = getattr(sim, "navy", None)
+        if navy is None:
+            return
+        for tf in sorted(navy.task_forces.values(), key=lambda t: t.number):
+            if tf.nation == rebels:
+                tf.nation = nation
+        for ship in sorted(navy.ships.values(), key=lambda s: str(s.id)):
+            if ship.nation == rebels:
+                ship.nation = nation
 
     def _free_held_by(self, captor, nation_tag, war):
         """Everyone captor holds from the other side of the war goes free (to nation_tag's staff)."""
@@ -962,6 +1025,9 @@ class DiplomacyManager(Saveable):
             return "Everyone goes home: occupied provinces are handed back."
         win_roots = {self._root(t) for t in winners}
         lose_roots = {self._root(t) for t in losers}
+        if any(self.claims_by(w, on=l) for w in sorted(win_roots) for l in sorted(lose_roots)):
+            ceded = self.settle_claims(winners, losers)      # a war over claims: only the claims change hands
+            return f"{losers[0]} surrenders and cedes the {ceded} provinces claimed."
         ceded = 0
         for province in self.sim.game_map.provinceObjects:
             if province.iswater:

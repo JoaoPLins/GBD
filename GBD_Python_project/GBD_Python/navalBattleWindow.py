@@ -11,7 +11,7 @@ import pygame
 
 import uiTheme as theme
 import navalCombat as nc
-from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
+from logisticsWindow import LogisticsWindow, PersonLink, CANCEL_ACCENT, GOOD, WARN, BAD
 
 TAB_ACCENT = (70, 84, 104)
 TAB_ON = (126, 104, 52)
@@ -124,9 +124,12 @@ class NavalBattleWindow(LogisticsWindow):
             who = navy.side_commander(battle, side)
             name = f"{getattr(who, 'title', '')} {who.name} {who.familyName}".strip() if who is not None else "-"
             by = "your signal" if battle.orders.get(side) else "the commander"
-            self._text(f"{label}: {nc.INTENT_LABELS[battle.intent[side]].lower()} ({by}), "
-                       f"wants {battle.pref[side]:,.0f} yd  -  commander {name}", (x, y), theme.PANEL_TEXT,
-                       width=rect.width - 2 * pad)
+            line = (f"{label}: {nc.INTENT_LABELS[battle.intent[side]].lower()} ({by}), "
+                    f"wants {battle.pref[side]:,.0f} yd  -  commander ")
+            self._text(line, (x, y), theme.PANEL_TEXT, width=rect.width - 2 * pad)
+            name_x = x + self.graphics.ui_font.size(line)[0]
+            self._text(PersonLink(name, who.id) if who is not None else name, (name_x, y), theme.PANEL_TEXT,
+                       width=max(0, rect.right - pad - name_x))
             y += line_h + 2
         if battle.active and navy.player_command_side(battle) is not None:
             bx = x

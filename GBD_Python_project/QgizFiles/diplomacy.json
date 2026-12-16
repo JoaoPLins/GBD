@@ -1,0 +1,16 @@
+{
+  "_comment": "Treaties (treaties.py): how governments regard each other at the start (-100..100, both ways), starting claims and pacts. Regard also follows backing, pacts, claims and wars as the game runs.",
+  "relations": [
+    {"a": "URU", "b": "BRA", "value": 15},
+    {"a": "URU", "b": "ARG", "value": -10},
+    {"a": "ARG", "b": "BRA", "value": -20},
+    {"a": "ARG", "b": "CHL", "value": 10},
+    {"a": "ARG", "b": "GBR", "value": 25},
+    {"a": "URU", "b": "GBR", "value": 20},
+    {"a": "BRA", "b": "USA", "value": 20}
+  ],
+  "claims": [
+    {"by": "URU", "province": 32, "note": "Rincon de Artigas"}
+  ],
+  "pacts": []
+}

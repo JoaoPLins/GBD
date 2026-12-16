@@ -8,6 +8,22 @@
       "influence": 60, "loyalty": 100, "party_loyalty": 80, "workethic": 70,
       "skills": {"army": 65, "politics": 40, "admin": 45, "engineer": 20},
       "bio": "A Colorado general commanding from Montevideo, trusted by the army faction and known to the President."
+    },
+    "BRA": {
+      "name": "Hermes", "family": "Bittencourt", "gender": "m", "title": "Brigadier General",
+      "born": 1858, "month": 8, "home": 27,
+      "party": 0, "faction": 0,
+      "influence": 55, "loyalty": 100, "party_loyalty": 60, "workethic": 70,
+      "skills": {"army": 62, "politics": 35, "admin": 50, "engineer": 25},
+      "bio": "A federal general in command of the army in Rio Grande do Sul, answering to Rio de Janeiro and to nobody in Porto Alegre."
+    },
+    "RGS": {
+      "name": "Ezequiel", "family": "Fontoura", "gender": "m", "title": "Colonel",
+      "born": 1862, "month": 6, "home": 49,
+      "party": 6, "faction": 11,
+      "influence": 55, "loyalty": 70, "party_loyalty": 75, "workethic": 60,
+      "skills": {"army": 50, "politics": 50, "admin": 45, "engineer": 20},
+      "bio": "Head of the Fontoura family and coronel of Santa Maria, a vassal of the PRR's boss of the Centro: they lead the town's militia and name its deputy."
     }
   }
 }

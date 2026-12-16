@@ -81,7 +81,7 @@ class ShipLogisticsMixin:
 	# --- Orders --------------------------------------------------------------------------
 
 	def create_ship_supply_assignment(self, tf_id, source_province_id, destination_province_id, amount,
-									  created_by="planner", ammo=0):
+									  created_by="planner", ammo=0, equipment=None):
 		"""A cargo task force carries supply (amount) and ammo from one port to another. The
 		planner may use only automatic task forces; a player order takes it off the planner."""
 		navy = self._navy()
@@ -108,7 +108,10 @@ class ShipLogisticsMixin:
 		room = navy.cargo_room_points(tf)
 		amount = min(max(0, int(amount or 0)), room)
 		ammo = min(max(0, int(ammo or 0)), room - amount)
-		if amount <= 0 and ammo <= 0:
+		equipment = self._clean_equipment_request(equipment)
+		if equipment and (room - amount - ammo <= 0 or not self._source_has_equipment(source, equipment)):
+			equipment = {}
+		if amount <= 0 and ammo <= 0 and not equipment:
 			self._debug(f"Ship order rejected: nothing to carry or no room on {tf.name}")
 			return None
 		if created_by == "player":
@@ -127,6 +130,9 @@ class ShipLogisticsMixin:
 			"ammo_target": ammo,
 			"ammo_loaded": 0,
 			"ammo_delivered": 0,
+			"equipment_target": equipment,
+			"equipment_loaded": {},
+			"equipment_delivered": {},
 			"wait_hours": 0,
 			"phase": "to_source",
 			"status": "planned",
@@ -145,12 +151,14 @@ class ShipLogisticsMixin:
 
 	def _ports_with_spare(self, what="supply"):
 		"""{own port: supply (or ammo) it can give ships}: above its target and the buffer for
-		supply, all of it for ammo; less what open ship orders will still load there."""
+		supply, above its ammo target for ammo; less what open ship orders will still load there."""
 		navy = self._navy()
 		spare = {}
 		for province_id, _, _ in self.provinces:
 			if not navy.is_port(province_id) or navy.port_standing(self.nation, province_id) != naval.HOME:
 				continue
+			if what == "supply" and province_id in (getattr(self, "chained_gateways", None) or []):
+				continue                 # it passes its supply on by rail, not to another port
 			province = self._get_province_object(province_id)
 			if province is None:
 				continue
@@ -158,7 +166,7 @@ class ShipLogisticsMixin:
 				target = max(0, int(getattr(province, "target_suply", 0) or 0))
 				spare[province_id] = self._province_suply_value(province) - target - self.source_surplus_buffer
 			else:
-				spare[province_id] = self._province_ammo_value(province)
+				spare[province_id] = self._province_spare_ammo(province)
 		for assignment in self._ship_orders():
 			if self._assignment_is_open(assignment) and assignment.get("phase") in ("to_source", "loading"):
 				source = assignment.get("source_province_id")
@@ -209,6 +217,58 @@ class ShipLogisticsMixin:
 					best = (hops, idx, source)
 		return best
 
+	def _warn_no_shipping(self, hubs):
+		"""Tell the player, once a month, that hubs on the water wait for cargo ships nobody has."""
+		sim = self.simulation
+		if sim is None or self.nation != getattr(sim, "player_nation", None):
+			return
+		month = [getattr(sim, "current_year", 0), getattr(sim, "current_month", 0)]
+		if getattr(self, "shipping_warned", None) == month:
+			return
+		navy = self._navy()
+		if any(ship.nation == self.nation and ship.kind == naval.CARGO_SHIP and not ship.civilian
+		       and not ship.tf_id and not getattr(ship, "player_hold", False)
+		       for ship in navy.ships.values()):
+			return  # the navy forms it into a cargo task force today
+		self.shipping_warned = month
+		names = ", ".join(self._navy().province_name(h) for h in hubs[:3])
+		sim.__dict__.setdefault("player_messages", []).append(
+			f"No free cargo ship for {names}: form a cargo task force, or requisition a merchant ship in a port window.")
+
+	def _rail_gateway(self, hub_id, hubs):
+		"""The port hub on hub_id's railway a ship can bring its supply to, when no hub with spare
+		lies on that railway (the nearest by rail); None if a train can already serve it."""
+		navy = self._navy()
+		stock = self._available_hub_stockpiles_for_planning()
+		if any(h != hub_id and stock.get(h, 0) > 0 and self._rail_path_exists(h, hub_id) for h in hubs):
+			return None
+		ports = [h for h in hubs if h != hub_id and navy.is_port(h) and self._rail_path_exists(h, hub_id)]
+		if not ports:
+			return None
+		return min(ports, key=lambda h: (self._distance_hops(h, hub_id), h))
+
+	def chained_hub_needs(self):
+		"""hub_needs, with the need of every hub no train can fill (its railway holds no spare)
+		added to the port on its railway, plus the buffer the port keeps before it gives: a ship
+		brings it there and a train carries it on (Porto Alegre -> Rio Grande -> Bage)."""
+		needs = dict(self.hub_needs())
+		hubs = list(self.logistics_hubs)
+		passed = set()
+		for hub_id in sorted(needs):
+			if needs[hub_id] <= 0:
+				continue
+			gateway = self._rail_gateway(hub_id, hubs)
+			if gateway is None or gateway not in needs:
+				continue
+			needs[gateway] += needs[hub_id]
+			passed.add(gateway)
+		for gateway in passed:
+			province = self._get_province_object(gateway)
+			held = self._province_suply_value(province) if province is not None else 0
+			needs[gateway] += max(0, self.source_surplus_buffer - held)
+		self.chained_gateways = sorted(passed)
+		return needs
+
 	def _plan_ship_refills(self, available_trains=None):
 		"""After the trains: hubs on the water that still need supply get it from the own port
 		with spare that is quickest to reach. A free train that can make the trip by rail takes it;
@@ -219,12 +279,14 @@ class ShipLogisticsMixin:
 			return 0
 		trains = available_trains if available_trains is not None else []
 		tfs = self._available_cargo_tfs()
-		needs = self.hub_needs()
+		needs = self.chained_hub_needs()
 		order = sorted((h for h, need in needs.items() if need > 0 and navy.is_port(h)),
 					   key=lambda h: (self.priority_rank("province", h), -needs[h]))
 		# What the hubs on the water still want once every free cargo ship has sailed: an AI navy
 		# short of shipping requisitions merchant ships (navyCommand.ai_requisition).
 		self.ship_shortfall = sum(needs[h] for h in order)
+		if not tfs and self.ship_shortfall > 0:
+			self._warn_no_shipping(order)
 		if not tfs and not trains:
 			return 0
 		spare = self._ports_with_spare("supply")
@@ -311,6 +373,37 @@ class ShipLogisticsMixin:
 		for assignment in self._ship_orders():
 			if self._assignment_is_open(assignment):
 				self._execute_single_ship_assignment_tick(assignment)
+		self._land_leftover_cargo()
+
+	def _land_leftover_cargo(self):
+		"""An automatic cargo task force lying in a home port with no order lands what is
+		left in its holds (a voyage that failed): supply, ammo and weapons go into the port,
+		so the ship is free for the next order."""
+		navy = self._navy()
+		if navy is None:
+			return
+		for tf in self.cargo_task_forces():
+			if not getattr(tf, "automatic", True) or tf.route or tf.cargo_mode:
+				continue
+			if tf.status not in naval.IN_PORT or navy.port_standing(tf.nation, tf.location) != naval.HOME:
+				continue
+			if self.ship_order_of(tf.id) is not None:
+				continue
+			province = self._get_province_object(tf.location)
+			if province is None:
+				continue
+			budget = navy.handling_tons(tf)
+			for what in ("ammo", "supply"):
+				held = navy.cargo_points(tf, what)
+				if held <= 0 or budget <= 0:
+					continue
+				points, used = navy.unload_cargo(tf, what, held, budget)
+				if what == "ammo":
+					province.add_ammo(points)
+				else:
+					province.add_suply(points)
+				budget -= used
+			self._tf_stow_leftover_equipment(tf, province)
 
 	def _fail_ship_order(self, assignment, reason):
 		assignment["status"] = "failed"
@@ -322,6 +415,8 @@ class ShipLogisticsMixin:
 		navy = self._navy()
 		if tf.route and tf.route[-1] == port:
 			return True
+		if navy.in_battle(tf):
+			return True                          # it sails on once the battle is over
 		if not navy.order_move(tf.id, port):
 			self._fail_ship_order(assignment, navy.refusal or "no-way-by-water")
 			return False
@@ -355,6 +450,10 @@ class ShipLogisticsMixin:
 				self._fail_ship_order(assignment, "source-missing")
 				return
 			moved = 0
+			self._tf_stow_leftover_equipment(tf, province)
+			used, pieces = self._tf_load_equipment(tf, province, assignment, budget)
+			budget -= used
+			moved += pieces
 			for what, target_key, done_key in (("ammo", "ammo_target", "ammo_loaded"),
 											   ("supply", "target_amount", "loaded_amount")):
 				want = assignment[target_key] - assignment[done_key]
@@ -370,17 +469,20 @@ class ShipLogisticsMixin:
 				budget -= used
 				moved += points
 			left = (assignment["target_amount"] - assignment["loaded_amount"]
-					+ assignment["ammo_target"] - assignment["ammo_loaded"])
+					+ assignment["ammo_target"] - assignment["ammo_loaded"]
+					+ sum((assignment.get("equipment_target") or {}).values()))
 			if left > 0 and moved <= 0:
 				assignment["wait_hours"] = assignment.get("wait_hours", 0) + 1
 				if assignment["wait_hours"] < SHIP_WAIT_HOURS:
 					return
-				if assignment["loaded_amount"] + assignment["ammo_loaded"] <= 0:
+				if (assignment["loaded_amount"] + assignment["ammo_loaded"] <= 0
+						and not any((assignment.get("equipment_loaded") or {}).values())):
 					self._fail_ship_order(assignment, "nothing-to-load")
 					return
 				left = 0                         # go with what it has
 				assignment["target_amount"] = assignment["loaded_amount"]
 				assignment["ammo_target"] = assignment["ammo_loaded"]
+				assignment["equipment_target"] = {}
 			if left > 0:
 				return
 			assignment["phase"] = phase = "to_destination"
@@ -398,6 +500,7 @@ class ShipLogisticsMixin:
 				self._fail_ship_order(assignment, "destination-missing")
 				return
 			budget = navy.handling_tons(tf)
+			self._tf_unload_equipment(tf, province, assignment)     # into the port's stores
 			for what, done_key in (("ammo", "ammo_delivered"), ("supply", "delivered_amount")):
 				if budget <= 0:
 					break

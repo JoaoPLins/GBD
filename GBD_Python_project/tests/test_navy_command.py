@@ -114,6 +114,21 @@ def test_with_the_navy_ours_appointments_are_cheap(sim):
     assert new == 4 and cost == command.PROMOTE_IP_PER_RANK * 5 and not can  # 25 IP: too dear for 10
 
 
+def test_merchant_ships_get_no_naval_captain_until_requisitioned(sim):
+    nv = sim.navy
+    command_navy(sim)
+    me = player(sim)
+    me.action_points, me.influence_points = 5, 500
+    merchant = next(s for s in nv.ships.values() if s.nation == "URU" and s.civilian)
+    officer = sim.people_manager.get_person(nv.ships["S2"].captain_id)
+    officer.navy_rank = 5
+    assert nv.captain_candidates(merchant) == []
+    ok, _ = nv.appoint_captain(merchant.id, officer.id, by=me)
+    assert not ok and merchant.captain_id != officer.id
+    merchant.civilian = False                          # as requisition() leaves it
+    assert officer in nv.captain_candidates(merchant)
+
+
 def test_putting_our_own_admiral_at_the_head_gives_us_the_navy(sim):
     nv = sim.navy
     me = player(sim)
@@ -232,6 +247,33 @@ def test_the_naval_academy_takes_young_men_of_the_ports_and_commissions_them_at_
     nv.academy_tick()
     assert cadet.navy_rank == 0 and cadet.title == "Lieutenant" and cadet.Unit == ""
     assert nv._recruit(cadet.nation, [1]) is cadet          # first in line for a post
+
+
+def test_a_newborn_has_a_naval_skill(sim):
+    child = quiet(sim.people_manager.born_new_person_, 1, "URU", 1)
+    assert child.skill_navy == people_module.naval_skill(child) and 0 <= child.skill_navy <= 100
+
+
+def test_naval_cadets_learn_seamanship_and_politics_every_month(sim):
+    nv = sim.navy
+    cadet = next(p for p in sim.people_manager.people_list[1:] if p is not None and nv.is_naval_cadet(p))
+    cadet.age = command.CADET_AGE
+    cadet.skill_navy, cadet.skill_politics = 20, 20
+    civilian = next(p for p in sim.people_manager.people_list[1:]
+                    if p is not None and p.type == 1 and not p.job and p.age >= 18)
+    before = civilian.skill_navy
+    months = 24
+    for month in range(months):
+        sim.current_month = month % 12 + 1
+        sim.current_year = 1904 + month // 12
+        nv.academy_tick()
+    low, high = command.CADET_NAVY_GAIN
+    assert 20 + low * months < cadet.skill_navy < 20 + high * months        # every month, more on some
+    assert 20 < cadet.skill_politics < 20 + months
+    assert civilian.skill_navy == before                                     # only the academy teaches it
+    cadet.skill_navy = 100
+    nv.academy_tick()
+    assert cadet.skill_navy == 100
 
 
 def test_a_civilian_can_buy_a_naval_commission(sim):
@@ -445,3 +487,21 @@ def test_an_ai_navy_short_of_shipping_requisitions_a_steamer(sim):
     quiet(nv.ai_requisition)
     taken = [s for s in nv.ships.values() if s.id.startswith("M") and s.nation == "URU" and not s.civilian]
     assert len(taken) == 1 and not taken[0].issailboat and taken[0].captain_id
+
+
+def test_the_navy_ministry_names_a_new_chief(sim):
+    navy_ = sim.navy
+    hq = navy_.chief_hq("URU")
+    old = hq.admiral_id
+    assert navy_.admiral_candidates(hq) == []                  # nobody else is a Commodore
+    politics = sim.politics
+    quiet(politics.appoint_minister, "URU", "navy",
+          politics.best_minister("URU", "navy", faction=player(sim).faction))
+    assert navy_.player_holds_navy_ministry()
+    pick = navy_.admiral_candidates(hq)[0]
+    assert pick.navy_rank < command.CHIEF_RANK
+    player(sim).action_points = 3
+    ok, text = quiet(navy_.appoint_admiral, hq.id, pick.id, by=player(sim))
+    assert ok, text
+    assert hq.admiral_id == pick.id != old and pick.navy_rank == command.CHIEF_RANK
+    assert navy_.navy_chief("URU") is pick

@@ -1,0 +1,40 @@
+{
+  "_comment": "Brazil's states as fiefs (statePolitics.py). Every province of the state except its capital is a fief held by a family: its head (the coronel) leads its militia and names its deputy. The capital is the state government's and its president names its seats. regions: the province ids of each region (a regional boss per party is the other lords' liege); federalist: the share of the region's families that are Federalist. governor and leaders: people made at the start (party and faction ids from politics.json; personality 1 aggressive, 2 defensive, 3 balanced, 4 opportunist). Rolled on the state's own seed.",
+  "RGS": {
+    "seed": "state-RGS-1904",
+    "assembly": "Assembleia dos Representantes",
+    "capital_seats": 4,
+    "governing_party": 6,
+    "opposition_party": 7,
+    "term_ends": [1908, 1],
+    "term_years": 5,
+    "governor": {"name": "Antônio Augusto", "family": "Borges de Medeiros", "born": 1863, "month": 11, "home": 52,
+                 "party": 6, "faction": 11, "influence": 90, "loyalty": 80, "type": 3, "personality": 2,
+                 "bio": "President of the state since 1898, heir of Júlio de Castilhos' positivist constitution: the Assembly only votes the budget, and the president rules."},
+    "leaders": [
+      {"name": "José Gomes", "family": "Pinheiro Machado", "born": 1851, "month": 5, "home": 50, "party": 6, "faction": 12,
+       "influence": 85, "loyalty": 70, "type": 3, "personality": 4,
+       "bio": "Senator in Rio de Janeiro and the PRR's voice in federal politics; a general of the 1893 war."},
+      {"name": "João Nunes da Silva", "family": "Tavares", "born": 1818, "month": 3, "home": 29, "party": 7, "faction": 13,
+       "influence": 75, "loyalty": 40, "type": 1, "personality": 1,
+       "bio": "Joca Tavares, the old general of the Federalists in 1893, still the first name of the maragatos of Bagé."},
+      {"name": "Rafael", "family": "Cabeda", "born": 1856, "month": 8, "home": 31, "party": 7, "faction": 13,
+       "influence": 60, "loyalty": 35, "type": 3, "personality": 3,
+       "bio": "A Federalist leader of Santana do Livramento, on the Uruguayan border, close to the Blancos across it."}
+    ],
+    "family_wealth": 1500,
+    "tension": 25,
+    "_border": "borderWar.py: while the rising of rebel_party in war_nation lasts, lords of the friends party help it from the fiefs near the border.",
+    "border": {"war_nation": "URU", "rebel_party": 2, "friends": 7},
+    "_rising": "stateCrisis.py: past threshold tension the opposition (party) may rise as tag, raising rising_rate of a rebel province's supporters.",
+    "rising": {"party": 7, "tag": "MAR", "name": "Maragatos", "threshold": 70, "rising_rate": 0.03},
+    "regions": {
+      "Campanha": {"provinces": [29, 30, 31, 32, 33, 34, 41, 42, 43, 44], "federalist": 0.55},
+      "Sul": {"provinces": [26, 28, 35, 36, 37, 39, 40], "federalist": 0.4},
+      "Centro": {"provinces": [38, 45, 46, 47, 48, 49], "federalist": 0.3},
+      "Missões": {"provinces": [50, 63, 64, 65, 66], "federalist": 0.35},
+      "Serra": {"provinces": [57, 58, 59, 60, 61, 62], "federalist": 0.25},
+      "Litoral": {"provinces": [51, 53, 54, 55, 56], "federalist": 0.2}
+    }
+  }
+}

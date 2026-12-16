@@ -1,9 +1,9 @@
-"""Navy window (N, or "Ship designs" in a port window). Two tabs: Ship designs, the classes of
-each navy and a drawing board to make new ones, after Rule the Waves; and Officers, our navy's
-officers and who leads it (navyOfficers.py).
+"""Navy window (N, or "Ship designs" in a port window). Three tabs: Task forces, our navy's
+task forces (navyTaskForces.py); Ship designs, our navy's classes and a drawing board to make
+new ones, after Rule the Waves; and Officers, our navy's officers and who leads it
+(navyOfficers.py). Other navies' designs, like their officers, are not ours to see.
 
-Left: the designs of the nation shown (ours to edit; another navy's to look at), with the
-ships built to each. Right: the design on the board. Every number has - and + (Shift for
+Left: our designs, with the ships built to each. Right: the design on the board. Every number has - and + (Shift for
 bigger steps): hull, speed, armour, coal, the three batteries (calibre, guns, mounting, rounds a
 gun), torpedo tubes, holds and troop decks. Under them the weights, what is left over, what the
 design gives (horsepower, crew, coal an hour, steaming range, gun ranges) and what is wrong with
@@ -15,6 +15,7 @@ import uiTheme as theme
 import shipDesign as design
 from logisticsWindow import LogisticsWindow, CANCEL_ACCENT, GOOD, WARN, BAD
 from navyOfficers import NavyOfficersMixin
+from navyTaskForces import NavyTaskForcesMixin
 
 TAB_ACCENT = (70, 84, 104)
 TAB_ON = (126, 104, 52)
@@ -37,17 +38,17 @@ FIELDS = [
 ]
 
 
-class ShipDesignWindow(NavyOfficersMixin, LogisticsWindow):
+class ShipDesignWindow(NavyTaskForcesMixin, NavyOfficersMixin, LogisticsWindow):
     def __init__(self, graphics):
         super().__init__(graphics)
-        self.nation = None           # the navy shown
+        self.nation = None           # the navy shown: always ours
         self.draft = None            # the design on the board (a copy until saved)
         self.message = ""
         self.message_ok = True
-        self.tab = "designs"         # or "officers"
+        self.tab = "taskforces"      # "taskforces", "designs" or "officers"
+        self.tf_message = None       # (ok, text) after the last task force action
         self.officer_id = None
         self.officer_message = None
-        self.officer_nation = None   # the navy the Officers tab shows (None: ours)
         self.hq_id = None
         self.commissioning = False
 
@@ -62,9 +63,9 @@ class ShipDesignWindow(NavyOfficersMixin, LogisticsWindow):
         sim = self.simulation()
         return sim._get_root_nation_tag(sim.player_nation) if sim is not None else None
 
-    def open_for(self, nation=None):
+    def open_for(self):
         self.tab = "designs"
-        self.nation = nation or self.nation or self._ours()
+        self.nation = self._ours()
         if not self.open:
             self.toggle()
 
@@ -209,14 +210,13 @@ class ShipDesignWindow(NavyOfficersMixin, LogisticsWindow):
         if not self.open or navy is None:
             self.rect = None
             return
-        if self.nation is None:
-            self.nation = self._ours()
+        self.nation = self._ours()
         screen = self.graphics.screen
         screen_w, screen_h = screen.get_size()
         map_w = screen_w - self.graphics.panel_width
         bar_h = self.graphics.ui_font.get_linesize() + 14
         line_h = self.graphics.ui_font.get_linesize()
-        rect = pygame.Rect(12, bar_h + 30, min(1060, map_w - 24), min(680, screen_h - bar_h - 44))
+        rect = pygame.Rect(16, bar_h + 8, map_w - 32, screen_h - bar_h - 24)  # the size of the other windows
         self.rect = rect
         self._panel(rect)
         title = self.title_font.render("Navy", True, theme.PANEL_HEADER)
@@ -224,7 +224,7 @@ class ShipDesignWindow(NavyOfficersMixin, LogisticsWindow):
         quit_rect = pygame.Rect(rect.right - 74, rect.top + 8, 62, title.get_height() + 4)
         self._button(quit_rect, "Close", self.close, accent=CANCEL_ACCENT)
         x = rect.left + 30 + title.get_width()
-        for key, label in (("designs", "Ship designs"), ("officers", "Officers")):
+        for key, label in (("taskforces", "Task forces"), ("designs", "Ship designs"), ("officers", "Officers")):
             w = self.graphics.ui_font.size(label)[0] + 22
             self._button(pygame.Rect(x, rect.top + 10, w, line_h + 6), label, lambda k=key: setattr(self, "tab", k),
                          accent=TAB_ON if self.tab == key else TAB_ACCENT)
@@ -236,12 +236,9 @@ class ShipDesignWindow(NavyOfficersMixin, LogisticsWindow):
         if self.tab == "officers":
             self._draw_officers_tab(inner)
             return
-        nations = sorted({d.nation for d in navy.designs.values()} | {self._ours()})
-        for tag in nations:
-            w = self.graphics.ui_font.size(tag)[0] + 22
-            self._button(pygame.Rect(x, rect.top + 10, w, line_h + 6), tag,
-                         lambda t=tag: setattr(self, "nation", t), accent=TAB_ON if tag == self.nation else TAB_ACCENT)
-            x += w + 6
+        if self.tab == "taskforces":
+            self._draw_task_forces_tab(inner)
+            return
 
         left_w = int(inner.width * 0.30)
         self._draw_list(pygame.Rect(inner.left, inner.top, left_w, inner.height), navy)

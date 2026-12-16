@@ -98,6 +98,8 @@ def test_player_meddling_angers_the_hq_commander(sim):
     player = sim.people_manager.get_person(1)
     player.action_points = 50
     player.influence_points = 200
+    assert not sim.relieve_commander(commanded_unit_under(sim, hq).id, by=player)[0]   # the Interior's men
+    quiet(sim.politics.give_player_ministry, "interior")
     leader.opinion_modifiers.pop(player.id, None)
     unit = commanded_unit_under(sim, hq)
     ok, text = quiet(sim.relieve_commander, unit.id, by=player)

@@ -58,6 +58,7 @@ OUTSIDE_OPINION = -15        # what each navy-faction member thinks of the playe
 PROMOTE_IP_PER_RANK = 5      # a promotion costs this x the new rank (+1) in influence...
 OUTSIDE_PROMOTE_FACTOR = 4   # ...four times that while the navy isn't ours
 CHIEF_RANK = 4               # a navy's chief is at least a Commodore
+MINISTRY_CHIEF_RANK = 2      # the Navy ministry may name a Commander chief (promoted Commodore)
 APPOINTED_OPINION = 10
 RELIEVED_OPINION = -20
 MEDDLE_REASON = "Meddled in the navy"
@@ -66,6 +67,8 @@ NAVAL_CADET_SHARE = 0.3     # of the young officer class of a port province who 
 CADET_AGE = 14
 ADULT_AGE = 18
 CADET_TITLE = "Naval cadet"
+CADET_NAVY_GAIN = (1, 2)    # naval skill a cadet gains a month: 1, or 2 on a good month (half the months)
+CADET_POLITICS_CHANCE = 0.4 # and a political point in this share of the months (the wardroom and its patrons)
 NAVY_COMMISSION_IP = 20      # a civilian's commission into the navy (x OUTSIDE_PROMOTE_FACTOR without control)
 COMMISSION_OPINION = -15     # what the naval officers think of someone who bought their way in
 BRIGADE_WEAPON_TYPES = (1, 5)   # rifles and shotguns arm a landing party
@@ -79,6 +82,8 @@ REQUISITION_AP = 1
 REQUISITION_IP_BASE = 5      # + a point per REQUISITION_TONS_PER_IP tons
 REQUISITION_TONS_PER_IP = 100
 REQUISITION_EVERY_DAYS = 7          # an AI navy short of shipping takes a merchant ship at most this often
+PEACE_CHARTERS = 2                  # ... at peace (a charter), at most this many in all
+PEACE_CHARTER_NEED = 4000           # ... and only while the planner wants this much more shipped
 MERCHANT_OFFICER_TYPES = (2, 5)     # engineers and notables: a merchant ship's own master and mates
 
 AI_BOMBARD_HOPS = 14         # the AI shells shores at most this many water steps away
@@ -134,7 +139,23 @@ class NavyCommandMixin:
             return True
         if chief.id == player.id:
             return True
-        return bool(getattr(player, "faction", 0)) and chief.faction == player.faction
+        if bool(getattr(player, "faction", 0)) and chief.faction == player.faction:
+            return True
+        politics = self._politics()
+        if (politics is not None and hasattr(politics, "politics_of")
+                and politics.politics_of(politics.country_of(getattr(sim, "player_nation", None))) is None
+                and not (hasattr(sim, "feudal_player") and sim.feudal_player())):
+            return True          # no government above the player (Brazil): the navy is theirs too
+        return self.player_holds_navy_ministry()
+
+    def player_holds_navy_ministry(self):
+        """Does the player's faction hold the Navy ministry (government.py)? Only where the nation
+        has a cabinet: elsewhere the chief alone decides."""
+        politics = self._politics()
+        tag = getattr(self.sim, "player_nation", None)
+        if politics is None or not hasattr(politics, "has_government") or not politics.has_government(tag):
+            return False
+        return politics.player_holds("navy", tag)
 
     def ai_runs(self, nation):
         """Is this nation's navy run by the AI (anyone's but the player's, or the player's while
@@ -144,9 +165,17 @@ class NavyCommandMixin:
         return not self.player_controls_navy(nation)
 
     def player_commands(self, thing):
-        return (thing is not None and thing.nation == self.sim.player_nation
-                and not getattr(thing, "civilian", False)
-                and self.player_controls_navy(thing.nation))
+        if thing is None or getattr(thing, "civilian", False) or getattr(thing, "mission", None) == "trade":
+            return False                                              # a merchant sails for its owner
+        if hasattr(self.sim, "state_navy_commands") and self.sim.state_navy_commands(thing):
+            return True          # a family's squadron or the state's flotilla (stateNavy.py)
+        return thing.nation == self.sim.player_nation and self.player_controls_navy(thing.nation)
+
+    def ai_runs_thing(self, thing):
+        """ai_runs for one ship or task force: a family's squadron isn't the AI's."""
+        if hasattr(self.sim, "state_navy_commands") and self.sim.state_navy_commands(thing):
+            return False
+        return self.ai_runs(thing.nation)
 
     def player_command_side(self, battle):
         """The player's side of a battle, if they command their ships there."""
@@ -162,9 +191,11 @@ class NavyCommandMixin:
         faction = politics.faction_name(chief.faction) if politics is not None else "-"
         name = self.person_name(chief.id)
         if self.player_controls_navy(tag):
+            if chief.faction != getattr(self.sim.people_manager.get_player(), "faction", 0) and self.player_holds_navy_ministry():
+                return True, f"The navy answers to your Navy ministry: {name} ({faction}) leads it."
             return True, f"The navy answers to you: {name} ({faction}) leads it."
         return False, (f"{name} ({faction}) leads the navy: its ships fight the war on their own. "
-                       f"Put one of your faction at its head to command them.")
+                       f"Put one of your faction at its head, or win the Navy ministry, to command them.")
 
     # --- Officers ------------------------------------------------------------------------------
 
@@ -272,17 +303,30 @@ class NavyCommandMixin:
         return True, f"{self.person_name(person.id)} is promoted.{self._backlash_note(angry)}"
 
     def captain_candidates(self, ship):
-        """Naval officers of its nation who could take the ship: ranked high enough, not at sea elsewhere."""
+        """Naval officers of its nation who could take the ship: ranked high enough, not at sea elsewhere.
+        Merchant ships have their own masters: the navy puts a captain aboard only by requisitioning them."""
+        if getattr(ship, "civilian", False):
+            return []
         needed = captain_rank(ship.crew)
         return [p for rank, people in self.naval_officers(ship.nation) if rank is not None for p in people
                 if p.id != ship.captain_id and int(getattr(p, "navy_rank", 0) or 0) >= needed
                 and p.Personality != 0 and self._free_to_move(p, ship.location)]
 
     def admiral_candidates(self, hq):
-        needed = CHIEF_RANK if self.chief_hq(hq.nation) is hq else CHIEF_RANK - 1
+        needed = self.admiral_rank_needed(hq)
         return [p for rank, people in self.naval_officers(hq.nation) if rank is not None for p in people
                 if p.id != hq.admiral_id and int(getattr(p, "navy_rank", 0) or 0) >= needed
                 and p.Personality != 0 and self._free_to_move(p, None)]
+
+    def admiral_rank_needed(self, hq):
+        """The naval rank that can lead the HQ. The chief's HQ needs a Commodore, but the Navy
+        ministry names a chief from Commanders up and promotes them (MINISTRY_CHIEF_RANK)."""
+        if self.chief_hq(hq.nation) is not hq:
+            return CHIEF_RANK - 1
+        if self._root(hq.nation) == self._root(getattr(self.sim, "player_nation", None)) \
+                and self.player_holds_navy_ministry():
+            return MINISTRY_CHIEF_RANK
+        return CHIEF_RANK
 
     def _free_to_move(self, person, port):
         """Not aboard a ship at sea or in a battle (a captain in port elsewhere can be sent for), nor
@@ -327,6 +371,11 @@ class NavyCommandMixin:
         kind, place = target
         current = self._person(place.captain_id if kind == "captain" else place.admiral_id)
         politics = self._politics()
+        navy_faction = self.navy_faction(getattr(self.sim, "player_nation", None))
+        # Ousting the navy's own chief (a Marina man) offends the Marina even from the ministry.
+        ousts_chief = (by is not None and kind == "admiral" and current is not None and navy_faction is not None
+                       and self.chief_hq(place.nation) is place and current.faction == navy_faction.id
+                       and getattr(by, "faction", 0) != navy_faction.id)
         with self.sim.state_lock:
             if by is not None:
                 by.action_points -= ap
@@ -335,6 +384,10 @@ class NavyCommandMixin:
             self._unpost(person)
             if current is not None:
                 self._unpost(current)
+            promoted = (kind == "admiral" and self.chief_hq(place.nation) is place
+                        and int(getattr(person, "navy_rank", 0) or 0) < CHIEF_RANK)
+            if promoted:
+                person.navy_rank = CHIEF_RANK          # the ministry names its chief a Commodore
             self._put(person, kind, place)
             if current is not None:
                 if old[0] is not None:
@@ -345,9 +398,11 @@ class NavyCommandMixin:
                 politics.add_opinion_modifier(person, by.id, "Gave me a command", APPOINTED_OPINION, months=12)
                 if current is not None:
                     politics.add_opinion_modifier(current, by.id, "Relieved me of command", RELIEVED_OPINION, months=12)
-            angry = self._navy_backlash(by) if by is not None else 0
+            angry = self._navy_backlash(by, force=ousts_chief) if by is not None else 0
         where = f"the {place.name}"
         text = f"{self.person_name(person.id)} takes command of {where}."
+        if promoted:
+            text = f"Promoted {rank_name(CHIEF_RANK)}, " + text
         if current is not None:
             text += f" {self.person_name(current.id)} " + (
                 f"goes to {self._post_label(current)}." if old[0] is not None else "goes ashore.")
@@ -391,9 +446,10 @@ class NavyCommandMixin:
         person.give_job(NAVY_JOB)
         person.title = rank_name(int(getattr(person, "navy_rank", 0) or 0))
 
-    def _navy_backlash(self, by):
-        """Meddling in a navy that isn't ours: its faction resents it. Returns how many."""
-        if by is None or getattr(by, "Personality", 0) != 0 or self.player_controls_navy():
+    def _navy_backlash(self, by, force=False):
+        """Meddling in a navy that isn't ours (or, force, ousting its own chief): its faction
+        resents it. Returns how many."""
+        if by is None or getattr(by, "Personality", 0) != 0 or (self.player_controls_navy() and not force):
             return 0
         politics = self._politics()
         faction = self.navy_faction(getattr(self.sim, "player_nation", None))
@@ -560,7 +616,7 @@ class NavyCommandMixin:
         armed = {self._root(s.nation) for s in self.ships.values() if s.status != INTERNED}
         busy = set()
         for tf in sorted(self.task_forces.values(), key=lambda t: t.number):
-            if (tf.mission != "bombard" or not self.ai_runs(tf.nation) or getattr(tf, "bombard_target", None)
+            if (tf.mission != "bombard" or not self.ai_runs_thing(tf) or getattr(tf, "bombard_target", None)
                     or tf.route or (getattr(self, "in_battle", None) and self.in_battle(tf))):
                 continue
             if tf.status not in IN_PORT:
@@ -575,7 +631,7 @@ class NavyCommandMixin:
         groups = {}
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
             root = self._root(ship.nation)
-            if (not self.ai_runs(ship.nation) or ship.tf_id or ship.status != DOCKED or ship.guns <= 0
+            if (not self.ai_runs_thing(ship) or ship.tf_id or ship.status != DOCKED or ship.guns <= 0
                     or not _navy().is_warship(ship)
                     or not ship.can_sail() or self.port_standing(ship.nation, ship.location) != HOME
                     or not all(b.get("shells", 0) > 0 for b in ship.batteries if b["count"])):
@@ -645,6 +701,7 @@ class NavyPeopleMixin:
             if person is None or not getattr(person, "alive", False) or person.Personality == 0:
                 continue
             if self.is_naval_cadet(person):
+                self._train_cadet(person)
                 if person.age >= ADULT_AGE:
                     person.navy_rank = 0
                     person.title = rank_name(0)
@@ -660,6 +717,16 @@ class NavyPeopleMixin:
                 person.navy_rank = None
                 person.title = CADET_TITLE
                 person.Unit = ""
+
+    def _train_cadet(self, person):
+        """A month at the academy: naval skill, and some politics. Rolled on the cadet's own seed
+        for the month, so it takes nothing from the game's random numbers."""
+        sim = self.sim
+        roll = random.Random(f"cadet-{person.id}-{getattr(sim, 'current_year', 0)}-{getattr(sim, 'current_month', 0)}")
+        low, high = CADET_NAVY_GAIN
+        person.skill_navy = min(100, int(person.skill_navy) + (high if roll.random() < 0.5 else low))
+        if roll.random() < CADET_POLITICS_CHANCE:
+            person.skill_politics = min(100, int(person.skill_politics) + 1)
 
     @staticmethod
     def is_naval_cadet(person):
@@ -855,7 +922,7 @@ class NavyPeopleMixin:
 
     def ai_land_crews(self):
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
-            if not self.ai_runs(ship.nation):
+            if not self.ai_runs_thing(ship):
                 continue
             why = self.land_reason(ship)
             if why is None or (self.tf_of(ship) and getattr(self, "in_battle", None) and self.in_battle(self.tf_of(ship))):
@@ -890,6 +957,8 @@ class NavyPeopleMixin:
             return False, "Not a merchant ship."
         if by is not None and self._root(ship.nation) != self._root(by.nation):
             return False, "Only our own merchant ships."
+        if by is not None and getattr(by, "Personality", None) == 0 and not self.player_controls_navy(ship.nation):
+            return False, "The navy isn't ours: hold the Navy ministry or put one of your faction at its head."
         if ship.status not in IN_PORT or self.port_standing(ship.nation, ship.location) != HOME:
             return False, f"The {ship.name} must lie in one of our ports."
         ap, ip = self.requisition_cost(ship, by)
@@ -937,22 +1006,30 @@ class NavyPeopleMixin:
 
     def ai_requisition(self):
         """An AI navy whose supply planner wanted more shipping than it had takes a merchant ship
-        (a steamer before a sailing ship, the biggest first), at most once a week."""
+        (a steamer before a sailing ship, the biggest first), at most once a week; at peace only
+        while it wants more than a ship's load, and at most PEACE_CHARTERS in all."""
         sim = self.sim
         day = getattr(sim, "current_day", 0)
         if day % REQUISITION_EVERY_DAYS:
             return
         for root in sorted({self._root(s.nation) for s in self.ships.values() if s.civilian}):
-            if not self.ai_runs(root) or not self._war_roots(root):
+            if not self.ai_runs(root):
                 continue
             manager = sim._get_logistics_manager(root) if hasattr(sim, "_get_logistics_manager") else None
             if manager is None or getattr(manager, "ship_shortfall", 0) <= 0:
                 continue
+            at_war = bool(self._war_roots(root))
+            if not at_war:
+                charters = self.__dict__.setdefault("peace_charters", {})
+                if charters.get(root, 0) >= PEACE_CHARTERS or manager.ship_shortfall < PEACE_CHARTER_NEED:
+                    continue
             pool = [s for s in self.merchant_ships(root) if self.can_requisition(s)[0] and s.kind == "cargo_ship"]
             if not pool:
                 continue
             ship = min(pool, key=lambda s: (s.issailboat, -s.cargocapacity, s.id))
             self.requisition(ship.id)
+            if not at_war:
+                charters[root] = charters.get(root, 0) + 1
 
     def can_land(self, ship, where=None):
         """(ok, why not) for landing the ship's crew as a naval brigade: in its port, or (where) on a

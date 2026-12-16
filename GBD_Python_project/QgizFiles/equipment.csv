@@ -3,3 +3,13 @@ id,country_prod,name,type,dd,ad,image,year
 2,URU,Canet 75mm,3,4,10,/art/placeholder.png,1896
 3,URU,Remington Rolling Block,1,2,0,/art/placeholder.png,1850
 4,URU,old Pistol,4,1,0,/art/placeholder.png,1850
+5,GER,Mauser Model 1893,1,5,0,/art/placeholder.png,1893
+6,GER,Krupp 75mm Model 1903,3,4,11,/art/placeholder.png,1903
+7,GBR,Maxim gun,2,6,0,/art/placeholder.png,1889
+8,GBR,Lee-Metford rifle,1,5,0,/art/placeholder.png,1888
+9,FRA,Lebel Model 1886,1,4,0,/art/placeholder.png,1886
+10,FRA,Canet 75mm Model 1897,3,4,10,/art/placeholder.png,1897
+11,USA,Winchester Model 1895,1,4,0,/art/placeholder.png,1895
+12,BEL,FN Mauser Model 1889,1,4,0,/art/placeholder.png,1891
+13,ITA,Carcano Model 1891,1,4,0,/art/placeholder.png,1892
+14,ARG,Mauser Model 1891 (Argentino),1,5,0,/art/placeholder.png,1891

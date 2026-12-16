@@ -191,6 +191,8 @@ class WarPlanner(Saveable):
             return True
         if getattr(unit, "status", None) == BROKEN_STATUS:
             return True
+        if getattr(sim, "sea_move_of", None) and sim.sea_move_of(unit.id) is not None:
+            return True                                   # going by sea (troopMoves)
         return any(e and e[0] == unit.id for e in sim.mobilization_queue)
 
     def ready(self, unit):
@@ -350,6 +352,9 @@ class WarPlanner(Saveable):
 
     def _order(self, unit, want, avoid_enemy=False):
         if unit.location == want or self.destination(unit) == want:
+            return False
+        heeded = getattr(self.sim, "ai_order_heeded", None)      # commanderSchemes: commanders may stall
+        if heeded is not None and not heeded(unit, want):
             return False
         return bool(self.sim.pathing(unit.id, want, avoid_enemy=avoid_enemy))
 

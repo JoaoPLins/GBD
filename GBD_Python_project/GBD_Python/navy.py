@@ -88,8 +88,9 @@ HQ_STAFF = 2                # officers on a naval HQ's staff
 ADULT_AGE = 18
 
 DOCKED, AT_SEA, RAISING_STEAM, SAILING, INTERNED, ANCHORED = 0, 1, 2, 3, 4, 5
+ABROAD = 6                  # a merchant gone beyond the edge of the map to trade (economy.py)
 STATUS_LABELS = {DOCKED: "Docked", AT_SEA: "Idle at sea", RAISING_STEAM: "Raising steam", SAILING: "Sailing",
-                 INTERNED: "Interned", ANCHORED: "At anchor (no berth)"}
+                 INTERNED: "Interned", ANCHORED: "At anchor (no berth)", ABROAD: "Abroad (off the map)"}
 IN_PORT = (DOCKED, ANCHORED)
 STEAM_HOURS = 6             # a docked task force needs this long before it sails
 STEP_MILES = 60             # nautical miles across a water province, about
@@ -123,7 +124,12 @@ MISSIONS = {
                   "text": "Troop ships carrying men to a friendly port, warships as escort."},
     "invasion":  {"label": "Naval invasion", "needs": (TROOP_SHIP,), "warship": True,
                   "text": "Troop ships and warships to land men on a hostile shore."},
+    # A merchant ship on a voyage for its owner (economy.py): never formed by hand, takes no orders,
+    # runs from a fight.
+    "trade":     {"label": "Merchant voyage",
+                  "text": "A merchant ship trading for its owner: to a port, or to the edge of the map and beyond."},
 }
+TRADE = "trade"
 MISSION_ORDER = ("surface", "bombard", "raiding", "cargo", "transport", "invasion")
 
 IDLE_FUEL_SHARE = 0.15      # idle at sea, fires banked: this share of the top-speed coal an hour
@@ -245,6 +251,7 @@ class Ship(Saveable):
         self.captain_id = 0
         self.officers = []                 # person ids
         self.civilian = False              # merchant shipping: not the navy's until requisitioned
+        self.owner_id = 0                  # the person who owns a merchant ship (economy.py; 0: the state)
         self.recruiting = False            # signing on a new crew in port (after a mutiny)
         self.landed_unit = None            # the naval brigade its crew forms ashore (navyCommand.land_crew)
         self.tf_id = None                  # the task force it sails in
@@ -296,7 +303,8 @@ class Ship(Saveable):
         return max(0, self.troopCapacity - self.current_crew - self.troops)
 
     def cargo_room(self):
-        return max(0, self.cargocapacity - self.cargo - self.ammo)
+        """Tons free in the hold: capacity less supply, ammo and weapons (equipmentLogistics)."""
+        return max(0, self.cargocapacity - self.cargo - self.ammo - getattr(self, "weapons_tons", 0))
 
     def can_sail(self):
         return self.current_crew >= self.neededCrew and self.status != INTERNED
@@ -325,7 +333,7 @@ class Ship(Saveable):
                             ("spotEquipment", 1), ("fuelCapacity", 0), ("fuel", 0.0), ("displacement", 0),
                             ("keel", 0.0), ("design_id", None), ("belt", 0.0), ("deck", 0.0), ("turret", 0.0),
                             ("torpedoes", 0), ("fire_control", 1), ("landed_unit", None), ("civilian", False),
-                            ("recruiting", False)):
+                            ("recruiting", False), ("owner_id", 0)):
             if not hasattr(self, name):
                 setattr(self, name, value)
         if not hasattr(self, "size"):
@@ -408,7 +416,8 @@ class NavalHQ(Saveable):
 
 class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin, Saveable):
     SAVE_KIND = "navy"
-    NOT_SAVED = {"_areas": "map area of each province, worked out from the static polygons on demand"}
+    NOT_SAVED = {"_areas": "map area of each province, worked out from the static polygons on demand",
+                 "depth": "static water depths from starting_ships.json, read again on load"}
 
     def save_key(self):
         return "navy"
@@ -434,6 +443,7 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
 
     def after_load(self, ctx=None):
         self._areas = {}
+        self.depth = self.load_depth()      # the data's depths, not the ones an old save kept
         for name, value in (("task_forces", {}), ("next_tf", 1), ("designs", {}), ("next_design", 1), ("last_day", None), ("log", []), ("player_messages", []),
                             ("battles", {}), ("next_battle", 1), ("wrecks", []), ("next_wreck", 1)):
             if not hasattr(self, name):
@@ -441,13 +451,24 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
 
     # --- Loading ---------------------------------------------------------------------------
 
+    @staticmethod
+    def load_depth(data=None, json_path=DEFAULT_SHIPS_JSON):
+        """Water province id -> metres (open sea when missing)."""
+        if data is None:
+            try:
+                with open(json_path, encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except (OSError, ValueError):
+                return {}
+        return {int(k): float(v) for k, v in data.get("depth", {}).items()}
+
     def load(self, json_path=DEFAULT_SHIPS_JSON):
         try:
             with open(json_path, encoding="utf-8") as handle:
                 data = json.load(handle)
         except FileNotFoundError:
             return self
-        self.depth = {int(k): float(v) for k, v in data.get("depth", {}).items()}
+        self.depth = self.load_depth(data)
         for row in data.get("naval_hqs", []):
             hq = NavalHQ(row["id"], row["name"], row["nation"], int(row["location"]))
             self.hqs[hq.id] = hq
@@ -764,6 +785,11 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
                     return True
         return False
 
+    def _basing(self, nation, owner):
+        """Naval basing rights (or an alliance, treaties.py) in the owner's ports."""
+        diplomacy = getattr(self.sim, "diplomacy", None)
+        return diplomacy is not None and hasattr(diplomacy, "has_basing") and diplomacy.has_basing(nation, owner)
+
     def port_standing(self, nation, port):
         """What the port is to the nation's ships: HOME, ALLIED, FOREIGN (a visit in peace),
         NEUTRAL (a neutral port while the nation is at war) or ENEMY."""
@@ -772,7 +798,7 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
             return HOME
         if self.sim.at_war(nation, owner):
             return ENEMY
-        if self._allied(nation, owner):
+        if self._allied(nation, owner) or self._basing(nation, owner):
             return ALLIED
         return NEUTRAL if self._war_of(nation) is not None else FOREIGN
 
@@ -940,10 +966,15 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
         tf = self.task_forces.get(str(tf_id))
         if tf is None:
             return False, "No such task force."
+        if tf.mission == TRADE:
+            return False, f"The {tf.name} is on a merchant voyage: it answers to its owner, not the navy."
         if self.is_water(tf.location):
             return False, f"{tf.name} is at sea: bring it into port to disband it."
         if tf.status != DOCKED:
             return False, f"{tf.name} must lie at a berth to disband ({tf.label().lower()})."
+        if tf.mission == "cargo":
+            for ship in self.tf_ships(tf):
+                ship.player_hold = True          # the automatic cargo service leaves it alone
         self._dissolve(tf, DOCKED)
         return True, f"{tf.name} disbanded at {self.province_name(tf.location)}."
 
@@ -1286,7 +1317,7 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
         groups = {}
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
             root = self._root(ship.nation)
-            if (not self.ai_runs(ship.nation) or ship.civilian or ship.tf_id or ship.status != DOCKED
+            if (not self.ai_runs_thing(ship) or ship.civilian or ship.tf_id or ship.status != DOCKED
                     or not is_warship(ship) or ship.guns <= 0
                     or not ship.can_sail() or self.port_standing(ship.nation, ship.location) != HOME):
                 continue
@@ -1299,10 +1330,12 @@ class NavyManager(NavyCommandMixin, NavyPeopleMixin, SurfaceMixin, BombardMixin,
                 self._tell(nation, f"{tf.name} puts to sea from {self.province_name(port)} to seek out the enemy.")
 
     def ai_form_cargo(self):
-        """The AI puts its free cargo ships lying in its own ports into cargo task forces, so
-        its logistics planner can use them."""
+        """Free cargo ships lying in their own ports go into automatic cargo task forces, so
+        the logistics planner can use them: the AI's always, the player's unless the player
+        disbanded their task force (the ship then waits for the player's orders)."""
         for ship in sorted(self.ships.values(), key=lambda s: s.id):
-            if (ship.kind == CARGO_SHIP and self.ai_runs(ship.nation) and not ship.civilian and not ship.tf_id and ship.status == DOCKED
+            auto = self.ai_runs_thing(ship) or not getattr(ship, "player_hold", False)
+            if (ship.kind == CARGO_SHIP and auto and not ship.civilian and not ship.tf_id and ship.status == DOCKED
                     and self.port_standing(ship.nation, ship.location) == HOME and ship.can_sail()):
                 self.form_task_force([ship.id], "cargo")
 

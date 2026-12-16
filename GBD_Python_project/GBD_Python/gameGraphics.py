@@ -21,6 +21,9 @@ from hqWindow import HQWindow
 from battlePanel import BattlePanel
 from warWindow import WarWindow
 from diplomacyWindow import DiplomacyWindow
+from economyWindow import EconomyWindow
+from juntaWindow import JuntaWindow
+from stateWindow import StateWindow
 from portWindow import PortWindow
 from navalBattleWindow import NavalBattleWindow
 from shipDesigner import ShipDesignWindow
@@ -30,6 +33,8 @@ from unitCreationWindow import UnitCreationWindow
 
 
 NAVY_RIBBON = (40, 84, 176)        # a naval brigade the player doesn't command
+MINISTRY_RIBBONS = {"interior": ("INTERIOR", (52, 112, 64)),   # militia and the Home Army: the Interior's
+                    "war": ("GOVT", (122, 58, 46))}           # the army, while the War ministry isn't ours
 
 class Graphics:
     def __init__(self, game, screen, art_path: str = "Art"):
@@ -74,6 +79,8 @@ class Graphics:
         self._province_logistics_hub_checkbox_rect: Optional[pygame.Rect] = None
         self._province_target_suply_minus_rect: Optional[pygame.Rect] = None
         self._province_target_suply_plus_rect: Optional[pygame.Rect] = None
+        self._province_target_ammo_minus_rect: Optional[pygame.Rect] = None
+        self._province_target_ammo_plus_rect: Optional[pygame.Rect] = None
         self._people_button_rect: Optional[pygame.Rect] = None
         self._train_automatic_button_rect: Optional[pygame.Rect] = None
 
@@ -87,16 +94,23 @@ class Graphics:
         self.panel_width: int = 304
         self.map_mode: str = "political"
         self._map_mode_button_rects: list = []  # (rect, mode key)
+        # Unit filters ("militia", "all", "others"): units the player chose not to see on the map.
+        self.unit_filters: set = set()
+        self._unit_filter_button_rects: list = []  # (rect, filter key)
         
         self.logistics_window = LogisticsWindow(self)
         self.industry_window = IndustryWindow(self)
         self.politics_window = PoliticsWindow(self)
         self.people_window = PeopleWindow(self)
+        self._person_links: list = []
         self.event_window = EventWindow(self)
         self.hq_window = HQWindow(self)
         self.battle_panel = BattlePanel(self)
         self.war_window = WarWindow(self)
         self.diplomacy_window = DiplomacyWindow(self)
+        self.economy_window = EconomyWindow(self)
+        self.junta_window = JuntaWindow(self)
+        self.state_window = StateWindow(self)
         self.port_window = PortWindow(self)
         self.ship_design_window = ShipDesignWindow(self)
         self.naval_battle_window = NavalBattleWindow(self)
@@ -397,6 +411,15 @@ class Graphics:
         # Center the camera on the bounding box center
         self.camera_origin = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0)
         self._base_map_cache_key = None
+
+    def pan_to_province(self, province_id: int) -> None:
+        """Move the view so the province is in the middle of the map area, keeping the zoom."""
+        province = self.game.map.get_province_by_id(province_id)
+        if province is None:
+            return
+        x, y = self._get_province_center(province)
+        # The side panel covers the right of the screen: aim at the middle of what's left.
+        self.camera_origin = (x + self.panel_width * 0.5 / max(self.camera_scale, 0.0001), y)
 
     def center_on_province_id(self, province_id: int) -> None:
         """Center the view on the given province ID."""
@@ -970,7 +993,7 @@ class Graphics:
             f"Nation: {tf.nation}",
             f"{'In port at' if not navy.is_water(tf.location) else 'At sea off'} {place}",
             f"Status: {tf.label()}",
-            f"Commander: {navy.person_name(navy.commander_id(tf))}",
+            ("Commander: ", navy.commander_id(tf), navy.person_name(navy.commander_id(tf))),
             f"Speed {navy.tf_speed(tf):.0f} kn   Draft {navy.tf_draft(tf):g} m",
         ]
         if not navy.is_water(tf.location):
@@ -1042,8 +1065,41 @@ class Graphics:
             lines.append(f"     crew {ship.current_crew}/{ship.crew}  coal {ship.fuel:.0f}/{ship.fuelCapacity}  "
                          f"food {ship.supply}")
         for line in lines:
-            blit_fitted_text(line, y)
+            if isinstance(line, tuple):  # (label, person id, name): the name links to the People window
+                self._draw_person_link(line[0], line[1], line[2], panel_x, y, content_w)
+            else:
+                blit_fitted_text(line, y)
             y += line_h
+
+    # --- Names that open the People window ----------------------------------
+
+    PERSON_LINK_COLOR = (236, 200, 96)
+
+    def _draw_person_link(self, label: str, person_id, name: str, x: int, y: int, max_w: int) -> None:
+        """Draw "label name"; the name is gold, underlined under the mouse, and opens the People window."""
+        font = self.ui_font
+        label_surface = font.render(label, True, theme.PANEL_TEXT)
+        self.screen.blit(label_surface, (x, y))
+        name_x = x + label_surface.get_width()
+        if not person_id:
+            self.screen.blit(font.render(self._fit_text_with_font(font, name, max_w - (name_x - x)), True,
+                                         theme.PANEL_TEXT), (name_x, y))
+            return
+        name_surface = font.render(self._fit_text_with_font(font, name, max_w - (name_x - x)), True,
+                                   self.PERSON_LINK_COLOR)
+        rect = name_surface.get_rect(topleft=(name_x, y))
+        self.screen.blit(name_surface, rect)
+        if rect.collidepoint(pygame.mouse.get_pos()):
+            pygame.draw.line(self.screen, self.PERSON_LINK_COLOR, (rect.left, rect.bottom - 1), (rect.right, rect.bottom - 1))
+        self._person_links.append((rect, person_id))
+
+    def handle_person_link_click(self, sx: int, sy: int) -> bool:
+        """A click on a linked name opens the People window on that person."""
+        for rect, person_id in self._person_links:
+            if rect.collidepoint(sx, sy):
+                self.people_window.show_person(person_id)
+                return True
+        return False
 
     def _get_unit_screen_position(self, unit):
         """Get the screen position of a unit based on its location (province ID)."""
@@ -1225,6 +1281,7 @@ class Graphics:
             12: "Strategic Redeployment",
             13: "Forming Up",
             17: "Bombarding",
+            18: "At sea",
         }
         return labels.get(status_code, f"Status {status_code}")
 
@@ -1456,6 +1513,12 @@ class Graphics:
         """Return True when a click lands on the province target-supply increment button."""
         return self._province_target_suply_plus_rect is not None and self._province_target_suply_plus_rect.collidepoint(sx, sy)
 
+    def is_province_target_ammo_minus_point(self, sx: int, sy: int) -> bool:
+        return self._province_target_ammo_minus_rect is not None and self._province_target_ammo_minus_rect.collidepoint(sx, sy)
+
+    def is_province_target_ammo_plus_point(self, sx: int, sy: int) -> bool:
+        return self._province_target_ammo_plus_rect is not None and self._province_target_ammo_plus_rect.collidepoint(sx, sy)
+
     def _draw_unit_status_panel(self, unit, panel_x: int, start_y: int, content_w: int, screen_h: int) -> int:
         """Draw a combo box dropdown for unit status selection."""
         self._unit_status_dropdown_rects = []
@@ -1623,6 +1686,10 @@ class Graphics:
                 and self._is_player_side_nation(getattr(unit, "nation", None)) \
                 and not sim.navy.player_controls_navy(unit.nation):
             self._draw_navy_ribbon(rect, counter_h)
+        elif sim is not None and getattr(unit, "nation", None) == getattr(sim, "player_nation", None) \
+                and hasattr(sim, "ministry_of_unit") and not sim.player_commands(unit):
+            word, color = MINISTRY_RIBBONS.get(sim.ministry_of_unit(unit), ("GOVT", (122, 58, 46)))
+            self._draw_navy_ribbon(rect, counter_h, word, color)
 
         # Organisation bar along the bottom.
         bar_rect = pygame.Rect(rect.left + pad, rect.bottom - pad - bar_h, rect.width - pad * 2, bar_h)
@@ -1650,14 +1717,15 @@ class Graphics:
             outline = theme.SELECT_GOLD if is_selected else (198, 214, 246)
             pygame.draw.rect(self.screen, outline, rect.inflate(2, 2), 2)
 
-    def _draw_navy_ribbon(self, rect, counter_h) -> None:
-        """A blue ribbon across the top-right corner with the word NAVY."""
+    def _draw_navy_ribbon(self, rect, counter_h, text="NAVY", color=NAVY_RIBBON) -> None:
+        """A ribbon across the top-right corner with a word: NAVY (blue) for the navy's units,
+        INTERIOR or GOVT for units a ministry the player doesn't hold commands."""
         size = max(18, int(counter_h * 0.62))
         ribbon = pygame.Surface((size, size), pygame.SRCALPHA)
         band = max(6, size // 3)
-        pygame.draw.polygon(ribbon, NAVY_RIBBON, [(size - 2 * band, 0), (size - band, 0), (size, band), (size, 2 * band)])
-        font = self._label_font(max(7, band - 2))
-        word = font.render("NAVY", True, (240, 240, 250))
+        pygame.draw.polygon(ribbon, color, [(size - 2 * band, 0), (size - band, 0), (size, band), (size, 2 * band)])
+        font = self._label_font(max(6, band - 2 - max(0, len(text) - 4)))
+        word = font.render(text, True, (240, 240, 250))
         word = pygame.transform.rotate(word, -45)
         centre = (size - band * 0.75, band * 0.75)
         ribbon.blit(word, word.get_rect(center=(int(centre[0]), int(centre[1]))))
@@ -1710,7 +1778,7 @@ class Graphics:
         province_groups: Dict[int, list] = {}
         for army in armies.values():
             for unit in army.get_all_units():
-                if not self._is_unit_visible_to_player(unit):
+                if not self._is_unit_visible_to_player(unit) or self._unit_hidden_by_filter(unit):
                     continue
                 loc = getattr(unit, "location", None)
                 if loc is None:
@@ -1783,7 +1851,8 @@ class Graphics:
         font = self._label_font(18)
         for unit_id in [m[0] for m in list(sim.moviment_list) if m]:
             unit = self._find_unit_by_id(unit_id)
-            if unit is None or not self._is_player_side_nation(getattr(unit, "nation", None)):
+            if (unit is None or not self._is_player_side_nation(getattr(unit, "nation", None))
+                    or self._unit_hidden_by_filter(unit)):
                 continue
             info = sim.route_info(unit_id)
             if info is None:
@@ -1947,7 +2016,7 @@ class Graphics:
             for unit in army.get_all_units():
                 if getattr(unit, "location", None) != province_id:
                     continue
-                if not self._is_unit_visible_to_player(unit):
+                if not self._is_unit_visible_to_player(unit) or self._unit_hidden_by_filter(unit):
                     continue
                 same_province_units.append(unit)
 
@@ -2068,8 +2137,8 @@ class Graphics:
         return scaled
 
     MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-    # Speed keys 1-4 map to these multipliers in game.py.
-    SPEED_STEPS = (1.0, 2.0, 3.0, 5.0)
+    # Speed keys 1-5 map to these multipliers in game.py (5: a day a second, for long voyages and trade).
+    SPEED_STEPS = (1.0, 2.0, 3.0, 5.0, 24.0)
 
     def _draw_top_bar(self, year: int, month: int, day: int, hour: int, speed: float, paused: bool, map_right: int) -> None:
         """Date, speed pips and pause state, in the top-right corner of the map (the window buttons fill the left)."""
@@ -2262,11 +2331,17 @@ class Graphics:
             data_y = panel_y + preview_size + 6
             sim = self.game.simulation
             blit_fitted_text(f"Unit: {unit.id}   Needs a {rank_name(sim.required_rank(unit))}", data_y)
-            blit_fitted_text(f"Leader: {self._unit_leader_name(unit)}", data_y + line_h)
+            self._draw_person_link("Leader: ", getattr(unit, "leader_id", 0) or 0, self._unit_leader_name(unit),
+                                   content_x, data_y + line_h, content_w)
             blit_fitted_text(f"Nation: {unit.nation}", data_y + (line_h * 2))
             blit_fitted_text(f"Prov: {unit.location}", data_y + (line_h * 3))
             blit_fitted_text(f"Home: {getattr(unit, 'home', '-')}", data_y + (line_h * 4))
-            blit_fitted_text(f"Soldiers: {getattr(unit, 'soldiers', 0)}", data_y + (line_h * 5))
+            soldiers_text = f"Soldiers: {getattr(unit, 'soldiers', 0)}"
+            if getattr(sim, "combat", None) is not None and getattr(unit, "type", None) in combat.ARMED_TYPES:
+                unarmed = int(getattr(unit, "soldiers", 0) or 0) - sim.combat.armed_men(unit)
+                if unarmed > 0:
+                    soldiers_text += f"  ({unarmed} UNARMED: logistics bring rifles)"
+            blit_fitted_text(soldiers_text, data_y + (line_h * 5))
             blit_fitted_text(f"Target Size: {getattr(unit, 'targetsize', getattr(unit, 'soldiers', 0))}", data_y + (line_h * 6))
             blit_fitted_text(f"Status: {self._get_status_label(getattr(unit, 'status', 1))}", data_y + (line_h * 7))
             blit_fitted_text(f"Morale: {getattr(unit, 'morale', 100)}", data_y + (line_h * 8))
@@ -2322,6 +2397,8 @@ class Graphics:
         self._province_logistics_hub_checkbox_rect = None
         self._province_target_suply_minus_rect = None
         self._province_target_suply_plus_rect = None
+        self._province_target_ammo_minus_rect = None
+        self._province_target_ammo_plus_rect = None
 
         if not selected_province_id:
             self._people_button_rect = None
@@ -2329,6 +2406,8 @@ class Graphics:
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
+            self._province_target_ammo_minus_rect = None
+            self._province_target_ammo_plus_rect = None
             return
 
         province = self.game.map.get_province_by_id(selected_province_id)
@@ -2337,6 +2416,8 @@ class Graphics:
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
+            self._province_target_ammo_minus_rect = None
+            self._province_target_ammo_plus_rect = None
             return
 
         preview_rect = pygame.Rect(panel_x, panel_y, preview_size, preview_size)
@@ -2365,6 +2446,8 @@ class Graphics:
             self._province_logistics_hub_checkbox_rect = None
             self._province_target_suply_minus_rect = None
             self._province_target_suply_plus_rect = None
+            self._province_target_ammo_minus_rect = None
+            self._province_target_ammo_plus_rect = None
             return
 
         blit_fitted_text(f"Pop: {province_obj.population}", data_y + (line_h * 4))
@@ -2384,27 +2467,33 @@ class Graphics:
         blit_fitted_text(f"Ammo: {province_obj.ammo}", data_y + (line_h * 14))
 
         target_suply = int(getattr(province_obj, "target_suply", 0) or 0)
+        target_ammo = int(getattr(province_obj, "target_ammo", 0) or 0)
         target_label_y = data_y + (line_h * 15)
-        blit_fitted_text(f"Target Suply: {target_suply}", target_label_y)
 
         can_toggle_hub = self.can_toggle_logistic_hub_in_selected_province(province, province_obj)
         hub_checked = bool(getattr(province_obj, "logistic_hub", False))
         checkbox_size = max(14, min(20, line_h + 2))
         target_btn_size = max(18, min(24, line_h + 8))
-        target_btn_y = target_label_y + line_h
+        target_btn_gap = 6
+        target_total_w = (target_btn_size * 2) + target_btn_gap
+        target_btn_x = panel_x + max(0, content_w - target_total_w)
+        row_h = target_btn_size + 4
 
-        if can_toggle_hub:
-            target_btn_gap = 6
-            target_total_w = (target_btn_size * 2) + target_btn_gap
-            target_btn_x = panel_x + max(0, content_w - target_total_w)
-            self._province_target_suply_minus_rect = pygame.Rect(target_btn_x, target_btn_y, target_btn_size, target_btn_size)
-            self._province_target_suply_plus_rect = pygame.Rect(target_btn_x + target_btn_size + target_btn_gap, target_btn_y, target_btn_size, target_btn_size)
-
-            for rect, label in ((self._province_target_suply_minus_rect, "-"), (self._province_target_suply_plus_rect, "+")):
-                theme.draw_button(self.screen, rect, label, self.ui_font)
-        else:
-            self._province_target_suply_minus_rect = None
-            self._province_target_suply_plus_rect = None
+        # One row per target: the label on the left, - and + on the right.
+        rects = {}
+        for i, (key, label) in enumerate((("suply", f"Target Supply: {target_suply:,}"),
+                                          ("ammo", f"Target Ammo: {target_ammo:,}"))):
+            row_y = target_label_y + i * row_h
+            blit_fitted_text(label, row_y + max(0, (target_btn_size - line_h) // 2))
+            if can_toggle_hub:
+                minus = pygame.Rect(target_btn_x, row_y, target_btn_size, target_btn_size)
+                plus = pygame.Rect(target_btn_x + target_btn_size + target_btn_gap, row_y, target_btn_size, target_btn_size)
+                theme.draw_button(self.screen, minus, "-", self.ui_font)
+                theme.draw_button(self.screen, plus, "+", self.ui_font)
+                rects[key] = (minus, plus)
+        self._province_target_suply_minus_rect, self._province_target_suply_plus_rect = rects.get("suply", (None, None))
+        self._province_target_ammo_minus_rect, self._province_target_ammo_plus_rect = rects.get("ammo", (None, None))
+        target_btn_y = target_label_y + 2 * row_h - target_btn_size
 
         checkbox_y = target_btn_y + target_btn_size + 8
 
@@ -2627,6 +2716,7 @@ class Graphics:
         ("terrain", "TER", "Terrain"),
         ("supply", "SUP", "Supply stock"),
         ("population", "POP", "Population"),
+        ("internal", "INT", "Internal"),
     )
 
     def set_map_mode(self, mode: str) -> None:
@@ -2657,7 +2747,130 @@ class Graphics:
             # Square root: otherwise Buenos Aires dwarfs everything and the rest look the same.
             return theme.ramp_color((int(province_obj.population or 0) / most) ** 0.5)
 
+        if self.map_mode == "internal":
+            return self._internal_color(province_obj)
+
         return theme.map_land_color(self._get_province_color(province))
+
+    # --- Internal map mode: who holds the land inside a nation -----------------------
+    # A state of fiefs (Rio Grande do Sul) shows its families, in their party's tint; the state's
+    # capital the president's party; elsewhere the party that controls the province.
+
+    def _party_color(self, party_id):
+        politics = getattr(getattr(self.game, "simulation", None), "politics", None)
+        party = politics.parties.get(int(party_id or 0)) if politics is not None else None
+        return tuple(party.color[:3]) if party is not None and getattr(party, "color", None) else None
+
+    def _family_color(self, family: str, party_id) -> Tuple[int, int, int]:
+        """Each family its own colour, spread round the wheel (golden-ratio steps over the sorted
+        family names, so neighbours rarely match), tinted toward its party's."""
+        import colorsys
+        index = self._family_index().get(str(family), 0)
+        hue = (index * 0.61803398875) % 1.0
+        r, g, b = colorsys.hsv_to_rgb(hue, (0.45, 0.65, 0.55)[index % 3], (0.88, 0.74, 0.62)[(index // 3) % 3])
+        own = (int(r * 255), int(g * 255), int(b * 255))
+        party = self._party_color(party_id)
+        return theme.mix(own, party, 0.25) if party is not None else own
+
+    def _family_index(self) -> dict:
+        sim = getattr(self.game, "simulation", None)
+        names = set()
+        for state in (sim._states().values() if sim is not None and hasattr(sim, "_states") else []):
+            for fief in state["fiefs"].values():
+                lord = sim.people_manager.get_person(fief.get("lord") or 0)
+                if lord is not None:
+                    names.add(str(lord.familyName))
+        key = tuple(sorted(names))
+        if getattr(self, "_family_index_key", None) != key:
+            self._family_index_key = key
+            self._family_index_map = {name: i for i, name in enumerate(key)}
+        return self._family_index_map
+
+    def _internal_fief(self, province_obj):
+        """(state tag, fief or None, lord or None) when the province belongs to a state of fiefs."""
+        sim = getattr(self.game, "simulation", None)
+        if sim is None or province_obj is None or not hasattr(sim, "_states"):
+            return None
+        for tag, state in sorted(sim._states().items()):
+            fief = state["fiefs"].get(str(province_obj.province_id))
+            if fief is not None:
+                return tag, fief, sim.people_manager.get_person(fief.get("lord") or 0)
+            if province_obj.province_id == state.get("capital"):
+                return tag, None, sim.state_governor(tag)
+        return None
+
+    def _internal_color(self, province_obj) -> Tuple[int, int, int]:
+        if province_obj is None:
+            return theme.NO_DATA
+        found = self._internal_fief(province_obj)
+        if found is not None:
+            _, fief, person = found
+            if person is None:
+                return theme.NO_DATA                      # a fief with no lord: vacant
+            if fief is None:                              # the capital: the state government
+                party = self._party_color(person.party)
+                return theme.mix(party, (240, 236, 224), 0.55) if party else theme.NO_DATA
+            return self._family_color(person.familyName, person.party)
+        party = self._party_color(getattr(province_obj, "political_control", 0))
+        return theme.map_land_color(party) if party is not None else theme.NO_DATA
+
+    def _internal_party_rows(self) -> list:
+        """A row for each party controlling provinces outside the states of fiefs, most first."""
+        sim = getattr(self.game, "simulation", None)
+        politics = getattr(sim, "politics", None)
+        if politics is None:
+            return []
+        counts = {}
+        for province in self.game.map.provinceObjects:
+            if province.iswater or self._internal_fief(province) is not None:
+                continue
+            party = int(getattr(province, "political_control", 0) or 0)
+            if party in politics.parties:
+                counts[party] = counts.get(party, 0) + 1
+        rows = []
+        for party_id, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:6]:
+            party = politics.parties[party_id]
+            name = getattr(party, "name", None) or getattr(party, "short", str(party_id))
+            rows.append((theme.map_land_color(self._party_color(party_id)), f"{name} ({n})"))
+        return rows
+
+    def _internal_legend(self) -> list:
+        sim = getattr(self.game, "simulation", None)
+        states = sim._states() if sim is not None and hasattr(sim, "_states") else {}
+        parties = self._internal_party_rows()
+        if not states:
+            return parties or [(None, "The party controlling each province")]
+        tag = sim.player_nation if sim.player_nation in states else sorted(states)[0]
+        state = states[tag]
+        counts = {}
+        for fief in state["fiefs"].values():
+            lord = sim.people_manager.get_person(fief.get("lord") or 0)
+            if lord is not None:
+                key = (lord.familyName, int(lord.party or 0))
+                counts[key] = counts.get(key, 0) + 1
+        families = []
+        player = sim.people_manager.get_player()
+        mine = (player.familyName, int(player.party or 0)) if player is not None and player.nation == tag else None
+        feudal_player = sim.player_nation in states
+        top = sorted(counts.items(), key=lambda kv: (kv[0] != mine, -kv[1], kv[0][0]))[:8 if feudal_player else 4]
+        for (family, party), n in top:
+            politics = getattr(sim, "politics", None)
+            short = getattr(politics.parties.get(party), "short", "") if politics is not None and politics.parties.get(party) else ""
+            label = f"{family} ({short + ', ' if short else ''}{n} fief{'s' if n != 1 else ''})" + \
+                (" - yours" if (family, party) == mine else "")
+            families.append((self._family_color(family, party), label))
+        others = len(counts) - len(top)
+        if others > 0:
+            families.append((None, f"and {others} more families"))
+        governor = sim.state_governor(tag)
+        party = self._party_color(governor.party) if governor is not None else None
+        if party is not None:
+            families.append((theme.mix(party, (240, 236, 224), 0.55), "The state government"))
+        families.append((theme.NO_DATA, "Vacant fief / no data"))
+        state_name = getattr(sim.nation_manager.get_nation(tag), "name", tag)
+        if feudal_player:
+            return families + ([(None, "Elsewhere, the party in control:")] + parties if parties else [])
+        return parties + [(None, f"{state_name}: its families")] + families
 
     def _draw_logistics_hub_markers(self) -> None:
         """Supply mode: a small depot diamond beside the centre of every logistics hub."""
@@ -2691,6 +2904,8 @@ class Graphics:
             ]
         if self.map_mode == "population":
             return [(theme.ramp_color(0.0), "Few people"), (theme.ramp_color(1.0), "Most people")]
+        if self.map_mode == "internal":
+            return self._internal_legend()
         return []
 
     def _draw_map_mode_bar(self) -> None:
@@ -2736,15 +2951,73 @@ class Graphics:
             self.screen.blit(font.render(text, True, theme.PANEL_TEXT), (legend.left + 28, y))
             y += line_h
 
+    # (key, button label): the unit filters, bottom of the map beside the map modes.
+    UNIT_FILTERS = (
+        ("militia", "Hide militia"),
+        ("others", "Hide others"),
+        ("all", "Hide all units"),
+    )
+
+    def toggle_unit_filter(self, key: str) -> None:
+        if key in self.unit_filters:
+            self.unit_filters.discard(key)
+        elif any(k == key for k, _ in self.UNIT_FILTERS):
+            self.unit_filters.add(key)
+
+    def _unit_hidden_by_filter(self, unit) -> bool:
+        """True when the player's unit filters keep this unit off the map: militia, units
+        they don't command (foreign, or the navy's while it isn't theirs), or all of them."""
+        filters = self.unit_filters
+        if not filters:
+            return False
+        if "all" in filters:
+            return True
+        if "militia" in filters and self._get_unit_type_key(unit) == "militia":
+            return True
+        return "others" in filters and not self.player_commands(unit)
+
+    def _draw_unit_filter_bar(self) -> None:
+        """Toggles that hide militia, units not under the player's command, or all units;
+        left of the map mode buttons. A lit button means those units are hidden."""
+        if not self._map_mode_button_rects:
+            return
+        font = self.ui_font
+        first = self._map_mode_button_rects[0][0]
+        btn_h, gap = first.height, 4
+        widths = [font.size(label)[0] + 16 for _, label in self.UNIT_FILTERS]
+        total_w = sum(widths) + gap * (len(widths) - 1) + 12
+        bar = pygame.Rect(first.left - 6 - 8 - total_w, first.top - 6, total_w, btn_h + 12)
+        cache = getattr(self, "_top_bar_panels", None)
+        if cache is None:
+            cache = self._top_bar_panels = {}
+        if bar.size not in cache:
+            cache[bar.size] = theme.make_steel_panel(bar.size)
+        self.screen.blit(cache[bar.size], bar)
+        self._unit_filter_button_rects = []
+        x = bar.left + 6
+        for (key, label), w in zip(self.UNIT_FILTERS, widths):
+            rect = pygame.Rect(x, bar.top + 6, w, btn_h)
+            active = key in self.unit_filters
+            theme.draw_button(self.screen, rect, label, font, accent=(126, 104, 52) if active else None)
+            if active:
+                pygame.draw.rect(self.screen, theme.SELECT_GOLD, rect, 1)
+            self._unit_filter_button_rects.append((rect, key))
+            x += w + gap
+
     def handle_map_mode_click(self, sx: int, sy: int) -> bool:
         """Switch map mode if a mode button was clicked. Returns True if the click was used."""
         for rect, key in self._map_mode_button_rects:
             if rect.collidepoint(sx, sy):
                 self.set_map_mode(key)
                 return True
+        for rect, key in self._unit_filter_button_rects:
+            if rect.collidepoint(sx, sy):
+                self.toggle_unit_filter(key)
+                return True
         return False
 
     def draw(self, debug_draw_connections: Optional[bool] = None):
+        self._person_links = []  # (rect, person id) of linked names drawn this frame (side panel and windows)
         if debug_draw_connections is None:
             debug_draw_connections = self.show_debug_connections
 
@@ -2772,10 +3045,12 @@ class Graphics:
         self.draw_battle_markers()
 
         # Map mode buttons and legend (hidden under the logistics window).
-        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open or self.naval_battle_window.open:
+        if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open or self.naval_battle_window.open or self.economy_window.open or self.junta_window.open or self.state_window.open:
             self._map_mode_button_rects = []
+            self._unit_filter_button_rects = []
         else:
             self._draw_map_mode_bar()
+            self._draw_unit_filter_bar()
 
         # Battle panel on the left while the selected unit is fighting (under the windows).
         self.battle_panel.draw()
@@ -2789,6 +3064,9 @@ class Graphics:
         self.war_window.draw_open_button()
         self.diplomacy_window.draw_open_button()
         self.ship_design_window.draw_open_button()
+        self.economy_window.draw_open_button()
+        self.junta_window.draw_open_button()
+        self.state_window.draw_open_button()
         self.save_menu.draw_open_button()
         self.logistics_window.draw()
         self.industry_window.draw()
@@ -2798,6 +3076,9 @@ class Graphics:
         self.war_window.draw()
         self.diplomacy_window.draw()
         self.ship_design_window.draw()
+        self.economy_window.draw()
+        self.junta_window.draw()
+        self.state_window.draw()
         self.port_window.draw()
         self.naval_battle_window.draw()
 

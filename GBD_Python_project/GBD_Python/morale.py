@@ -188,10 +188,10 @@ class MoraleManager(Saveable):
     def wear_down(self):
         roots = {}
         for war in [w for w in self.sim.wars if w.active]:
-            for side in (war.side_a, war.side_b):
-                root = self._root(side[0])
+            for tag in list(war.side_a) + list(war.side_b):     # allies who joined tire too
+                root = self._root(tag)
                 roots[root] = max(roots.get(root, 0.0), self.weariness_rate(war, root))
-        for root, rate in roots.items():
+        for root, rate in sorted(roots.items()):
             if rate <= 0:
                 continue
             owed = self._weariness.get(root, 0.0) + rate

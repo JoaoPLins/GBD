@@ -826,7 +826,8 @@ def test_war_statistics_add_up(sim):
     window = SimpleNamespace(simulation=lambda: sim)
     ours = WarWindow.side_stats(window, war, ["URU"], ["ARG"])
     theirs = WarWindow.side_stats(window, war, ["ARG"], ["URU"])
-    assert ours["killed"] == sum(bt.killed["a" if bt.tags["a"] == "URU" else "b"] for bt in battles) > 0
+    assert ours["killed"] == sum(bt.killed["a" if bt.tags["a"] == "URU" else "b"] for bt in battles)
+    assert sum(sum(bt.killed.values()) for bt in battles) > 0          # someone fell (who: the dice)
     assert theirs["killed"] + theirs["captured"] == sum(
         bt.side_losses["a" if bt.tags["a"] == "ARG" else "b"] for bt in battles)
     assert ours["won"] == 1 and theirs["won"] == 0
