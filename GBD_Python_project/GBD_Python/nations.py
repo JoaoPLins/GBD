@@ -1,10 +1,17 @@
+from gamePaths import PROJECT_DIR
 import json
 from pathlib import Path
 from typing import List, Dict, Optional, Any
+from savegame import Saveable
 
 
-class Nation:
+class Nation(Saveable):
     """Represents a nation or state in the game."""
+    SAVE_KIND = "nation"
+
+    def save_key(self):
+        return str(self.tag)
+
     
     def __init__(
         self,
@@ -75,9 +82,15 @@ class Nation:
         data.update(self.extra)
         return data
 
+    @property
+    def offmap(self) -> bool:
+        """A foreign power with no land on the map (Britain, France...): ships reach it by
+        leaving the map (economy.py)."""
+        return self.type == "offmap"
+
     def return_capital_id_int(self):
         """Return the capital_id as an integer, or None if not set."""
-        if self.capital_id is not None:
+        if self.capital_id is not None and str(self.capital_id).strip() != "":
             try:
                 return int(self.capital_id)
             except ValueError:
@@ -85,8 +98,13 @@ class Nation:
                 return None
         return None
 
-class NationManager:
+class NationManager(Saveable):
     """Manages loading and accessing nations from JSON data."""
+    SAVE_KIND = "nations"
+
+    def save_key(self):
+        return "nations"
+
     
     def __init__(self):
         """Initialize the nation manager."""
@@ -154,6 +172,10 @@ class NationManager:
     def get_all_nations(self) -> List[Nation]:
         """Get all nations."""
         return list(self.nations.values())
+
+    def get_map_nations(self) -> List[Nation]:
+        """The nations with a place on the map (not the off-map foreign powers)."""
+        return [n for n in self.nations.values() if not n.offmap]
     
     def get_by_type(self, nation_type: str) -> List[Nation]:
         """Get all nations of a specific type."""
@@ -174,7 +196,7 @@ class NationManager:
 if __name__ == "__main__":
     # Create manager and load nations
     manager = NationManager()
-    manager.load_from_json(Path(__file__).resolve().parent.parent / "QgizFiles" / "nations.json")
+    manager.load_from_json(PROJECT_DIR / "QgizFiles" / "nations.json")
     
     # Print all nations
     for nation in manager.get_all_nations():

@@ -10,6 +10,7 @@ from typing import Callable, Optional
 import pygame
 
 import uiTheme as theme
+from ranks import rank_name, required_rank
 
 # (unit type code, label). Codes match Unit.type in units.py.
 UNIT_TYPES = [
@@ -21,6 +22,7 @@ UNIT_TYPES = [
     (7, "Engineers"),
 ]
 DEFAULT_TARGET_SIZE = 100
+MILITIA = 6
 MAX_NAME_LENGTH = 40
 MAX_TARGET_DIGITS = 6
 
@@ -212,7 +214,7 @@ class UnitCreationWindow:
         line_h = font.get_linesize()
         field_h = line_h + 14
 
-        rect = pygame.Rect(0, 0, 560, 360)
+        rect = pygame.Rect(0, 0, 560, 430)
         rect.center = (map_w // 2, screen_h // 2)
         self.rect = rect
 
@@ -265,13 +267,37 @@ class UnitCreationWindow:
         except ValueError:
             target = 0
         starting = min(100, recruits, target)
+        sim = self.game.simulation
+        player = sim.people_manager.get_player()
+        cost = sim.unit_creation_cost(target, self.type_code())
+        have = int(player.influence_points) if player is not None else 0
+        affordable = have >= cost
         hint = f"Starts with {starting:,}, fills to {target:,} while quartered at home."
         hint_surface = font.render(self.graphics._fit_text_with_font(font, hint, rect.right - 40 - label_x), True, theme.PANEL_TEXT_DIM)
         screen.blit(hint_surface, (label_x, target_rect.bottom + 8))
+        cost_text = f"Costs {cost} influence (you have {have})."
+        cost_surface = font.render(cost_text, True, theme.PANEL_TEXT if affordable else ERROR)
+        screen.blit(cost_surface, (label_x, target_rect.bottom + 8 + line_h + 2))
+        rank_text = f"At full size its commander should be a {rank_name(required_rank(max(0, target)))}."
+        rank_surface = font.render(self.graphics._fit_text_with_font(font, rank_text, rect.right - 40 - label_x),
+                                   True, theme.PANEL_TEXT_DIM)
+        screen.blit(rank_surface, (label_x, target_rect.bottom + 8 + 2 * (line_h + 2)))
+        if self.type_code() == MILITIA:
+            # Militia at home are fed by home, a ration per man a day.
+            farms, town, industry, feeds = province_obj.militia_upkeep()
+            eaten = sum(int(getattr(u, "suply_consumption", 0) or 0) for u in self._local_militia(province_obj))
+            food_text = (f"Home feeds about {feeds:,} militia a day (farms {farms:,}, town {town:,}, "
+                         f"industry {industry:,}); local militia eat {eaten:,}. "
+                         f"Food stored: {int(province_obj.food):,}.")
+            color = theme.PANEL_TEXT if feeds - eaten >= target else ERROR
+            for i, line in enumerate(self._wrap(food_text, font, rect.right - 40 - label_x)):
+                surface = font.render(line, True, color)
+                screen.blit(surface, (label_x, target_rect.bottom + 8 + (3 + i) * (line_h + 2)))
 
         create_rect = pygame.Rect(0, 0, 200, field_h + 4)
         create_rect.midbottom = (rect.centerx, rect.bottom - 18)
-        self._button(create_rect, "Create", self.submit, accent=CREATE_ACCENT, enabled=recruits > 0)
+        self._button(create_rect, f"Create ({cost} IP)", self.submit, accent=CREATE_ACCENT,
+                     enabled=recruits > 0 and affordable)
         if self.message:
             message = font.render(self.graphics._fit_text_with_font(font, self.message, rect.width - 40), True, ERROR)
             screen.blit(message, message.get_rect(midbottom=(rect.centerx, create_rect.top - 6)))
@@ -297,6 +323,23 @@ class UnitCreationWindow:
                 items.append((item, self._pick_type(index)))
             self._buttons[:0] = items
         self._buttons.insert(0, (type_rect, self._toggle_dropdown))
+
+    def _local_militia(self, province_obj):
+        sim = self.game.simulation
+        units = (sim._find_unit_by_id(uid) for uid in getattr(province_obj, "units_in_here", []))
+        return [u for u in units if u is not None and u.type == MILITIA and u.location == u.home]
+
+    @staticmethod
+    def _wrap(text, font, width):
+        lines, line = [], ""
+        for word in text.split():
+            candidate = f"{line} {word}".strip()
+            if font.size(candidate)[0] > width and line:
+                lines.append(line)
+                line = word
+            else:
+                line = candidate
+        return lines + [line]
 
     def _flag(self, max_w: int, max_h: int):
         nation = self.game.nation

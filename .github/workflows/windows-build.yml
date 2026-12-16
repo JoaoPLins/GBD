@@ -1,0 +1,51 @@
+# Builds the Windows .exe, checks save and load inside it, and uploads it as a zip.
+# Download: the run's page on GitHub (Actions tab) -> Artifacts -> GunboatDiplomacy-windows.
+name: Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "GBD_Python_project/**"
+      - ".github/workflows/windows-build.yml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: GBD_Python_project
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: pip install pygame shapely pyinstaller
+      - name: Build the .exe
+        run: pyinstaller --noconfirm --clean GunboatDiplomacy.spec
+      - name: Play, save and load in the built .exe
+        run: dist\GunboatDiplomacy\GunboatDiplomacy.exe --check
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist\GunboatDiplomacy -DestinationPath GunboatDiplomacy-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GunboatDiplomacy-windows
+          path: GBD_Python_project/GunboatDiplomacy-windows.zip
+          retention-days: 14
+
+  tests:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: GBD_Python_project
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: pip install pygame shapely pytest
+      - name: Tests
+        run: python -m pytest -q

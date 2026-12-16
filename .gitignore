@@ -7,3 +7,9 @@ __pycache__/
 # Build output
 build/
 dist/
+
+# Debug console output
+debug_log.txt
+
+# Save games
+saves/

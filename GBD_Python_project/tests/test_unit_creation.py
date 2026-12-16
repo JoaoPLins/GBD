@@ -107,3 +107,41 @@ def test_numbering_starts_after_the_units_a_nation_already_has():
 def test_ordinals():
     assert [Game.ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22, 101, 111, 112)] == [
         "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st", "111th", "112th"]
+
+
+class FakePlayer:
+    influence_points = 30
+
+
+class FakePeople:
+    def __init__(self, player):
+        self.player = player
+
+    def get_person(self, person_id):
+        return self.player
+
+    def get_player(self):
+        return self.player
+
+
+class FakeSimulation:
+    def __init__(self, player):
+        self.people_manager = FakePeople(player)
+
+    @staticmethod
+    def unit_creation_cost(target_size, type_of_unit):
+        from GBD_Python.simulation import Simulation
+        return Simulation.unit_creation_cost(None, target_size, type_of_unit)
+
+
+def test_raising_a_unit_costs_influence():
+    game, _ = make_game()
+    player = FakePlayer()
+    game.simulation = FakeSimulation(player)
+    cost = game.simulation.unit_creation_cost(400, 1)
+    assert cost == 5 + 400 // 50
+    assert game.simulation.unit_creation_cost(400, 3) > cost          # artillery costs more
+    unit, _ = game.create_unit_in_province(PROVINCE_ID, "Rifles", 1, 400)
+    assert unit is not None and player.influence_points == 30 - cost
+    unit, message = game.create_unit_in_province(PROVINCE_ID, "Rifles", 1, 1000)
+    assert unit is None and "influence" in message

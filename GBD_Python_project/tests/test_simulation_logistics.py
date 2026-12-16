@@ -27,6 +27,11 @@ DATA = PROJECT_ROOT / "QgizFiles"
 
 @pytest.fixture
 def sim():
+    return build_sim()
+
+
+def build_sim():
+    """A new game on the real map (what the `sim` fixture returns)."""
     random.seed(1)
     with contextlib.redirect_stdout(io.StringIO()):
         game_map = Map(0, 0)

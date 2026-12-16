@@ -33,6 +33,7 @@ def unit_deliveries(simulation, tag):
 
 def test_logistics_unit_carries_supply_to_a_unit_off_the_railway(sim):
     # Corrientes infantry at 80 has no rail; its logistics unit starts at 71 next to a stocked hub.
+    sim.hoards = lambda unit: False      # hoarding Argentine regiments would take the column first
     stock_hub(sim, "COR", 71, 20000)
     infantry = make_infantry(sim, "COR", 80)
     make_logistics_unit(sim, "COR", 71)

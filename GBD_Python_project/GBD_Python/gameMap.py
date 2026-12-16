@@ -3,8 +3,36 @@ import csv
 from collections import deque
 from shapely.geometry import Point, Polygon
 from provinces import Province
+from savegame import Saveable
 
-class Map():
+class Map(Saveable):
+    SAVE_KIND = "map"
+    NOT_SAVED = {
+        "provinces": "static map data from provinces.geojson (polygons, neighbours, centers); "
+                     "its changing keys (owner, controller) are saved as $extra.province_data",
+        "_province_index": "index of provinces by id, rebuilt from it",
+        "_province_objects_index": "index of provinceObjects by id, rebuilt from it",
+    }
+    # Keys of a province dict that come from the map files and never change.
+    STATIC_PROVINCE_KEYS = ("polygons", "nearby_provinces", "center")
+
+    def save_key(self):
+        return "map"
+
+    def save_extra(self):
+        return {"province_data": {
+            str(p["id"]): {k: v for k, v in p.items() if k not in self.STATIC_PROVINCE_KEYS}
+            for p in self.provinces}}
+
+    def load_extra(self, extra, ctx):
+        for key, values in extra.get("province_data", {}).items():
+            province = self._province_index.get(int(key))
+            if province is not None:
+                province.update(values)
+
+    def after_load(self, ctx):
+        self._province_objects_index = {p.province_id: p for p in self.provinceObjects}
+
     def __init__(self, center_x, center_y):
         self.center_x = center_x
         self.center_y = center_y
@@ -145,6 +173,16 @@ class Map():
         # Return a copy to prevent callers from accidentally modifying internal state.
         return list(self.provinces)
 
+    def set_province_controller(self, province_id, nation_tag):
+        """Change who controls a province, in both the province object and the map data the drawing reads."""
+        province = self.get_province_object_by_id(province_id)
+        if province is not None:
+            province.controller = nation_tag
+        data = self.get_province_by_id(province_id)
+        if data is not None:
+            data["controler"] = nation_tag
+        self.control_version = getattr(self, "control_version", 0) + 1
+
     def get_province_by_id(self, province_id):
         """Return the province dict with the given id, or None if not found."""
         return self._province_index.get(province_id)
@@ -225,10 +263,10 @@ class Map():
         for prov_obj in self.provinceObjects:
             prov_obj.load_extra_data()
 
-    def run_daily_province_simulation(self):
+    def run_daily_province_simulation(self, equipment_types=None):
         """Run one daily simulation step for every province object."""
         for prov_obj in self.provinceObjects:
-            prov_obj.sim_update()
+            prov_obj.sim_update(equipment_types)
 
     def initialize_startup_unit_province_data(self, armies):
         """Startup-only initialization for provinces based on loaded units.
@@ -327,10 +365,12 @@ class Map():
                     neighbors.add(points[idx + 1])
         return list(neighbors)
 
-    def find_rail_path(self, start_province_id, destination_province_id):
-        """Find shortest rail-only path between provinces using BFS."""
+    def find_rail_path(self, start_province_id, destination_province_id, blocked=None):
+        """Find shortest rail-only path between provinces using BFS. Provinces in blocked
+        (enemy-held, for supply) are never entered."""
         if start_province_id == destination_province_id:
             return [start_province_id]
+        blocked = blocked or ()
 
         visited = {start_province_id}
         parent = {}
@@ -339,7 +379,7 @@ class Map():
         while queue:
             current = queue.popleft()
             for neighbor in self.get_rail_neighbors(current):
-                if neighbor in visited:
+                if neighbor in visited or neighbor in blocked:
                     continue
                 visited.add(neighbor)
                 parent[neighbor] = current
@@ -354,7 +394,24 @@ class Map():
         return []
     
 
-class Rails: 
+class Rails(Saveable):
+    SAVE_KIND = "rails"
+    NOT_SAVED = {
+        "_rail_index": "index of rails by id, rebuilt from rails",
+        "_province_rail_index": "index of rail ids by province, rebuilt from rails",
+    }
+
+    def save_key(self):
+        return "rails"
+
+    def after_load(self, ctx):
+        self._rail_index = {}
+        self._province_rail_index = {}
+        for rail in self.rails:
+            self._rail_index[rail["id"]] = rail
+            for province_id in rail["points"]:
+                self._province_rail_index.setdefault(province_id, []).append(rail["id"])
+
     def __init__(self):
         self.rails = []
         self._rail_index = {}

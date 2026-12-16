@@ -11,9 +11,15 @@ UI uses (e.g. Simulation.set_logistics_hub), so the simulation stays the one
 place where game state changes.
 """
 
+from savegame import Saveable
 
-class GovernmentAI:
+
+class GovernmentAI(Saveable):
     """Government decisions: budget, goals, events, confidence (not built yet)."""
+    SAVE_KIND = "government_ai"
+
+    def save_key(self):
+        return str(self.nation_ai.tag)
 
     def __init__(self, nation_ai):
         self.nation_ai = nation_ai
@@ -22,11 +28,16 @@ class GovernmentAI:
         pass
 
 
-class ArmyAI:
-    """Army decisions. For now: where to put logistics hubs."""
+class ArmyAI(Saveable):
+    """Army decisions: where to put logistics hubs and, at war, where to march (warAI.py)."""
+    SAVE_KIND = "army_ai"
+
+    def save_key(self):
+        return str(self.nation_ai.tag)
 
     def __init__(self, nation_ai):
         self.nation_ai = nation_ai
+        self.planner = None
 
     @property
     def simulation(self):
@@ -42,6 +53,24 @@ class ArmyAI:
             # A state's army logistics are run by its parent nation (BRA runs RGS).
             return
         self.place_logistics_hubs(manager)
+        self.wage_war()
+
+    def commands_army(self):
+        """The AI moves a root nation's army, unless the player commands it."""
+        sim = self.simulation
+        if sim._get_root_nation_tag(self.tag) != self.tag:
+            return False                    # a state's units march with its parent nation's
+        # A player in a state (RGS) leaves the rest of the parent's army (BRA) to the AI;
+        # the war AI never moves the player's own units (WarPlanner.field_units).
+        return sim.player_nation != self.tag
+
+    def wage_war(self):
+        if not self.commands_army():
+            return None
+        from warAI import WarPlanner
+        if self.planner is None:
+            self.planner = WarPlanner(self.simulation, self.tag)
+        return self.planner.run()
 
     def place_logistics_hubs(self, manager):
         """Hubs at the capitals, at rail provinces with a civil industry (where trains
@@ -75,7 +104,12 @@ class ArmyAI:
             manager._debug(f"AI placed logistics hub in province {province_id}")
 
 
-class NationAI:
+class NationAI(Saveable):
+    SAVE_KIND = "nation_ai"
+
+    def save_key(self):
+        return str(self.tag)
+
     def __init__(self, tag, simulation):
         self.tag = tag
         self.simulation = simulation
@@ -92,5 +126,5 @@ def create_nation_ais(simulation):
     return {
         nation.tag: NationAI(nation.tag, simulation)
         for nation in simulation.nation_manager.get_all_nations()
-        if nation.tag != simulation.player_nation
+        if nation.tag != simulation.player_nation and not getattr(nation, "offmap", False)
     }
