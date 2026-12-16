@@ -3,8 +3,10 @@
 - Feuds: a lord declares a feud on another (a fief within FEUD_HOPS of their own), maybe
   claiming one of the rival's fiefs beside their own. While it lasts either side raids the
   other's estancias: their militia (and called-up levies, or the vassals' men for an AI lord)
-  within RAID_HOPS of the target against the defender's; the winner burns estancias, carries off
-  money and influence, and scores a point. A claimant FEUD_WIN points ahead takes the claimed fief.
+  within RAID_HOPS of the target march on the rival's fief, and the rival's men there fight them
+  in a real battle (combat.py, a battle with `feud` sides: the two lords' men fight wherever
+  they meet while the feud lasts). Raiders left holding the fief burn its estancias and carry off
+  money and influence; raiders driven off, or gone, give the rival the point. Then they ride home. A claimant FEUD_WIN points ahead takes the claimed fief.
   AI lords who loathe a neighbour start feuds and raid on their own.
 - An heirless fief: when a lord dies with no family to inherit, the fief lies vacant for
   VACANT_DAYS. A neighbouring lord with men close by may seize it (the player in the State
@@ -16,7 +18,7 @@
   party can challenge for it; won, the post and the boss's vassals in the region pass to them.
   AI lords do the same now and then.
 
-State kept in `self.state_politics[tag]` ("feuds", "vacant", "approached"). Every roll on its own seed.
+State kept in `self.state_politics[tag]` ("feuds", "vacant", "approached", "raids"). Every roll on its own seed.
 """
 import random
 
@@ -27,7 +29,8 @@ RAID_AP = 1
 PEACE_IP = 20
 FEUD_WIN = 3
 HOME_BONUS = 1.25
-RAID_LOSS_WIN, RAID_LOSS_LOSE = 0.03, 0.07
+RAID_DAYS = 12                      # a raid that hasn't settled by then is called off
+RAID_TYPES = (1, 2, 3, 6)            # infantry, cavalry, guns and militia ride on a raid
 RAID_DAMAGE = 15                    # estancia health
 RAID_LOOT = 0.12                    # of the rival's money, at most RAID_LOOT_CAP
 RAID_LOOT_CAP = 600
@@ -52,7 +55,53 @@ class FiefRivalryMixin:
 		state.setdefault("feuds", [])
 		state.setdefault("vacant", {})
 		state.setdefault("approached", {})
+		state.setdefault("raids", [])
 		return state
+
+	# --- Who fights whom --------------------------------------------------------------------
+
+	def _feud_units(self):
+		"""{unit id: lord id} for the men of every lord in a feud, worked out once an hour."""
+		key = (getattr(self, "tick_count", 0), self.current_day, self.current_hour if hasattr(self, "current_hour") else 0,
+			   sum(len(st.get("feuds", [])) for st in self._states().values()))
+		cache = self.__dict__.get("_feud_unit_cache")
+		if cache is not None and cache[0] == key:
+			return cache[1]
+		found = {}
+		for tag, state in sorted(self._states().items()):
+			for feud in state.get("feuds", []):
+				for lord in (feud["a"], feud["b"]):
+					for unit in self.lord_units(tag, lord):
+						found.setdefault(unit.id, lord)
+		self.__dict__["_feud_unit_cache"] = (key, found)
+		return found
+
+	def unit_lord(self, unit):
+		"""The feuding lord whose men these are, or None."""
+		return self._feud_units().get(getattr(unit, "id", None))
+
+	def feud_enemies(self, unit_a, unit_b):
+		"""combat.py: are these two units the men of two lords at feud?"""
+		if not any(st.get("feuds") for st in self._states().values()):
+			return False
+		units = self._feud_units()
+		a, b = units.get(unit_a.id), units.get(unit_b.id)
+		if a is None or b is None or a == b:
+			return False
+		tag = getattr(self.people_manager.get_person(a), "nation", None)
+		return self.feud_between(tag, a, b) is not None
+
+	def feud_intruder(self, battle):
+		"""combat.py's standoff: the side whose lord doesn't hold the fief has to move."""
+		lord = None
+		for tag in sorted(self._states()):
+			fief = self.fief(tag, battle.province_id)
+			if fief is not None:
+				lord = fief["lord"]
+		for side in ("a", "b"):
+			if battle.feud.get(side) != lord:
+				return side
+		return "b"
 
 	# --- Strength ---------------------------------------------------------------------------
 
@@ -185,7 +234,8 @@ class FiefRivalryMixin:
 		return self.lord_strength(tag, by.id, pid), self.lord_strength(tag, rival, pid, hops=1) * HOME_BONUS, pid
 
 	def raid_estancias(self, rival_id, by=None):
-		"""Raid a rival's estancias (1 AP for the player)."""
+		"""Raid a rival's estancias (1 AP for the player): the men close by march on the fief, and
+		the rival's men there fight them (daily_rivalry settles the raid)."""
 		player = self.people_manager.get_player()
 		by = by or player
 		tag = by.nation
@@ -193,47 +243,101 @@ class FiefRivalryMixin:
 		feud = self.feud_between(tag, by.id, rival_id) if state else None
 		if feud is None:
 			return False, "You aren't feuding with them."
+		if any(r["raider"] == by.id and r["rival"] == rival_id for r in state["raids"]):
+			return False, "Your men are already riding on them."
 		attack, defence, pid = self.raid_odds(rival_id, by)
 		if pid is None:
 			return False, "They hold no fief left to raid."
-		if attack <= 0:
+		raiders = self._raiders(tag, by.id, pid)
+		if attack <= 0 or not raiders:
 			return False, "None of your men are close enough to raid."
 		if by is player:
 			ok, why = self._pay(player, RAID_AP)
 			if not ok:
 				return False, why
 		rival = self.people_manager.get_person(rival_id)
-		rng = random.Random(f"raid-{tag}-{by.id}-{rival_id}-{self._state_today()}-{len(state['log'])}")
-		won = attack * rng.uniform(0.7, 1.3) > defence * rng.uniform(0.7, 1.3)
-		winner, loser = (by, rival) if won else (rival, by)
-		self._raid_losses(tag, winner.id, pid, RAID_LOSS_WIN)
-		self._raid_losses(tag, loser.id, pid, RAID_LOSS_LOSE)
+		sent, homes = [], {}
+		for unit in raiders:
+			home = unit.location
+			if unit.location == pid or self.pathing(unit.id, pid):
+				sent.append(unit.id)
+				homes[str(unit.id)] = home
+		if not sent:
+			return False, "Your men can't find a way there."
+		state["raids"].append({"raider": by.id, "rival": rival_id, "pid": pid, "units": sent, "homes": homes,
+							   "since": self._state_today(), "fought": False})
+		men = sum(int(self._find_unit_by_id(u).soldiers) for u in sent)
+		text = (f"{self._person_name(by)}'s men ({men:,}) ride on {self._person_name(rival)}'s estancias at "
+				f"{self.province_label(pid)}.")
+		self._state_log(tag, state, text, tell=player is not None and player.id in (by.id, rival_id))
+		return True, text
+
+	def _raiders(self, tag, lord_id, pid):
+		near = self._land_within(pid, RAID_HOPS)
+		combat = getattr(self, "combat", None)
+		busy = {u for r in self._rivalry(tag)["raids"] for u in r["units"]}
+		return [u for u in self.lord_units(tag, lord_id)
+				if u.location in near and getattr(u, "status", None) not in (0, 18) and u.id not in busy
+				and getattr(u, "type", None) in RAID_TYPES and not (combat is not None and combat.in_battle(u.id))]
+
+	def daily_rivalry(self):
+		"""Settle the raids: raiders who hold the fief with no defender left win; raiders all gone,
+		driven back, or out for RAID_DAYS, lose."""
+		combat = getattr(self, "combat", None)
+		today = self._state_today()
+		for tag, state in sorted(self._states().items()):
+			self._rivalry(tag)
+			for raid in list(state["raids"]):
+				pid = raid["pid"]
+				units = [u for u in (self._find_unit_by_id(i) for i in raid["units"])
+						 if u is not None and int(getattr(u, "soldiers", 0) or 0) > 0]
+				battle = combat.battles.get(pid) if combat is not None else None
+				if battle is not None and getattr(battle, "feud", None) and any(u.id in battle.members() for u in units):
+					raid["fought"] = True
+					continue                     # the fight goes on
+				if any(combat is not None and combat.in_battle(u.id) for u in units):
+					continue
+				feud = self.feud_between(tag, raid["raider"], raid["rival"])
+				if feud is None:
+					self._raid_home(state, raid, units)
+					continue
+				here = [u for u in units if u.location == pid and self._find_movement_index(u.id) is None]
+				defenders = [u for u in self.lord_units(tag, raid["rival"])
+							 if u.location == pid and int(getattr(u, "soldiers", 0) or 0) > 0]
+				on_way = [u for u in units if self._find_movement_index(u.id) is not None
+						  or any(e and e[0] == u.id for e in getattr(self, "mobilization_queue", []))]
+				if here and not defenders:
+					self._raid_done(tag, state, raid, feud, units, won=True)
+				elif not units or (not here and not on_way) or today - raid["since"] > RAID_DAYS:
+					self._raid_done(tag, state, raid, feud, units, won=False)
+
+	def _raid_done(self, tag, state, raid, feud, units, won):
+		player = self.people_manager.get_player()
+		by = self.people_manager.get_person(raid["raider"])
+		rival = self.people_manager.get_person(raid["rival"])
+		winner = by if won else rival
 		feud["score"][str(winner.id)] = feud["score"].get(str(winner.id), 0) + 1
-		where = self.province_label(pid)
+		where = self.province_label(raid["pid"])
 		if won:
-			loot = self._burn_estancias(pid, by, rival)
+			loot = self._burn_estancias(raid["pid"], by, rival)
 			rival.influence = max(0, rival.influence - 3)
 			by.influence = min(100, by.influence + 2)
 			text = f"{self._person_name(by)}'s men raid {where}: estancias burnt, {loot:,} carried off."
-		else:
+		elif raid["fought"]:
 			text = f"{self._person_name(rival)}'s men beat off {self._person_name(by)}'s raid on {where}."
+		else:
+			text = f"{self._person_name(by)}'s raid on {where} comes to nothing."
 		self._state_log(tag, state, text, tell=player is not None and player.id in (by.id, rival.id))
+		self._raid_home(state, raid, units)
 		self._settle_feud(tag, state, feud)
-		return won, text
 
-	def _raid_losses(self, tag, lord_id, pid, share):
-		near = self._land_within(pid, RAID_HOPS)
-		with self._fief_lock():
-			for unit in self.lord_units(tag, lord_id):
-				if unit.location not in near:
-					continue
-				lost = int(int(unit.soldiers) * share)
-				if lost <= 0:
-					continue
-				unit.soldiers = int(unit.soldiers) - lost
-				province = self.game_map.get_province_object_by_id(unit.location)
-				if province is not None:
-					province.kill_soldiers(lost)
+	def _raid_home(self, state, raid, units):
+		if raid in state["raids"]:
+			state["raids"].remove(raid)
+		for unit in units:
+			home = raid["homes"].get(str(unit.id))
+			if home and unit.location != home and not (getattr(self, "combat", None) and self.combat.in_battle(unit.id)):
+				self.pathing(unit.id, home)
 
 	def _burn_estancias(self, pid, raider, rival):
 		province = self.game_map.get_province_object_by_id(pid)

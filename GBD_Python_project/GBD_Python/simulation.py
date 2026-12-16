@@ -109,6 +109,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		"on_player_nation_changed": "callback into the UI (set by Game)",
 		"debug_sink": "callback into the debug console",
 		"equipment_types": "static catalog from equipment.csv, loaded by every new game",
+		"_feud_unit_cache": "fiefRivalry's hourly cache of who fights for which lord",
 	}
 
 	def save_key(self):
@@ -275,6 +276,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self.daily_commanders()               # glory, truces, leaks, reports (commanderInitiative)
 				self.daily_state_politics()           # influence from fiefs (statePolitics)
 				self.daily_border()                   # the war across the border (borderWar)
+				self.daily_rivalry()                  # raids between feuding lords (fiefRivalry)
 				if self.current_day % 7 == 0:
 					self._weekly_hq_logistics()
 				if self.current_day > 30:

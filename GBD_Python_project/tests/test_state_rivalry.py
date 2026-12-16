@@ -175,16 +175,43 @@ def test_a_feud_won_by_three_takes_the_claimed_fief(rgs):
     assert rgs.feud_between("RGS", me.id, rival.id) is None
 
 
-def test_a_raid_burns_the_rivals_estancias(rgs):
+def test_a_raid_sends_men_who_fight_the_rivals_militia_in_a_battle(rgs):
     me = player(rgs)
     rival = rgs.feud_targets()[0]
     quiet(rgs.declare_feud, rival.id)
     attack, defence, pid = rgs.raid_odds(rival.id)
-    assert pid is not None
+    assert pid is not None and attack > 0
     ok, text = quiet(rgs.raid_estancias, rival.id)
-    assert text
-    if attack > 0:
-        assert me.action_points == 18
+    assert ok, text
+    assert me.action_points == 18
+    state = rgs.feudal_state("RGS")
+    raid = state["raids"][0]
+    assert raid["pid"] == pid and raid["units"]
+    assert not rgs.raid_estancias(rival.id)[0]          # one raid at a time
+    fought = False
+    for _ in range(24 * 14):
+        quiet(rgs._advance_one_tick)
+        fought = fought or any(getattr(b, "feud", None) for b in rgs.combat.battles.values())
+        if not state["raids"]:
+            break
+    assert not state["raids"], "the raid settles"
+    assert fought, "the two lords' men fight a battle"
+    battle = next(b for b in reversed(rgs.combat.finished) if getattr(b, "feud", None))
+    assert set(battle.feud.values()) == {me.id, rival.id}
+    feud = rgs.feud_between("RGS", me.id, rival.id)
+    assert sum(feud["score"].values()) == 1
+
+
+def test_men_of_lords_at_feud_are_enemies_and_others_are_not(rgs):
+    me = player(rgs)
+    rival = rgs.feud_targets()[0]
+    mine = rgs._find_unit_by_id(rgs.fief("RGS", SANTA_MARIA)["militia"])
+    theirs = rgs.lord_units("RGS", rival.id)[0]
+    assert not rgs.feud_enemies(mine, theirs)
+    quiet(rgs.declare_feud, rival.id)
+    assert rgs.feud_enemies(mine, theirs)
+    assert rgs.unit_lord(mine) == me.id and rgs.unit_lord(theirs) == rival.id
+    assert not rgs.at_war(mine.nation, theirs.nation)    # a feud isn't a war: no land changes hands
 
 
 def test_peace_ends_a_feud(rgs):
