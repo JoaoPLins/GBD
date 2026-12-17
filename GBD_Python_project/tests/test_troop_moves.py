@@ -169,3 +169,34 @@ def test_changing_a_target_is_free(sim):
     assert province.target_suply == start + 500
     assert sim.change_province_target(MONTEVIDEO, "ammo", 1)[0]
     assert (player.action_points, player.influence_points) == (ap, ip)
+
+
+# --- Stopping a march ---------------------------------------------------------------------------
+
+def test_a_unit_on_the_march_can_be_stopped_where_it_stands(sim):
+    guard = unit(sim, "unit5")
+    guard.status = 1
+    start = guard.location
+    far = next(p for p in sorted(sim.game_map.get_province_by_id(start)["nearby_provinces"])
+               if sim.pathing(guard.id, p))
+    route = sim.pathing(guard.id, far)
+    assert route and sim._find_movement_index(guard.id) is not None
+    stopped, text = sim.stop_unit(guard.id)
+    assert stopped and "halts" in text
+    assert sim._find_movement_index(guard.id) is None and sim._find_timer_index(guard.id) is None
+    assert guard.status == 1 and guard.location == start
+    hours(sim, 24)
+    assert guard.location == start
+    assert sim.stop_unit(guard.id) == (False, "")          # nothing to stop
+
+
+def test_stopping_a_quartered_unit_ends_its_mobilization(sim):
+    guard = unit(sim, "unit5")
+    guard.status = 0
+    target = next(p for p in sorted(sim.game_map.get_province_by_id(guard.location)["nearby_provinces"])
+                  if not sim._is_water_province(sim.game_map.get_province_by_id(p)))
+    assert sim.pathing(guard.id, target)
+    assert any(e and e[0] == guard.id for e in sim.mobilization_queue)
+    stopped, _ = sim.stop_unit(guard.id)
+    assert stopped and not any(e and e[0] == guard.id for e in sim.mobilization_queue)
+    assert guard.status == 0

@@ -1039,6 +1039,13 @@ class Game:
 
                                 if not self.simulation.player_commands(unit):
                                     continue           # someone else's unit: look, don't touch
+                                if province["id"] == unit.location and unit.status != 18:
+                                    # A right click on its own province cancels the march.
+                                    stopped, text = self.simulation.stop_unit(unit.id)
+                                    if text:
+                                        self._message(text)
+                                    queued_count += 1 if stopped else 0
+                                    continue
                                 if unit.status in (0, 11, 13, 18):
                                     if unit.status == 18:
                                         self._message(f"{unit.name} is at sea: new orders once it lands.", error=True)

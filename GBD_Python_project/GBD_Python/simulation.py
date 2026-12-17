@@ -2644,6 +2644,37 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 
 		return False
 	
+	def stop_unit(self, unit_id):
+		"""Cancel a unit's march (a right click on the province it stands in): its route, a
+		mobilization still counting down for it, an order its commander is sitting on, and a
+		voyage it hasn't boarded yet. It stays where it is. Returns (stopped, text)."""
+		with self._state_lock:
+			unit = self._find_unit_by_id(unit_id)
+			if unit is None:
+				return False, ""
+			stopped = False
+			idx = self._find_movement_index(unit_id)
+			if idx is not None:
+				del self.moviment_list[idx]
+				stopped = True
+			idx = self._find_timer_index(unit_id)
+			if idx is not None:
+				del self.moviment_time[idx]
+			before = len(self.mobilization_queue)
+			self.mobilization_queue = [e for e in self.mobilization_queue if not (e and e[0] == unit_id)]
+			stopped = stopped or len(self.mobilization_queue) != before
+			for orders in (getattr(self, "stalled_orders", None), getattr(self, "lost_orders", None)):
+				if orders and orders.pop(unit_id, None) is not None:
+					stopped = True
+			if self.demobilizing.pop(unit_id, None) is not None:
+				stopped = True
+			if hasattr(self, "sea_move_of") and self.sea_move_of(unit_id) is not None and self.cancel_sea_move(unit_id):
+				stopped = True
+			if unit.status in (3, 4):        # marching or resting on the march
+				unit.status = 1
+				unit.counter = 0
+		return stopped, (f"{unit.name} halts at {self.province_label(unit.location)}." if stopped else "")
+
 	def pathing(self, unit_id, destination_province_id, avoid_enemy=False, allow_neutral=False):
 		"""Queue shortest path movement using A* over already-loaded nearby provinces.
 		avoid_enemy: keep out of enemy-held provinces (the war AI gathering its army).
