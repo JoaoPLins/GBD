@@ -925,12 +925,16 @@ class StatePoliticsMixin:
 		if chooser is None:
 			parent = self.oob_parent(unit.id) if hasattr(self, "oob_parent") else None
 			chooser = self.people_manager.get_person(getattr(parent, "leader_id", 0) or 0) if parent is not None else None
-		candidates = [p for p in self.commander_candidates(unit) if p.id != player.id]
+		candidates = [p for p in self.commander_candidates(unit) if p.id != player.id
+					  and self.outranked_by(chooser, p, unit)]          # below the chooser's own rank
 		fit = [p for p in candidates if self.can_command(p, unit)[0]]
 		pick = self.pick_person(chooser, fit or candidates)
 		if pick is not None:
 			self._detach_person(pick)
 			needed = self.required_rank(unit)
+			limit = self.appoint_rank_limit(chooser, unit)
+			if limit is not None:
+				needed = min(needed, limit - 1)
 			if (pick.rank or 0) < needed:
 				ranks.set_rank(pick, needed)
 			unit.set_unit_leader(pick.id)

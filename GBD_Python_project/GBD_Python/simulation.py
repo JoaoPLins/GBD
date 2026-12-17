@@ -1233,6 +1233,21 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		candidates.sort(key=lambda p: ((p.rank or 0) < needed, -p.skill_army, -p.loyalty))
 		return candidates
 
+	def appoint_rank_limit(self, by, unit):
+		"""The rank an appointer's picks must stay below: their own. None when nobody's rank limits
+		it: no appointer, an appointer with no army rank (a minister, the state's president), or the
+		player acting as the War ministry."""
+		if by is None or getattr(by, "rank", None) is None:
+			return None
+		if getattr(by, "Personality", None) == 0 and self.holds_war_ministry() and self._same_country_as_player(unit):
+			return None
+		return by.rank
+
+	def outranked_by(self, by, person, unit):
+		"""Whether by may give person a command: person's rank is lower than by's."""
+		limit = self.appoint_rank_limit(by, unit)
+		return limit is None or person is by or (getattr(person, "rank", None) or 0) < limit
+
 	# --- Ranks -------------------------------------------------------------
 
 	def assign_ranks(self):
@@ -1735,8 +1750,10 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				continue
 			self._hq_find_officer(hq, leader, under)
 
-	def _hq_candidates(self, unit):
-		return [p for p in self.commander_candidates(unit) if self.can_command(p, unit)[0]]
+	def _hq_candidates(self, unit, by=None):
+		"""Who an HQ's commander (by) may put at the head of a unit: fit for it, and of a lower rank."""
+		return [p for p in self.commander_candidates(unit) if self.can_command(p, unit)[0]
+				and (by is None or self.outranked_by(by, p, unit))]
 
 	def _hq_appoint(self, hq, leader, unit, person):
 		with self._state_lock:
@@ -1752,7 +1769,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		for unit in under:
 			if getattr(unit, "leader_id", 0):
 				continue
-			pick = self.pick_person(leader, self._hq_candidates(unit))
+			pick = self.pick_person(leader, self._hq_candidates(unit, leader))
 			if pick is None:
 				continue
 			self._hq_appoint(hq, leader, unit, pick)
@@ -1772,7 +1789,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			players_man = player is not None and getattr(unit, "appointed_by", 0) == player.id
 			if players_man and leader.loyalty >= HQ_DEFY_LOYALTY:
 				continue
-			options = [p for p in self._hq_candidates(unit) if self.politics.opinion(leader, p) > HQ_DISLIKE]
+			options = [p for p in self._hq_candidates(unit, leader) if self.politics.opinion(leader, p) > HQ_DISLIKE]
 			pick = self.pick_person(leader, options)
 			if pick is None:
 				continue
@@ -2067,6 +2084,10 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		ok, why = self.can_command(person, unit)
 		if not ok:
 			return False, why
+		if not himself and not self.outranked_by(by, person, unit):
+			limit = self.appoint_rank_limit(by, unit)
+			return False, (f"{person.name} {person.familyName} is a {ranks.rank_name(person.rank)}: you can only give "
+						   f"commands to officers below your own rank ({ranks.rank_name(limit)}).")
 		if himself:
 			answer, sick_days, unwanted = "", 0, ""
 		else:

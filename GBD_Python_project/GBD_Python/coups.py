@@ -915,7 +915,7 @@ class CoupsMixin:
 			if (war_is_players and root == player_root) or unit.nation == state.get("rebel"):
 				continue
 			politics = self.politics.politics_of(self.politics.country_of(unit.nation))
-			chooser = None
+			chooser, above = None, False
 			if politics is not None:
 				chooser = self.people_manager.get_person((politics.ministries or {}).get("war") or 0)
 			if chooser is None and hasattr(self, "state_governor"):
@@ -923,7 +923,8 @@ class CoupsMixin:
 			if chooser is None:
 				parent = next((u for u in self._all_units() if unit.id in (getattr(u, "subordinate_units_ids", None) or [])), None)
 				chooser = self.people_manager.get_person(getattr(parent, "leader_id", 0) or 0) if parent is not None else None
-			pick = self.pick_person(chooser, self._hq_candidates(unit))
+				above = True                                   # the HQ above's commander: below their rank
+			pick = self.pick_person(chooser, self._hq_candidates(unit, chooser if above else None))
 			if pick is None:
 				continue
 			with self._state_lock:
