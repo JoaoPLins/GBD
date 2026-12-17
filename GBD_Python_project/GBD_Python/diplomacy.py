@@ -85,6 +85,7 @@ AI_SUE_STRENGTH = 0.35        # ...or with fewer than this many men for each of 
 AI_DESPERATE_MORALE = 20      # below these it will offer to surrender
 AI_DESPERATE_STRENGTH = 0.2
 AI_DESPERATE_SCORE = -35      # or, once suing, with the war score this far against it...
+DECISIVE_GRACE_DAYS = 3       # a side that holds no land this long after the war starts has lost it
 AI_GIVE_UP_REFUSALS = 2       # ...or once it has looked for a way out this many times in a row
                               # and found nothing the enemy would take short of its surrender
 
@@ -258,8 +259,60 @@ class DiplomacyManager(RegimeMixin, TreatyMixin, Saveable):
             if value >= entry["threshold"]:
                 self.intervene(entry, war)
         self.check_calls()
+        self.check_decisive()
         if getattr(self.sim, "current_day", 1) % 7 == 0:
             self.weekly_tick()
+
+    # --- A war decided: the leader taken, or no land left -------------------------------------
+
+    def war_leader(self, war, tag):
+        """Who leads a side: a rising's leader (kept on the war), else the nation's head of state."""
+        root = self._root(tag)
+        people = self.sim.people_manager
+        leaders = getattr(war, "leaders", None) or {}
+        if tag in leaders or root in leaders:
+            return people.get_person(leaders.get(tag, leaders.get(root)))
+        politics = getattr(self.sim, "politics", None)
+        state = politics.nation_politics(root) if politics is not None else None
+        head = getattr(state, "head_of_state", None) if state is not None else None
+        return people.get_person(head) if head else None
+
+    def decided(self, war, tag):
+        """Why the side led by tag has lost the war outright, or '': its leader is a prisoner of
+        the other side (or, for a rising, dead), or it holds no land once the war is under way."""
+        ours, theirs = self._sides(war, tag)
+        enemies = {self._root(t) for t in theirs}
+        leader = self.war_leader(war, tag)
+        if leader is not None:
+            captor = getattr(leader, "prisoner_of", None)
+            name = f"{leader.name} {leader.familyName}"
+            if captor and self._root(captor) in enemies:
+                return f"{name} is taken prisoner"
+            rising = self._root(tag) in {self._root(t) for t in (getattr(war, "leaders", None) or {})}
+            if rising and not leader.alive:
+                return f"{name} is dead"
+        first = self.__dict__.setdefault("war_seen", {}).setdefault(str(war.id), self._today())
+        if self._today() - first >= DECISIVE_GRACE_DAYS and not self._holdings([self._root(tag)]):
+            return "it holds no land"
+        return ""
+
+    def check_decisive(self):
+        """Daily: a side whose leader is taken, or which holds no land, surrenders at once; the
+        other side wins."""
+        for war in [w for w in self.sim.wars if w.active]:
+            for side in (war.side_a, war.side_b):
+                if not war.active or not side:
+                    continue
+                why = self.decided(war, side[0])
+                if not why:
+                    continue
+                name = getattr(self._nation(side[0]), "name", side[0])
+                self.record("decided", side[0], war.side_b[0] if side is war.side_a else war.side_a[0],
+                            f"{name} has lost the {war.name}: {why}.", war)
+                text = self.make_peace(war, side[0], ["we_surrender"])
+                player = self.sim.player_nation
+                if player is not None and war.sides_of(self._root(player)) is not None:
+                    self.sim.__dict__.setdefault("player_messages", []).append(f"The {war.name} is over: {why}. {text}")
 
     def intervene(self, entry, war):
         side = self.backed_side(entry, war)

@@ -2440,6 +2440,8 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			war = War(id=len(self.wars) + 1, name=f"{party.short} rising", side_a=[nation_tag], side_b=[rebel_tag],
 					  kind="civil", started=(self.current_year, self.current_month, self.current_day),
 					  nation=nation_tag, party_id=party_id)
+			if rebel_leader is not None:
+				war.leaders[rebel_tag] = rebel_leader.id
 			self.wars.append(war)
 			politics.civil_war = war
 

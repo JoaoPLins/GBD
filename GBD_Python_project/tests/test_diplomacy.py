@@ -339,3 +339,31 @@ def test_trains_and_ships_the_rising_took_go_back_when_it_ends(sim):
     managers = {m.nation: m for m in sim.logistic_man}
     assert str(train.id) in managers["URU"].trains
     assert str(train.id) not in getattr(managers.get("BLA"), "trains", [])
+
+
+def test_a_rising_whose_leader_is_taken_prisoner_has_lost(sim):
+    war = rising(sim)
+    leader = sim.diplomacy.war_leader(war, "BLA")
+    assert leader is not None and war.leaders["BLA"] == leader.id
+    quiet(sim.diplomacy.check_decisive)
+    assert war.active
+    leader.prisoner_of = "URU"
+    quiet(sim.diplomacy.check_decisive)
+    assert not war.active and war.terms == ["we_surrender"]
+    assert sim.politics.nation_politics("URU").ruling_party != 2      # the government stays
+    assert not [p for p in sim.game_map.provinceObjects if p.controller == "BLA"]
+
+
+def test_a_side_that_holds_no_land_has_lost(sim):
+    war = rising(sim)
+    d = sim.diplomacy
+    quiet(d.check_decisive)
+    for province in sim.game_map.provinceObjects:
+        if not province.iswater and province.controller == "BLA":
+            sim.game_map.set_province_controller(province.province_id, "URU")
+    quiet(d.check_decisive)
+    assert war.active                                         # a few days' grace at the start
+    sim.tick_count += 24 * diplomacy.DECISIVE_GRACE_DAYS
+    quiet(d.check_decisive)
+    assert not war.active and war.terms == ["we_surrender"]
+    assert any(h["kind"] == "decided" for h in d.history)

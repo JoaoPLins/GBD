@@ -282,6 +282,7 @@ class War(Saveable):
     interventions: list = field(default_factory=list)    # (major, side leader, date)
     ended: str = ""
     terms: list = field(default_factory=list)            # peace terms it ended with
+    leaders: dict = field(default_factory=dict)          # tag -> person id leading that side (a rising's leader)
 
     def sides_of(self, tag):
         if tag in self.side_a:
