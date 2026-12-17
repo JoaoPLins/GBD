@@ -28,6 +28,7 @@ from portWindow import PortWindow
 from navalBattleWindow import NavalBattleWindow
 from shipDesigner import ShipDesignWindow
 from saveMenu import SaveMenu
+from messageBar import MessageBar
 from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
 
@@ -115,6 +116,7 @@ class Graphics:
         self.ship_design_window = ShipDesignWindow(self)
         self.naval_battle_window = NavalBattleWindow(self)
         self.save_menu = SaveMenu(self)
+        self.message_bar = MessageBar(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
         # Load base map if available
@@ -2987,6 +2989,7 @@ class Graphics:
         widths = [font.size(label)[0] + 16 for _, label in self.UNIT_FILTERS]
         total_w = sum(widths) + gap * (len(widths) - 1) + 12
         bar = pygame.Rect(first.left - 6 - 8 - total_w, first.top - 6, total_w, btn_h + 12)
+        self._unit_filter_bar_rect = bar
         cache = getattr(self, "_top_bar_panels", None)
         if cache is None:
             cache = self._top_bar_panels = {}
@@ -3048,9 +3051,15 @@ class Graphics:
         if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open or self.naval_battle_window.open or self.economy_window.open or self.junta_window.open or self.state_window.open:
             self._map_mode_button_rects = []
             self._unit_filter_button_rects = []
+            self.message_bar.hide()
         else:
             self._draw_map_mode_bar()
             self._draw_unit_filter_bar()
+            bar = getattr(self, "_unit_filter_bar_rect", None)
+            if bar is not None:
+                self.message_bar.draw(10, bar.left - 8, bar.bottom, bar.height)
+            else:
+                self.message_bar.hide()
 
         # Battle panel on the left while the selected unit is fighting (under the windows).
         self.battle_panel.draw()

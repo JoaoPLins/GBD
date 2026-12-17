@@ -133,19 +133,14 @@ class Game:
             self._message(navy.refusal, error=True)
 
     def _show_navy_messages(self):
-        """What happened to our ships (put in at a foreign port, asked to leave, interned...)."""
+        """What happened to our ships (put in at a foreign port, asked to leave, interned...),
+        the economy's news and the commanders' reports, all into the message bar."""
         navy = getattr(self.simulation, "navy", None)
-        if navy is not None and navy.player_messages:
-            text = navy.player_messages.pop(0)
-            self._message(text)
-            return
         economy = getattr(self.simulation, "economy", None)
-        if economy is not None and economy.player_messages:
-            self._message(economy.player_messages.pop(0))
-            return
         notes = getattr(self.simulation, "player_messages", None)       # command, commanders' schemes
-        if notes:
-            self._message(notes.pop(0))
+        for queue in (getattr(navy, "player_messages", None), getattr(economy, "player_messages", None), notes):
+            while queue:
+                self._message(queue.pop(0))
 
     def _message(self, text, error=False):
         menu = getattr(self.graphics, "save_menu", None)
@@ -584,6 +579,8 @@ class Game:
                         continue
                     if self.graphics.event_window.handle_wheel(*pygame.mouse.get_pos(), event.y):
                         continue
+                    if self.graphics.message_bar.handle_wheel(*pygame.mouse.get_pos(), event.y):
+                        continue
                     if self.graphics.logistics_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
                         continue
                     if self.graphics.industry_window.handle_wheel(*pygame.mouse.get_pos(), event.y * -3):
@@ -698,6 +695,8 @@ class Game:
                 if self.graphics.battle_panel.blocks(event.pos):
                     continue
                 if event.button == 1 and self.graphics.handle_map_mode_click(*event.pos):
+                    continue
+                if self.graphics.message_bar.blocks(event.pos):
                     continue
                 if event.button == 1:  # Left click
                     mx, my = event.pos
