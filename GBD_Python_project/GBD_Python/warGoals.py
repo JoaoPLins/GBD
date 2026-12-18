@@ -14,6 +14,12 @@ war (above 60 it rises, below it falls), and the war's end moves it: won, lost, 
 At peace it drifts back toward 60. There is no government above a player who is the head of
 state, plays Brazil (no federal politics yet) or plays a family of a state: they get no goals.
 
+When the confidence runs out (0) the government acts against the player: while their faction
+holds the War ministry the president gives it to another faction (the player then loses the Main
+HQ, as anyone without the ministry does); otherwise the player is relieved of their command and
+sent to the smallest command there is. A popup says so, and the government gives them a new start
+(the confidence back to 25) and no second blow for 60 days. Under 15 a warning comes first.
+
 State in `self.war_goals` (saved): goals, confidence, its recent changes, the wars scored.
 """
 
@@ -36,6 +42,9 @@ CAPITAL_HOPS = 4                   # the enemy capital is the goal when our forc
 HOLD_DAYS, THREAT_HOPS = 30, 2
 DESTROY_DAYS, DESTROY_SHARE, DESTROY_MIN = 45, 0.15, 200
 KINDS = ("take", "hold", "destroy")
+CONFIDENCE_WARNING = 15.0          # under it the player is warned (once until it climbs back)
+CONFIDENCE_AFTER_SANCTION = 25.0   # where the confidence stands after the government acts
+SANCTION_COOLDOWN_DAYS = 60
 KIND_WORDS = {"take": "Take", "hold": "Hold", "destroy": "Destroy"}
 
 
@@ -151,6 +160,7 @@ class WarGoalsMixin:
 		today = self._goal_day()
 		state["goals"] = [g for g in state["goals"]
 						  if g["status"] == "open" or today - g.get("closed", today) < 30]
+		self._confidence_consequences(state, war, issuer)
 		for kind in KINDS:
 			if any(g["kind"] == kind and g["status"] == "open" for g in state["goals"]):
 				continue
@@ -162,6 +172,84 @@ class WarGoalsMixin:
 				goal.update(id=state["seq"], war=war.id, kind=kind, status="open", set=today)
 				state["goals"].append(goal)
 				self._goal_note(f"{self.goal_issuer_title(issuer, war)} orders: {self.goal_text(goal)}.")
+
+	# --- When the confidence runs out ----------------------------------------------------
+
+	def _confidence_consequences(self, state, war, issuer):
+		confidence = state["confidence"]
+		if confidence >= CONFIDENCE_WARNING:
+			state["warned"] = False
+			return None
+		if confidence > 0:
+			if not state.get("warned"):
+				state["warned"] = True
+				self._goal_note(f"{self.goal_issuer_title(issuer, war)} is losing patience with you: "
+								f"the government's confidence is down to {confidence:.0f}. At 0 it will act against you.")
+			return None
+		if self._goal_day() < int(state.get("sanction_after", 0)):
+			return None
+		return self.government_acts_against_player(war, issuer)
+
+	def government_acts_against_player(self, war=None, issuer=None):
+		"""The confidence is gone: take the War ministry from the player's faction, or else their
+		command, putting them at the head of the smallest HQ. Returns what was done ('' if nothing)."""
+		state = self.war_goal_state()
+		war = war or self.goal_war()
+		issuer = issuer or self.goal_issuer(war)
+		if issuer is None:
+			return ""
+		who = self.goal_issuer_title(issuer, war)
+		done = ""
+		if self.holds_war_ministry() and self._take_war_ministry(issuer):
+			done = "ministry"
+			text = (f"{who} has lost all confidence in you and takes the War ministry from your faction. "
+					f"You no longer command the whole army.")
+			led = self.player_led_unit()
+			main = self.main_hq_for(self.player_nation)
+			if led is not None and main is not None and led.id == main.id:
+				target = self._repost_player("lost confidence", self._posting_rng("confidence"), demote=True)
+				if target is not None:
+					text += f" The Main HQ goes to the minister's pick, and you are sent to {target.name}."
+		else:
+			led = self.player_led_unit()
+			target = self._repost_player("lost confidence", self._posting_rng("confidence"), demote=True)
+			if target is None or (led is not None and target.id == led.id):
+				return ""
+			done = "command"
+			text = (f"{who} has lost all confidence in you: you are relieved"
+					+ (f" of {led.name}" if led is not None else "")
+					+ f" and sent to {target.name} ({self.command_men(target):,} men).")
+		before = state["confidence"]
+		state["confidence"] = CONFIDENCE_AFTER_SANCTION
+		state["log"].append((self._goal_date_text(), "Acted against you" if done == "command" else "Took the War ministry",
+							 round(state["confidence"] - before, 1)))
+		del state["log"][:-LOG_KEEP]
+		state["sanction_after"] = self._goal_day() + SANCTION_COOLDOWN_DAYS
+		state["warned"] = False
+		state.setdefault("sanctions", []).append((self._goal_date_text(), done))
+		self._goal_note(text)
+		events = getattr(self, "events", None)
+		if events is not None and hasattr(events, "offer"):
+			from events import Event, EventOption
+			events.offer(Event(id=f"confidence_lost_{len(state['sanctions'])}", title="The government loses confidence",
+							   text=text, nation=self.player_nation, options=[EventOption("Understood")]),
+						 self.player_nation)
+		return done
+
+	def _take_war_ministry(self, issuer):
+		"""The president gives the War ministry to the best minister of another faction."""
+		politics = getattr(self, "politics", None)
+		player = self.people_manager.get_player()
+		root = self._get_root_nation_tag(self.player_nation)
+		if politics is None or player is None or not hasattr(politics, "best_minister") or root not in politics.nations:
+			return False
+		mine = [p.id for p in politics._people() if player.faction and p.faction == player.faction]
+		pick = politics.best_minister(root, "war", exclude=set(mine))
+		if pick is None or not politics.appoint_minister(root, "war", pick, "the government lost confidence in the army's command"):
+			return False
+		if hasattr(politics, "add_opinion_modifier"):
+			politics.add_opinion_modifier(player, issuer.id, "Took the War ministry from us", -15, months=24)
+		return True
 
 	def _goal_note(self, text):
 		self.__dict__.setdefault("player_messages", []).append(text)

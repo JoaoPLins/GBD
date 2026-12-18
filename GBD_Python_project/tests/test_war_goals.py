@@ -135,3 +135,52 @@ def test_a_power_that_intervenes_is_announced(sim):
     quiet(d.intervene, entry, war)
     last = sim.war_announcements[-1]
     assert last[2] == "A power intervenes" and "declares war on" in last[3] and "joins the" in last[3]
+
+
+def dismiss(sim):
+    while sim.events.current():
+        sim.events.choose(0)
+
+
+def test_with_no_confidence_left_the_government_takes_the_war_ministry(sim):
+    at_war(sim)
+    dismiss(sim)
+    assert sim.holds_war_ministry()                       # Uruguay starts with War for the army faction
+    sim.war_goal_state()["confidence"] = 10
+    next_day(sim)
+    assert any("losing patience" in m for m in sim.player_messages)
+    sim.war_goal_state()["confidence"] = 0
+    next_day(sim)
+    assert not sim.holds_war_ministry()
+    event = sim.events.current()
+    assert event is not None and "War ministry" in event.event.text
+    dismiss(sim)
+    assert sim.confidence() == warGoals.CONFIDENCE_AFTER_SANCTION
+    led = sim.player_led_unit()
+    main = sim.main_hq_for(sim.player_nation)
+    assert led is None or main is None or led.id != main.id    # no longer at the head of the Main HQ
+    # No second blow for a while.
+    sim.war_goal_state()["confidence"] = 0
+    next_day(sim)
+    assert len(sim.war_goal_state()["sanctions"]) == 1
+
+
+def test_without_the_ministry_the_player_is_sent_to_the_smallest_command(sim):
+    at_war(sim)
+    dismiss(sim)
+    politics = sim.politics
+    root = sim._get_root_nation_tag(sim.player_nation)
+    assert sim._take_war_ministry(sim.goal_issuer())
+    quiet(sim.daily_player_posting)                      # the player leaves the Main HQ
+    led = sim.player_led_unit()
+    assert led is not None
+    others = [u for u in sim._other_hqs(sim.player_nation, exclude={led.id})]
+    smallest = min(others, key=lambda u: (sim.command_men(u), str(u.id))) if others else None
+    sim.war_goal_state()["confidence"] = 0
+    next_day(sim)
+    now = sim.player_led_unit()
+    assert now is not None and now.id != led.id
+    if smallest is not None:
+        assert now.id == smallest.id
+    assert "relieved" in sim.events.current().event.text
+    assert politics.minister(root, "war") is not None
