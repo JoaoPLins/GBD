@@ -29,6 +29,7 @@ from navalBattleWindow import NavalBattleWindow
 from shipDesigner import ShipDesignWindow
 from saveMenu import SaveMenu
 from messageBar import MessageBar
+import unitSpeed
 from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
 
@@ -2376,7 +2377,8 @@ class Graphics:
                     soldiers_text += f"  ({unarmed} UNARMED: logistics bring rifles)"
             blit_fitted_text(soldiers_text, data_y + (line_h * 5))
             blit_fitted_text(f"Target Size: {getattr(unit, 'targetsize', getattr(unit, 'soldiers', 0))}", data_y + (line_h * 6))
-            blit_fitted_text(f"Status: {self._get_status_label(getattr(unit, 'status', 1))}", data_y + (line_h * 7))
+            blit_fitted_text(f"Status: {self._get_status_label(getattr(unit, 'status', 1))}   "
+                             f"Pace: {unitSpeed.step_hours(unit)} h a province", data_y + (line_h * 7))
             blit_fitted_text(f"Morale: {getattr(unit, 'morale', 100)}", data_y + (line_h * 8))
             blit_fitted_text(f"Org: {getattr(unit, 'organization', 100)}", data_y + (line_h * 9))
             supply_text = f"Supply: {getattr(unit, 'suply', 0)}"

@@ -37,6 +37,8 @@ from fiefRivalry import FiefRivalryMixin
 from stateCrisis import StateCrisisMixin
 from stateNavy import StateNavyMixin
 from warGoals import WarGoalsMixin
+from aiDemobilize import AiDemobilizeMixin
+import unitSpeed
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -98,7 +100,7 @@ VOLUNTEER_RATE = 0.003
 
 class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, CommanderInitiativeMixin,
 				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, JuntaMixin, AiCoupsMixin, StatePoliticsMixin,
-				 BorderWarMixin, FiefRivalryMixin, StateCrisisMixin, StateNavyMixin, WarGoalsMixin, threading.Thread, Saveable):
+				 BorderWarMixin, FiefRivalryMixin, StateCrisisMixin, StateNavyMixin, WarGoalsMixin, AiDemobilizeMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -279,6 +281,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self.daily_border()                   # the war across the border (borderWar)
 				self.daily_rivalry()                  # raids between feuding lords (fiefRivalry)
 				self.daily_war_goals()                # the government's goals and confidence (warGoals)
+				self.daily_ai_demobilization()        # armies go home after a war (aiDemobilize)
 				if self.current_day % 7 == 0:
 					self._weekly_hq_logistics()
 				if self.current_day > 30:
@@ -490,15 +493,9 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		return self.trains.get(str(train_id))
 
 	def _movement_ticks_for_unit(self, unit) -> int:
-		"""Return ticks required for one movement step."""
-		speed_value = getattr(unit, "speed", 1)
-		try:
-			speed_value = float(speed_value)
-		except (TypeError, ValueError):
-			speed_value = 1.0
-		if speed_value <= 0:
-			return 16
-		return max(1, int(round(16.0 / speed_value)))
+		"""Hours of marching for one province: cavalry rides faster, guns and wagons are slower
+		(unitSpeed)."""
+		return unitSpeed.step_hours(unit)
 
 	def _find_movement_index(self, unit_id):
 		for idx, movement in enumerate(self.moviment_list):
@@ -2233,7 +2230,12 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			ok, why = self.can_demobilize(hq)
 			if not ok:
 				return False, why
-			units = self.demobilize_units(hq)
+			return self.stand_down(hq, self.demobilize_units(hq))
+
+	def stand_down(self, hq, units):
+		"""Send the units home to stand down (demobilize does it for the player; after a war the
+		AI does it for the units the player doesn't command: aiDemobilize). Returns (True, text)."""
+		with self._state_lock:
 			by_home = {}
 			for unit in units:
 				by_home.setdefault(unit.home, []).append(unit)

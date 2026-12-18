@@ -43,6 +43,7 @@ One tick is one hour. Pause and five speeds (keys 1-5: 1, 2, 3, 5 and 24 hours a
 
 - Quartered units take 72 hours to mobilize, other non-ready states 12, ready units leave at once.
 - Units march about 7 hours, rest 6, and move province by province.
+- Speed by arm (`unitSpeed.py`): a province takes infantry, HQs and militia 16 hours, cavalry 10 (x1.6), supply columns 19 (x0.85) and artillery 23 (x0.7). The side panel shows the pace.
 - The player sees the route, mobilization time left and arrival estimate _(proposed)_.
 - Stop (right click on the province the unit stands in; `stop_unit`): the march is cancelled where the unit is, with a mobilization still counting down, an order its commander is sitting on and a voyage it hasn't boarded yet.
 - Demobilize (HQ window, on an HQ, at peace only): every unit under the HQ marches home. Militia secure their province; the others are quartered in the home's army bases and forts (artillery first, then bigger units) as far as there is room, and the rest go into reserve. New orders cancel it for that unit.
@@ -65,6 +66,7 @@ One order system for trains and boats (cargo task forces, see Navy), with two au
 Start with strength, supply, terrain and commander, plus some randomness _(proposed)_. Add the other rolls one at a time after playtesting.
 
 - A unit ordered in whose commander won't charge yet holds off at the edge of the province: it stays in the battle (scouting, guns firing, counted by its friends) and goes in once the odds are good. After 24 hours with no better odds, or with a commander under 30 loyalty, the attack is called off.
+- Speed in a fight: attackers close in at the pace of their arms (cavalry faster, guns slower), and guerrillas pull back the same way. A unit falling back is run down by faster enemies attacking it: it loses 12% of its men per point of speed the fastest chaser has over it (at most 25%, less when the chasers are fewer, half at night), half killed and half taken prisoner; a unit as fast as them gets away clean.
 - Hungry units (out of supply) fight at 0.75, lose 1.5× the morale, and a broken hungry unit may surrender (40%).
 - Artillery can bombard a neighbouring province (Ctrl + right click): by day, while the shells last, hitting units and buildings.
 - Arms: a soldier fires his weapon's direct damage (a Mauser 5, a Remington 2); a man with none fires 1. Daily, infantry, cavalry and artillery draw what they lack from the stores of the own province they stand in (`combat.arm_units`): the best rifles first, and artillery a gun for every 80 men; a private arms works bills the army. A raised unit is armed this way, at home or wherever weapons are stored (made, bought abroad, left in a depot). The side panel and the HQ window's unit card show how many men are unarmed; logistics bring weapons to them (see Logistics). Militia draw rifles from their province's stores too, after the army has drawn its share; the logistics bring them only the weapons the player sends (Send, Arm), never on their own. Starting stores (`equipment_start.csv`): Montevideo 6,495 rifles; Buenos Aires 12,000 Mauser 1891 (made by Argentina's arms works) and 30 Krupp guns, Bahia Blanca 2,000 Mausers, Corrientes and Parana 1,500 Remingtons each.
@@ -206,6 +208,7 @@ Built in `warAI.py` (`WarPlanner`), run daily by each nation's AI. Debug console
 - It keeps 1.5× what the fight needs; the surplus and the garrisons take provinces they can take alone (friendly border and empty provinces first), so a big army splits instead of chasing.
 - Hungry units count for 0.75, ours and theirs, so the AI goes for starving enemies. Guns at staging bombard the target.
 - The war AI never moves the player's units (only with the console's AIARMY on). Each nation moves only its own units: Brazil doesn't move Rio Grande do Sul's (how states' units work is still to be designed).
+- After a war (`aiDemobilize.py`): 7 days after the peace, unless the country is at war again, each AI nation stands its army down as the HQ window's Demobilize does (every unit away from home or not quartered marches home; supply columns, the navy's units and the player's own units are left alone). The player is told to stand their own units down.
 - A rising raises volunteers every month in the provinces it holds (0.3% of the party's supporters), so holding land matters for the rebels.
 - If the Blancos take the government, a Colorado rising works the same way with the sides inverted.
 

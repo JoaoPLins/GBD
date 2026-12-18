@@ -869,6 +869,8 @@ class DiplomacyManager(RegimeMixin, TreatyMixin, Saveable):
             war.ended = self._date()
             war.terms = list(terms)          # its own copy: the treaty log keeps another
             war.winner = winners[0] if winners else ""
+            if hasattr(sim, "schedule_demobilization"):
+                sim.schedule_demobilization(war)         # the armies go home in a few days (aiDemobilize)
             for entry in self.influence:
                 if entry["intervened"] == war.id:
                     entry["intervened"] = None
