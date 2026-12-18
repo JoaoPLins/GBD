@@ -184,3 +184,57 @@ def test_without_the_ministry_the_player_is_sent_to_the_smallest_command(sim):
         assert now.id == smallest.id
     assert "relieved" in sim.events.current().event.text
     assert politics.minister(root, "war") is not None
+
+
+def test_a_high_confidence_earns_a_promotion(sim):
+    at_war(sim)
+    dismiss(sim)
+    player = sim.people_manager.get_player()
+    rank = player.rank
+    assert sim.promotion_progress() == (0.0, warGoals.PROMOTION_POINTS)
+    sim.war_goal_state()["confidence"] = 100
+    next_day(sim, 10)
+    points, need = sim.promotion_progress()
+    assert 9 <= points < need
+    next_day(sim, 25)
+    assert player.rank == rank + 1
+    event = sim.events.current()
+    assert event is not None and "promotes you" in event.event.text
+    dismiss(sim)
+    progress = sim.promotion_progress()
+    assert progress is None or progress[0] < 10      # None once a General
+
+
+def test_a_promoted_player_may_ask_for_a_bigger_command(sim):
+    at_war(sim)
+    dismiss(sim)
+    assert sim._take_war_ministry(sim.goal_issuer())
+    quiet(sim.daily_player_posting)
+    led = sim.player_led_unit()
+    small = quiet(sim._form_field_command, sim.player_nation, 0, __import__("random").Random(3))
+    quiet(sim._repost_player, "test", __import__("random").Random(1), demote=True)
+    led = sim.player_led_unit()
+    bigger = sim._bigger_command_for_player()
+    assert bigger is not None and sim.command_men(bigger) > sim.command_men(led)
+    quiet(sim.promote_player, sim.goal_issuer())
+    event = sim.events.current()
+    assert event.event.options[0].effects == {"confidence": "bigger_command"}
+    quiet(sim.events.choose, 0)
+    assert sim.player_led_unit().id == bigger.id
+
+
+def test_the_superiors_think_of_the_player_by_the_confidence(sim):
+    at_war(sim)
+    dismiss(sim)
+    player = sim.people_manager.get_player()
+    head = sim.goal_issuer()
+    sim.war_goal_state()["confidence"] = 100
+    sim.war_goal_state()["relations_day"] = 0
+    next_day(sim)
+    mods = [m for m in head.opinion_modifiers.get(player.id, []) if m[0] == warGoals.RELATIONS_REASON]
+    assert mods == [[warGoals.RELATIONS_REASON, 20, 2]]
+    sim.war_goal_state()["confidence"] = 10
+    sim.war_goal_state()["relations_day"] = 0
+    next_day(sim)
+    mods = [m for m in head.opinion_modifiers.get(player.id, []) if m[0] == warGoals.RELATIONS_REASON]
+    assert mods == [[warGoals.RELATIONS_REASON, -16, 2]]

@@ -2212,6 +2212,7 @@ class Graphics:
             self.screen.blit(label, label.get_rect(midleft=(x, rect.centery)))
             x += label.get_width() + gap
         self.points_hud_rect = rect
+        self._draw_confidence_tooltip(sim)
 
     @staticmethod
     def _score_color(value):
@@ -2235,7 +2236,51 @@ class Graphics:
             trend = sim.confidence_trend()
             arrow = " +" if trend > 0.5 else (" -" if trend < -0.5 else "")
             out.append((f"Confidence {value:.0f}{arrow}", self._score_color(value)))
+            progress = sim.promotion_progress() if hasattr(sim, "promotion_progress") else None
+            if progress is not None:
+                out.append((f"Promotion {int(progress[0])}/{int(progress[1])}",
+                            (126, 196, 106) if progress[0] > 0 else theme.PANEL_TEXT_DIM))
         return out
+
+    def _confidence_tooltip_lines(self, sim):
+        """What the confidence means, for the mouse over the top strip's counters."""
+        if not hasattr(sim, "goal_issuer"):
+            return []
+        war = sim.goal_war()
+        issuer = sim.goal_issuer(war)
+        if issuer is None:
+            return []
+        import warGoals
+        value = sim.confidence()
+        lines = [f"Confidence {value:.0f}: {sim.goal_issuer_title(issuer, war)}'s trust in you "
+                 f"({sim.confidence_trend():+.1f} a month).",
+                 "Goals met and good morale raise it; failed goals and bad morale lower it."]
+        progress = sim.promotion_progress()
+        if progress is not None:
+            lines.append(f"Over {warGoals.PROMOTION_FROM:.0f} at war it earns promotion points: "
+                         f"{progress[0]:.0f}/{progress[1]:.0f} for the next rank.")
+        lines.append(f"Your superiors' opinion of you: {(value - warGoals.RELATIONS_EVEN) / warGoals.RELATIONS_SCALE:+.0f} from it.")
+        lines.append(f"Under {warGoals.CONFIDENCE_WARNING:.0f} you are warned; at 0 the government takes "
+                     "the War ministry or your command.")
+        return lines
+
+    def _draw_confidence_tooltip(self, sim):
+        rect = getattr(self, "points_hud_rect", None)
+        if rect is None or not rect.collidepoint(pygame.mouse.get_pos()):
+            return
+        lines = self._confidence_tooltip_lines(sim)
+        if not lines:
+            return
+        font = self.ui_font
+        line_h = font.get_linesize() + 2
+        width = max(font.size(line)[0] for line in lines) + 20
+        box = pygame.Rect(0, 0, width, line_h * len(lines) + 12)
+        box.topright = (rect.right, rect.bottom + 4)
+        box.left = max(4, box.left)
+        pygame.draw.rect(self.screen, (24, 26, 24), box)
+        pygame.draw.rect(self.screen, theme.PANEL_HEADER, box, 1)
+        for i, line in enumerate(lines):
+            self.screen.blit(font.render(line, True, theme.PANEL_TEXT), (box.left + 10, box.top + 6 + i * line_h))
 
     def _draw_ui_overlay(self) -> None:
         """Draw top UI bar and simulation time text above map layers."""

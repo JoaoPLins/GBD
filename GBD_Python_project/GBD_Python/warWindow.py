@@ -277,7 +277,13 @@ class WarWindow(LogisticsWindow):
         y += line_h
         self._text(f"Set by {sim.goal_issuer_title(issuer, war)}. Morale moves it {trend:+.1f} a month.",
                    (x, y), theme.PANEL_TEXT_DIM, width=w)
-        y += line_h + 4
+        y += line_h
+        progress = sim.promotion_progress() if hasattr(sim, "promotion_progress") else None
+        if progress is not None:
+            self._text(f"Toward promotion: {progress[0]:.0f}/{progress[1]:.0f} (earned while confidence is over 70)",
+                       (x, y), GOOD if progress[0] > 0 else theme.PANEL_TEXT_DIM, width=w)
+            y += line_h
+        y += 4
         rows = sim.war_goal_rows()
         if not rows:
             self._text("No goals yet.", (x, y), theme.PANEL_TEXT_DIM)

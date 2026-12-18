@@ -229,7 +229,7 @@ class CommandRightsMixin:
 				and (main is None or u.id != main.id) and self.ministry_of_unit(u) == "war"
 				and not self._naval_unit(u)]
 
-	def _repost_player(self, why, rng, demote=False):
+	def _repost_player(self, why, rng, demote=False, bigger=False):
 		"""Give the player another HQ: the biggest if the minister likes them, the smallest if not,
 		else one at random. Its commander goes to the staff; the Main HQ (if the player left it)
 		gets the minister's pick."""
@@ -248,7 +248,7 @@ class CommandRightsMixin:
 		if demote:
 			target = min(hqs, key=lambda u: (self.command_men(u), str(u.id)))
 			mood = "a backwater command"
-		elif opinion >= LIKED:
+		elif bigger or opinion >= LIKED:
 			target = max(hqs, key=lambda u: (self.command_men(u), str(u.id)))
 			mood = "a bigger command"
 		elif opinion <= DISLIKED:

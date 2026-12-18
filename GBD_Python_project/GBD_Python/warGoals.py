@@ -20,6 +20,12 @@ HQ, as anyone without the ministry does); otherwise the player is relieved of th
 sent to the smallest command there is. A popup says so, and the government gives them a new start
 (the confidence back to 25) and no second blow for 60 days. Under 15 a warning comes first.
 
+A high confidence pays: every day of war it stands over 70 it adds (confidence - 70) / 30 to the
+player's promotion points (a goal met adds 4 more while over 60), and at 30 points the government
+promotes the player a rank (up to General); a player without the War ministry may then ask for a
+bigger command. Each month the head of state and the war minister think better of the player
+the higher it is ((confidence - 50) / 2.5: +20 at 100, -20 at 0).
+
 State in `self.war_goals` (saved): goals, confidence, its recent changes, the wars scored.
 """
 
@@ -45,11 +51,22 @@ KINDS = ("take", "hold", "destroy")
 CONFIDENCE_WARNING = 15.0          # under it the player is warned (once until it climbs back)
 CONFIDENCE_AFTER_SANCTION = 25.0   # where the confidence stands after the government acts
 SANCTION_COOLDOWN_DAYS = 60
+PROMOTION_FROM = 70.0              # confidence over it earns promotion points
+PROMOTION_POINTS = 30.0            # points for a rank
+GOAL_MET_POINTS = 4.0              # a goal met, while confidence is over GOAL_POINTS_FROM
+GOAL_POINTS_FROM = 60.0
+RELATIONS_EVEN = 50.0              # the superiors' opinion: (confidence - 50) / 2.5
+RELATIONS_SCALE = 2.5
+RELATIONS_REASON = "Confidence in your command"
 KIND_WORDS = {"take": "Take", "hold": "Hold", "destroy": "Destroy"}
 
 
 def _clip(value, low, high):
 	return max(low, min(high, value))
+
+
+import ranks
+from events import Event, EventOption
 
 
 class WarGoalsMixin:
@@ -142,6 +159,7 @@ class WarGoalsMixin:
 		state = self.war_goal_state()
 		self._score_ended_wars(state)
 		war = self.goal_war()
+		self._superiors_month(state, war)
 		if war is None:
 			state["goals"] = []
 			gap = CONFIDENCE_PEACE - state["confidence"]
@@ -161,6 +179,7 @@ class WarGoalsMixin:
 		state["goals"] = [g for g in state["goals"]
 						  if g["status"] == "open" or today - g.get("closed", today) < 30]
 		self._confidence_consequences(state, war, issuer)
+		self._promotion_points(state, war, issuer)
 		for kind in KINDS:
 			if any(g["kind"] == kind and g["status"] == "open" for g in state["goals"]):
 				continue
@@ -230,7 +249,6 @@ class WarGoalsMixin:
 		self._goal_note(text)
 		events = getattr(self, "events", None)
 		if events is not None and hasattr(events, "offer"):
-			from events import Event, EventOption
 			events.offer(Event(id=f"confidence_lost_{len(state['sanctions'])}", title="The government loses confidence",
 							   text=text, nation=self.player_nation, options=[EventOption("Understood")]),
 						 self.player_nation)
@@ -250,6 +268,99 @@ class WarGoalsMixin:
 		if hasattr(politics, "add_opinion_modifier"):
 			politics.add_opinion_modifier(player, issuer.id, "Took the War ministry from us", -15, months=24)
 		return True
+
+	# --- When the confidence is high ---------------------------------------------------
+
+	def promotion_progress(self):
+		"""(points, points needed), or None when there is no rank to win (General, or no army rank)."""
+		player = self.people_manager.get_player()
+		rank = getattr(player, "rank", None) if player is not None else None
+		if rank is None or rank >= len(ranks.RANKS) - 1:
+			return None
+		return float(self.war_goal_state().get("promotion", 0.0)), PROMOTION_POINTS
+
+	def _promotion_points(self, state, war, issuer):
+		confidence = state["confidence"]
+		if confidence > PROMOTION_FROM:
+			state["promotion"] = float(state.get("promotion", 0.0)) + min(1.0, (confidence - PROMOTION_FROM) / 30)
+		progress = self.promotion_progress()
+		if progress is None or progress[0] < PROMOTION_POINTS:
+			return None
+		return self.promote_player(issuer, war)
+
+	def promote_player(self, issuer, war=None):
+		player = self.people_manager.get_player()
+		state = self.war_goal_state()
+		if player is None or getattr(player, "rank", None) is None or player.rank >= len(ranks.RANKS) - 1:
+			return None
+		ranks.set_rank(player, player.rank + 1)
+		state["promotion"] = 0.0
+		state.setdefault("promotions", []).append((self._goal_date_text(), player.rank))
+		who = self.goal_issuer_title(issuer, war)
+		text = (f"{who} is pleased with your conduct of the war and promotes you to "
+				f"{ranks.rank_name(player.rank)}.")
+		bigger = self._bigger_command_for_player()
+		options = [EventOption("Understood")]
+		if bigger is not None:
+			text += f" You may ask for a bigger command: {bigger.name} ({self.command_men(bigger):,} men)."
+			options = [EventOption("Ask for the bigger command", {"confidence": "bigger_command"}),
+					   EventOption("Stay with your men")]
+		self._goal_note(text)
+		events = getattr(self, "events", None)
+		if events is not None and hasattr(events, "offer"):
+			events.offer(Event(id=f"confidence_promotion_{len(state['promotions'])}", title="Promoted",
+							   text=text, nation=self.player_nation, options=options),
+						 self.player_nation)
+		return player.rank
+
+	def _bigger_command_for_player(self):
+		"""The biggest HQ (not the Main HQ) with more men than the player's, for a player who
+		doesn't hold the War ministry (with it they post themselves)."""
+		if self.holds_war_ministry() or (hasattr(self, "feudal_player") and self.feudal_player()):
+			return None
+		led = self.player_led_unit()
+		mine = self.command_men(led) if led is not None else 0
+		hqs = [u for u in self._other_hqs(self.player_nation, exclude={led.id} if led is not None else ())
+			   if self.command_men(u) > mine]
+		return max(hqs, key=lambda u: (self.command_men(u), str(u.id))) if hqs else None
+
+	def confidence_event_choice(self, what):
+		if what != "bigger_command":
+			return None
+		target = self._bigger_command_for_player()
+		if target is None:
+			self._goal_note("There is no bigger command to give you now.")
+			return None
+		return self._repost_player("a promotion", self._posting_rng("promotion"), bigger=True)
+
+	def _superiors_month(self, state, war):
+		"""Monthly, the head of state and the war minister think of the player by the confidence."""
+		today = self._goal_day()
+		if today < int(state.get("relations_day", 0)):
+			return
+		state["relations_day"] = today + 30
+		player = self.people_manager.get_player()
+		issuer = self.goal_issuer(war)
+		politics = getattr(self, "politics", None)
+		if player is None or issuer is None:
+			return
+		value = int(round((state["confidence"] - RELATIONS_EVEN) / RELATIONS_SCALE))
+		superiors = [issuer]
+		minister = politics.minister(self._get_root_nation_tag(self.player_nation), "war") \
+			if politics is not None and hasattr(politics, "minister") else None
+		if minister is not None and minister.id not in (issuer.id, player.id):
+			superiors.append(minister)
+		for person in superiors:
+			mods = getattr(person, "opinion_modifiers", None)
+			if mods is None:
+				continue
+			kept = [m for m in mods.get(player.id, []) if m[0] != RELATIONS_REASON]
+			if value:
+				kept.append([RELATIONS_REASON, value, 2])
+			if kept:
+				mods[player.id] = kept
+			else:
+				mods.pop(player.id, None)
 
 	def _goal_note(self, text):
 		self.__dict__.setdefault("player_messages", []).append(text)
@@ -341,6 +452,9 @@ class WarGoalsMixin:
 		change = REWARDS[key][0 if met else 1]
 		text = self.goal_text(goal)
 		self.change_confidence(change, f"{'Met' if met else 'Failed'}: {text}")
+		if met and self.confidence() > GOAL_POINTS_FROM:
+			state = self.war_goal_state()
+			state["promotion"] = float(state.get("promotion", 0.0)) + GOAL_MET_POINTS
 		self.war_goal_state()["next"][goal["kind"]] = today + NEW_GOAL_DAYS
 		who = self.goal_issuer_title(issuer, war)
 		self._goal_note(f"{'Goal met' if met else 'Goal failed'}: {text}. {who}'s confidence in you {change:+d}.")
