@@ -1,5 +1,5 @@
 """What commanders do with their orders and their posts (mixed into simulation.Simulation).
-docs/commander_behaviours.md keeps the list of behaviours, built and planned.
+docs/game-mechanics/commander_behaviours.md keeps the list of behaviours, built and planned.
 
 Orders. A move the player gives a unit goes through its commander (order_unit_move). How far
 they go along is their trust: half their loyalty plus half (50 + their opinion of the player),
@@ -29,7 +29,7 @@ posted beside a neighbour whose land their country claims, stages incidents so t
 own government presses the claims (treaties.py); after three in a year, against a neighbour
 that isn't a major and that their country outmatches 1.5 to 1, it may (35%) go to war over them.
 
-More, each in docs/commander_behaviours.md:
+More, each in docs/game-mechanics/commander_behaviours.md:
   * Rivals: sent to a fight where a commander they dislike (opinion under -30) is fighting,
 	they lose 30 trust and are "in no hurry to help"; arriving after it, they say so.
   * Feigned illness: given a command they don't want (smaller than the one they have, or
