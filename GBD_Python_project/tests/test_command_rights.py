@@ -124,3 +124,27 @@ def test_with_the_ministry_the_player_can_take_a_command_themselves(sim):
     assert sim.player_led_unit() is main and unit.leader_id != player.id
     lose_war_ministry(sim)
     assert player not in sim.commander_candidates(unit, include_player=True)
+
+
+def test_without_the_ministry_the_player_appoints_only_officers_below_their_rank(sim):
+    import ranks
+    player = sim.people_manager.get_player()
+    player.action_points, player.influence_points = 10, 500
+    assert sim.appoint_rank_limit(player, sim.main_hq_for("URU")) is None     # the War ministry appoints
+    lose_war_ministry(sim)
+    hq = quiet(sim.daily_player_posting)
+    sub = sim._find_unit_by_id(hq.subordinate_units_ids[0])
+    quiet(sim.relieve_commander, sub.id)
+    ranks.set_rank(player, 2)
+    assert sim.appoint_rank_limit(player, sub) == 2
+    fit = [p for p in sim.commander_candidates(sub) if sim.can_command(p, sub)[0]]
+    senior = next((p for p in fit if (p.rank or 0) >= 2), None)
+    if senior is None:
+        senior = fit[0]
+        ranks.set_rank(senior, 3)
+    ok, text = quiet(sim.appoint_commander, sub.id, senior.id, by=player)
+    assert not ok and "below your own rank" in text
+    junior = next((p for p in fit if (p.rank or 0) < 2 and p is not senior), None)
+    if junior is not None and sim.can_command(junior, sub)[0]:
+        ok, text = quiet(sim.appoint_commander, sub.id, junior.id, by=player)
+        assert ok, text

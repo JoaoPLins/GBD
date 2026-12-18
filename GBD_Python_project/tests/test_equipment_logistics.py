@@ -162,7 +162,9 @@ def test_the_player_sends_a_chosen_weapon_by_column_and_the_unit_swaps(sim):
     assert unit.equipment.get(MAUSER) == 600
     # The Remingtons it replaced are left in the province, if it has a store, else carried
     # (later the planner may send them on to units that have none).
-    left = province(sim, 3).equipment.get(REMINGTON, 0) + unit.equipment.get(REMINGTON, 0)
+    # (The province's militia may draw some of them from the store.)
+    left = province(sim, 3).equipment.get(REMINGTON, 0) + sum(
+        u.equipment.get(REMINGTON, 0) for u in sim._all_units() if u.location == 3)
     assert left == 600
 
 

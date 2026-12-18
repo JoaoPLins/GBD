@@ -537,7 +537,8 @@ class HQWindow(LogisticsWindow):
         rows = []
         needed = sim.required_rank(unit)
         dismiss_ip = sim.dismissal_cost(unit) if getattr(unit, "leader_id", 0) else 0
-        candidates = sorted(sim.commander_candidates(unit, include_player=True),
+        candidates = sorted([p for p in sim.commander_candidates(unit, include_player=True)
+                             if sim.outranked_by(player, p, unit)],      # only officers below the player's rank
                             key=lambda p: (p.Personality != 0, (p.rank or 0) < needed, -self._army_key(p), p.familyName))
         for person in candidates[:200]:
             ranked = (person.rank or 0) >= needed
@@ -564,6 +565,9 @@ class HQWindow(LogisticsWindow):
                           fac_color, theme.PANEL_TEXT,
                           theme.PANEL_TEXT, GOOD if opinion > 0 else BAD if opinion < 0 else theme.PANEL_TEXT], hook))
         note = f"Needs a {rank_name(needed)}: promote lower ranks first."
+        limit = sim.appoint_rank_limit(player, unit)
+        if limit is not None:
+            note += f"  Only officers below your rank ({rank_name(limit)})."
         if dismiss_ip:
             note += f"  Replacing costs {dismiss_ip} IP."
         self._text(note, (area.left, area.top), theme.PANEL_HEADER, width=area.width)

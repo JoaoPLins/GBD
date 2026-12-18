@@ -12,7 +12,10 @@ def quiet(fn, *args, **kwargs):
 
 
 def rising(sim):
-    return quiet(sim.start_civil_war, "URU", 2)
+    war = quiet(sim.start_civil_war, "URU", 2)
+    while sim.events.current() is not None and sim.events.current().event.id.startswith("war_declared"):
+        quiet(sim.events.choose, 0)          # the player reads the notice that the war began
+    return war
 
 
 def foreign_province(sim, host):

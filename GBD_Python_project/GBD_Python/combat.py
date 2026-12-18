@@ -31,6 +31,8 @@ Organization comes back by itself, an hour at a time, except for units that are 
 mobilizing, fighting or out of supply.
 """
 import random
+
+import unitSpeed
 from collections import defaultdict
 
 import lifecycle
@@ -91,6 +93,9 @@ ARTILLERY_RANGE = 700     # guns reach under this
 APPROACH_DISTANCE = 450   # a unit marching in from the next province starts this far, at least
 APPROACH_PER_TICK = 20    # ... plus this for each hour it still has to march
 MIN_DISTANCE = 20
+PURSUIT_RATE = 0.12       # share of a retreating unit's men lost per point of speed the pursuers have over it
+PURSUIT_MAX = 0.25        # at most (cavalry on guns: 0.12 x 1.3 = 16%; on infantry: 7%)
+PURSUIT_NIGHT = 0.5       # in the dark the pursuit loses them
 ADVANCE_PER_HOUR = 35     # how far a fully organized attacker closes in an hour of daylight
 GUERRILLA_WITHDRAW = 10   # how far a guerrilla side opens the gap each hour
 NO_COMMANDER_SKILL = 40
@@ -1085,7 +1090,8 @@ class CombatManager(Saveable):
                 movers = [u for u in units[side] if battle.stance.get(u.id) in ATTACKING_STANCES and sight[u.id]]
                 if movers:
                     org = sum(u.organization for u in movers) / len(movers)
-                    step = max(step, ADVANCE_PER_HOUR * org / 100 * (1 if daylight == 1 else 0.4))
+                    pace = unitSpeed.group_speed(movers)       # horsemen close faster, guns slower
+                    step = max(step, ADVANCE_PER_HOUR * pace * org / 100 * (1 if daylight == 1 else 0.4))
             why = "attackers close in"
             for side in ("a", "b"):
                 if not any(battle.stance.get(u.id) == GUERRILLA for u in units[side]):
@@ -1096,7 +1102,8 @@ class CombatManager(Saveable):
                     if night > step:
                         step, why = night, "guerrillas creep in under darkness" + (" past the pickets" if guarded else "")
                 elif step <= 0:
-                    step, why = -GUERRILLA_WITHDRAW, "guerrillas pull back by daylight"
+                    pace = unitSpeed.group_speed([u for u in units[side] if battle.stance.get(u.id) == GUERRILLA])
+                    step, why = -GUERRILLA_WITHDRAW * pace, "guerrillas pull back by daylight"
             before = battle.distance
             battle.distance = max(MIN_DISTANCE, int(battle.distance - step))
             if battle.distance != before:
@@ -1704,11 +1711,64 @@ class CombatManager(Saveable):
                             public=True)
             return
         battle.cornered.discard(unit.id)
+        if battle_side is not None:
+            self._pursue(battle, unit, battle.other(battle_side), verb)
+            if int(unit.soldiers) <= 0:
+                return
         sim.pathing(unit.id, refuge, allow_neutral=True)
         self.retreating[unit.id] = refuge
         self._note(battle, "Retreat", f"{self._name(unit)} {verb}, falling back to {self._province_name(refuge)}", unit)
         self.report(unit.nation, f"{battle.name}: {self._name(unit)} {verb} and falls back to "
                                  f"{self._province_name(refuge)}.", public=True)
+
+    def _pursue(self, battle, unit, enemy_side, verb):
+        """Faster enemies who attacked run down a unit that falls back: the speed gap and their
+        numbers against it decide how many of its men are cut down or taken (unitSpeed)."""
+        pursuers = [u for u in self._units(battle, enemy_side)
+                    if self.can_fight(u) and u.type not in NON_COMBAT_TYPES and u.id not in self.retreating
+                    and battle.stance.get(u.id) in ATTACKING_STANCES and int(u.soldiers) > 0]
+        if not pursuers or int(unit.soldiers) <= 0:
+            return
+        fastest = max(unitSpeed.speed(u) for u in pursuers)
+        gap = fastest / unitSpeed.speed(unit)
+        if gap < 1 + 1e-6:
+            if fastest < unitSpeed.speed(unit):
+                self._note(battle, "Pursuit", f"{self._name(unit)} outpaces the enemy and gets away", unit)
+            return
+        chasers = sum(int(u.soldiers) for u in pursuers if unitSpeed.speed(u) >= fastest - 1e-6)
+        share = min(PURSUIT_MAX, PURSUIT_RATE * (gap - 1)) * min(1.0, chasers / max(1, int(unit.soldiers)))
+        if light(self.sim.current_hour) < 1:
+            share *= PURSUIT_NIGHT
+        men = int(round(int(unit.soldiers) * share))
+        if men <= 0:
+            return
+        taken = men // 2
+        killed = men - taken
+        side = "a" if battle.other("a") == enemy_side else "b"
+        origin = self._root(unit.nation)
+        unit.soldiers -= men
+        unit.losses = getattr(unit, "losses", 0) + men
+        battle.losses[unit.id] += men
+        battle.side_losses[side] += men
+        battle.killed[side] += killed
+        self.war_losses[origin] += men
+        stats = self.war_stats[battle.war_id]
+        stats["killed"][origin] += killed
+        captor = battle.tags[enemy_side] if getattr(battle, "feud", None) is None else None
+        if captor is not None and taken:
+            self.prisoners[captor][origin] += taken
+            stats["captured"][origin] += taken
+        else:
+            stats["killed"][origin] += taken
+        unit.morale = max(0, unit.morale - int(round(share * MORALE_PER_LOSS)))
+        unit.calculate_visibility()
+        chaser = max((u for u in pursuers if unitSpeed.speed(u) >= fastest - 1e-6), key=lambda u: int(u.soldiers))
+        self._note(battle, "Pursuit", f"{self._name(chaser)} runs down {self._name(unit)} as it {verb}: "
+                                      f"{killed} cut down, {taken if captor else 0} taken", chaser, unit)
+        self.report(unit.nation, f"{battle.name}: {self._name(unit)} is pursued by {self._name(chaser)} and loses "
+                                 f"{men:,} men as it falls back.", public=True)
+        if int(unit.soldiers) <= 0:
+            self.destroy(battle, unit)
 
     def _standoff(self, battle):
         """Nobody attacks. The side that doesn't hold the province has to move: it pulls out if

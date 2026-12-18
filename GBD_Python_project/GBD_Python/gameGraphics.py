@@ -28,6 +28,8 @@ from portWindow import PortWindow
 from navalBattleWindow import NavalBattleWindow
 from shipDesigner import ShipDesignWindow
 from saveMenu import SaveMenu
+from messageBar import MessageBar
+import unitSpeed
 from eventWindow import EventWindow
 from unitCreationWindow import UnitCreationWindow
 
@@ -115,6 +117,7 @@ class Graphics:
         self.ship_design_window = ShipDesignWindow(self)
         self.naval_battle_window = NavalBattleWindow(self)
         self.save_menu = SaveMenu(self)
+        self.message_bar = MessageBar(self)
         self.unit_creation_window = UnitCreationWindow(self)
 
         # Load base map if available
@@ -2190,7 +2193,11 @@ class Graphics:
             ip_day += politics.lobby_leader_ip(player)
         text = (f"AP {player.action_points:.1f}/{AP_MAX}   "
                 f"IP {int(player.influence_points)} (+{ip_day:.1f}/day)")
-        rect = pygame.Rect(0, 0, font.size(text)[0] + 24, date_rect.height)
+        segments = [(text, theme.PANEL_TEXT)]
+        segments += self._morale_confidence_segments(sim)
+        gap = 18
+        width = sum(font.size(t)[0] for t, _ in segments) + gap * (len(segments) - 1)
+        rect = pygame.Rect(0, 0, width + 24, date_rect.height)
         rect.topright = (date_rect.left - 4, 0)
         buttons = getattr(getattr(self, "save_menu", None), "load_button_rect", None)
         if buttons is not None and rect.left < buttons.right + 8:
@@ -2199,9 +2206,81 @@ class Graphics:
         if rect.size not in cache:
             cache[rect.size] = theme.make_steel_panel(rect.size)
         self.screen.blit(cache[rect.size], rect)
-        label = font.render(text, True, theme.PANEL_TEXT)
-        self.screen.blit(label, label.get_rect(midleft=(rect.left + 12, rect.centery)))
+        x = rect.left + 12
+        for part, color in segments:
+            label = font.render(part, True, color)
+            self.screen.blit(label, label.get_rect(midleft=(x, rect.centery)))
+            x += label.get_width() + gap
         self.points_hud_rect = rect
+        self._draw_confidence_tooltip(sim)
+
+    @staticmethod
+    def _score_color(value):
+        if value >= 60:
+            return (126, 196, 106)
+        if value >= 35:
+            return (230, 190, 100)
+        return (226, 96, 72)
+
+    def _morale_confidence_segments(self, sim):
+        """The nation's morale and, while a government sets the player goals, its confidence
+        in the player (warGoals), for the top strip."""
+        out = []
+        morale = getattr(sim, "morale", None)
+        tag = getattr(sim, "player_nation", None)
+        if morale is not None and tag:
+            value = morale.national(sim._get_root_nation_tag(tag))
+            out.append((f"Morale {value:.0f}", self._score_color(value)))
+        if hasattr(sim, "goal_issuer") and sim.goal_issuer(sim.goal_war()) is not None:
+            value = sim.confidence()
+            trend = sim.confidence_trend()
+            arrow = " +" if trend > 0.5 else (" -" if trend < -0.5 else "")
+            out.append((f"Confidence {value:.0f}{arrow}", self._score_color(value)))
+            progress = sim.promotion_progress() if hasattr(sim, "promotion_progress") else None
+            if progress is not None:
+                out.append((f"Promotion {int(progress[0])}/{int(progress[1])}",
+                            (126, 196, 106) if progress[0] > 0 else theme.PANEL_TEXT_DIM))
+        return out
+
+    def _confidence_tooltip_lines(self, sim):
+        """What the confidence means, for the mouse over the top strip's counters."""
+        if not hasattr(sim, "goal_issuer"):
+            return []
+        war = sim.goal_war()
+        issuer = sim.goal_issuer(war)
+        if issuer is None:
+            return []
+        import warGoals
+        value = sim.confidence()
+        lines = [f"Confidence {value:.0f}: {sim.goal_issuer_title(issuer, war)}'s trust in you "
+                 f"({sim.confidence_trend():+.1f} a month).",
+                 "Goals met and good morale raise it; failed goals and bad morale lower it."]
+        progress = sim.promotion_progress()
+        if progress is not None:
+            lines.append(f"Over {warGoals.PROMOTION_FROM:.0f} at war it earns promotion points: "
+                         f"{progress[0]:.0f}/{progress[1]:.0f} for the next rank.")
+        lines.append(f"Your superiors' opinion of you: {(value - warGoals.RELATIONS_EVEN) / warGoals.RELATIONS_SCALE:+.0f} from it.")
+        lines.append(f"Under {warGoals.CONFIDENCE_WARNING:.0f} you are warned; at 0 the government takes "
+                     "the War ministry or your command.")
+        return lines
+
+    def _draw_confidence_tooltip(self, sim):
+        rect = getattr(self, "points_hud_rect", None)
+        if rect is None or not rect.collidepoint(pygame.mouse.get_pos()):
+            return
+        lines = self._confidence_tooltip_lines(sim)
+        if not lines:
+            return
+        font = self.ui_font
+        line_h = font.get_linesize() + 2
+        width = max(font.size(line)[0] for line in lines) + 20
+        box = pygame.Rect(0, 0, width, line_h * len(lines) + 12)
+        box.topright = (rect.right, rect.bottom + 4)
+        box.left = max(4, box.left)
+        pygame.draw.rect(self.screen, (24, 26, 24), box)
+        pygame.draw.rect(self.screen, theme.PANEL_HEADER, box, 1)
+        for i, line in enumerate(lines):
+            self.screen.blit(font.render(line, True, theme.PANEL_TEXT), (box.left + 10, box.top + 6 + i * line_h))
 
     def _draw_ui_overlay(self) -> None:
         """Draw top UI bar and simulation time text above map layers."""
@@ -2343,7 +2422,8 @@ class Graphics:
                     soldiers_text += f"  ({unarmed} UNARMED: logistics bring rifles)"
             blit_fitted_text(soldiers_text, data_y + (line_h * 5))
             blit_fitted_text(f"Target Size: {getattr(unit, 'targetsize', getattr(unit, 'soldiers', 0))}", data_y + (line_h * 6))
-            blit_fitted_text(f"Status: {self._get_status_label(getattr(unit, 'status', 1))}", data_y + (line_h * 7))
+            blit_fitted_text(f"Status: {self._get_status_label(getattr(unit, 'status', 1))}   "
+                             f"Pace: {unitSpeed.step_hours(unit)} h a province", data_y + (line_h * 7))
             blit_fitted_text(f"Morale: {getattr(unit, 'morale', 100)}", data_y + (line_h * 8))
             blit_fitted_text(f"Org: {getattr(unit, 'organization', 100)}", data_y + (line_h * 9))
             supply_text = f"Supply: {getattr(unit, 'suply', 0)}"
@@ -2987,6 +3067,7 @@ class Graphics:
         widths = [font.size(label)[0] + 16 for _, label in self.UNIT_FILTERS]
         total_w = sum(widths) + gap * (len(widths) - 1) + 12
         bar = pygame.Rect(first.left - 6 - 8 - total_w, first.top - 6, total_w, btn_h + 12)
+        self._unit_filter_bar_rect = bar
         cache = getattr(self, "_top_bar_panels", None)
         if cache is None:
             cache = self._top_bar_panels = {}
@@ -3048,9 +3129,15 @@ class Graphics:
         if self.logistics_window.open or self.industry_window.open or self.politics_window.open or self.people_window.open or self.hq_window.open or self.war_window.open or self.diplomacy_window.open or self.ship_design_window.open or self.naval_battle_window.open or self.economy_window.open or self.junta_window.open or self.state_window.open:
             self._map_mode_button_rects = []
             self._unit_filter_button_rects = []
+            self.message_bar.hide()
         else:
             self._draw_map_mode_bar()
             self._draw_unit_filter_bar()
+            bar = getattr(self, "_unit_filter_bar_rect", None)
+            if bar is not None:
+                self.message_bar.draw(10, bar.left - 8, bar.bottom, bar.height)
+            else:
+                self.message_bar.hide()
 
         # Battle panel on the left while the selected unit is fighting (under the windows).
         self.battle_panel.draw()

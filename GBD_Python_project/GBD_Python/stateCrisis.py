@@ -197,8 +197,13 @@ class StateCrisisMixin:
 			war = War(id=len(self.wars) + 1, name=f"{party.short} rising", side_a=[self._get_root_nation_tag(tag)],
 					  side_b=[rebel], kind="civil",
 					  started=(self.current_year, self.current_month, self.current_day), nation=tag, party_id=party_id)
+			war.leaders[rebel] = leader.id
 			self.wars.append(war)
 			state["rising"] = war.id
+			self.announce_war(war, f"{self._person_name(leader)} calls the {party.name} out against President "
+								   f"{self._person_name(governor)} of {self.nation_label(tag)}: the {self.nation_label(rebel)} fights to take power, "
+								   f"and {self.nation_label(self._get_root_nation_tag(tag))} fights for the state.",
+							  title=f"{party.short} rising")
 			loyal = {u.location for u in self._all_units() if u.nation == tag and getattr(u, "type", None) in FIGHTING}
 			provinces, units = [], []
 			for pid, fief in sorted(state["fiefs"].items(), key=lambda kv: int(kv[0])):

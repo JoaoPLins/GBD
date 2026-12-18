@@ -140,3 +140,17 @@ def test_monthly_hq_commanders_run(sim, monkeypatch):
     assert before > 0
     quiet(sim._monthly_hq_commanders)
     assert empty() == before - 1                              # one empty command a month is filled
+
+
+def test_an_hq_commander_gives_commands_only_to_officers_of_lower_rank(sim):
+    hq, leader = home_army(sim)
+    unit = commanded_unit_under(sim, hq)
+    quiet(sim.relieve_commander, unit.id)
+    fit = [p for p in sim.commander_candidates(unit) if sim.can_command(p, unit)[0]]
+    assert fit
+    leader.rank = min((p.rank or 0) for p in fit) + 1
+    picks = sim._hq_candidates(unit, leader)
+    assert picks and all((p.rank or 0) < leader.rank for p in picks)
+    assert len(picks) < len(fit) or all((p.rank or 0) < leader.rank for p in fit)
+    assert quiet(sim._hq_fill_command, hq, leader, [unit])
+    assert sim.people_manager.get_person(unit.leader_id).rank < leader.rank

@@ -11,7 +11,7 @@ from ai import create_nation_ais
 from equipment import load_equipment
 from nations import Nation
 from politics import PoliticsManager, War
-from events import EventManager
+from events import EventManager, Event, EventOption
 from combat import CombatManager
 from equipmentLogistics import EquipmentLogisticsMixin
 from diplomacy import DiplomacyManager
@@ -36,6 +36,9 @@ from borderWar import BorderWarMixin
 from fiefRivalry import FiefRivalryMixin
 from stateCrisis import StateCrisisMixin
 from stateNavy import StateNavyMixin
+from warGoals import WarGoalsMixin
+from aiDemobilize import AiDemobilizeMixin
+import unitSpeed
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -97,7 +100,7 @@ VOLUNTEER_RATE = 0.003
 
 class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, CommanderInitiativeMixin,
 				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, JuntaMixin, AiCoupsMixin, StatePoliticsMixin,
-				 BorderWarMixin, FiefRivalryMixin, StateCrisisMixin, StateNavyMixin, threading.Thread, Saveable):
+				 BorderWarMixin, FiefRivalryMixin, StateCrisisMixin, StateNavyMixin, WarGoalsMixin, AiDemobilizeMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -277,6 +280,8 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self.daily_state_politics()           # influence from fiefs (statePolitics)
 				self.daily_border()                   # the war across the border (borderWar)
 				self.daily_rivalry()                  # raids between feuding lords (fiefRivalry)
+				self.daily_war_goals()                # the government's goals and confidence (warGoals)
+				self.daily_ai_demobilization()        # armies go home after a war (aiDemobilize)
 				if self.current_day % 7 == 0:
 					self._weekly_hq_logistics()
 				if self.current_day > 30:
@@ -488,15 +493,9 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		return self.trains.get(str(train_id))
 
 	def _movement_ticks_for_unit(self, unit) -> int:
-		"""Return ticks required for one movement step."""
-		speed_value = getattr(unit, "speed", 1)
-		try:
-			speed_value = float(speed_value)
-		except (TypeError, ValueError):
-			speed_value = 1.0
-		if speed_value <= 0:
-			return 16
-		return max(1, int(round(16.0 / speed_value)))
+		"""Hours of marching for one province: cavalry rides faster, guns and wagons are slower
+		(unitSpeed)."""
+		return unitSpeed.step_hours(unit)
 
 	def _find_movement_index(self, unit_id):
 		for idx, movement in enumerate(self.moviment_list):
@@ -590,6 +589,25 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 	def get_speed(self) -> float:
 		with self._state_lock:
 			return self.speed_multiplier
+
+	def nation_label(self, tag):
+		nation = self.nation_manager.get_nation(tag) if tag else None
+		return getattr(nation, "name", None) or str(tag)
+
+	def announce_war(self, war, text, title="War declared"):
+		"""Any war that starts, or a nation that enters one, stops the game: a popup tells the
+		player who went to war with whom and why (the message bar keeps it too)."""
+		log = self.__dict__.setdefault("war_announcements", [])
+		log.append((f"{self.current_day} {self.current_month}/{self.current_year}", getattr(war, "id", 0), title, text))
+		del log[:-40]
+		self.__dict__.setdefault("player_messages", []).append(f"{title}: {text}")
+		events = getattr(self, "events", None)
+		if events is None or not hasattr(events, "offer"):
+			self.pause()
+			return
+		event = Event(id=f"war_declared_{getattr(war, 'id', 0)}_{len(log)}", title=title, text=text,
+					  nation=self.player_nation, options=[EventOption("Understood")])
+		events.offer(event, self.player_nation)
 
 	def pause(self) -> None:
 		self._pause_event.set()
@@ -1233,6 +1251,21 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		candidates.sort(key=lambda p: ((p.rank or 0) < needed, -p.skill_army, -p.loyalty))
 		return candidates
 
+	def appoint_rank_limit(self, by, unit):
+		"""The rank an appointer's picks must stay below: their own. None when nobody's rank limits
+		it: no appointer, an appointer with no army rank (a minister, the state's president), or the
+		player acting as the War ministry."""
+		if by is None or getattr(by, "rank", None) is None:
+			return None
+		if getattr(by, "Personality", None) == 0 and self.holds_war_ministry() and self._same_country_as_player(unit):
+			return None
+		return by.rank
+
+	def outranked_by(self, by, person, unit):
+		"""Whether by may give person a command: person's rank is lower than by's."""
+		limit = self.appoint_rank_limit(by, unit)
+		return limit is None or person is by or (getattr(person, "rank", None) or 0) < limit
+
 	# --- Ranks -------------------------------------------------------------
 
 	def assign_ranks(self):
@@ -1735,8 +1768,10 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				continue
 			self._hq_find_officer(hq, leader, under)
 
-	def _hq_candidates(self, unit):
-		return [p for p in self.commander_candidates(unit) if self.can_command(p, unit)[0]]
+	def _hq_candidates(self, unit, by=None):
+		"""Who an HQ's commander (by) may put at the head of a unit: fit for it, and of a lower rank."""
+		return [p for p in self.commander_candidates(unit) if self.can_command(p, unit)[0]
+				and (by is None or self.outranked_by(by, p, unit))]
 
 	def _hq_appoint(self, hq, leader, unit, person):
 		with self._state_lock:
@@ -1752,7 +1787,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		for unit in under:
 			if getattr(unit, "leader_id", 0):
 				continue
-			pick = self.pick_person(leader, self._hq_candidates(unit))
+			pick = self.pick_person(leader, self._hq_candidates(unit, leader))
 			if pick is None:
 				continue
 			self._hq_appoint(hq, leader, unit, pick)
@@ -1772,7 +1807,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			players_man = player is not None and getattr(unit, "appointed_by", 0) == player.id
 			if players_man and leader.loyalty >= HQ_DEFY_LOYALTY:
 				continue
-			options = [p for p in self._hq_candidates(unit) if self.politics.opinion(leader, p) > HQ_DISLIKE]
+			options = [p for p in self._hq_candidates(unit, leader) if self.politics.opinion(leader, p) > HQ_DISLIKE]
 			pick = self.pick_person(leader, options)
 			if pick is None:
 				continue
@@ -2067,6 +2102,10 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		ok, why = self.can_command(person, unit)
 		if not ok:
 			return False, why
+		if not himself and not self.outranked_by(by, person, unit):
+			limit = self.appoint_rank_limit(by, unit)
+			return False, (f"{person.name} {person.familyName} is a {ranks.rank_name(person.rank)}: you can only give "
+						   f"commands to officers below your own rank ({ranks.rank_name(limit)}).")
 		if himself:
 			answer, sick_days, unwanted = "", 0, ""
 		else:
@@ -2191,7 +2230,12 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			ok, why = self.can_demobilize(hq)
 			if not ok:
 				return False, why
-			units = self.demobilize_units(hq)
+			return self.stand_down(hq, self.demobilize_units(hq))
+
+	def stand_down(self, hq, units):
+		"""Send the units home to stand down (demobilize does it for the player; after a war the
+		AI does it for the units the player doesn't command: aiDemobilize). Returns (True, text)."""
+		with self._state_lock:
 			by_home = {}
 			for unit in units:
 				by_home.setdefault(unit.home, []).append(unit)
@@ -2419,8 +2463,16 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			war = War(id=len(self.wars) + 1, name=f"{party.short} rising", side_a=[nation_tag], side_b=[rebel_tag],
 					  kind="civil", started=(self.current_year, self.current_month, self.current_day),
 					  nation=nation_tag, party_id=party_id)
+			if rebel_leader is not None:
+				war.leaders[rebel_tag] = rebel_leader.id
 			self.wars.append(war)
 			politics.civil_war = war
+			leader_name = self._person_name(rebel_leader) if rebel_leader is not None else f"The {party.short}"
+			against = f" of President {self._person_name(head_of_state)}" if head_of_state is not None else ""
+			self.announce_war(war, f"{leader_name} has raised the {party.name} in arms against the government{against} "
+								   f"of {self.nation_label(nation_tag)}: the {self.nation_label(rebel_tag)} fights to take "
+								   f"power by force.",
+							  title=f"{party.short} rising")
 
 			# 1. Commanders choose a side.
 			government_units = [u for u in self._all_units() if getattr(u, "nation", None) == nation_tag]
@@ -2621,6 +2673,37 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 
 		return False
 	
+	def stop_unit(self, unit_id):
+		"""Cancel a unit's march (a right click on the province it stands in): its route, a
+		mobilization still counting down for it, an order its commander is sitting on, and a
+		voyage it hasn't boarded yet. It stays where it is. Returns (stopped, text)."""
+		with self._state_lock:
+			unit = self._find_unit_by_id(unit_id)
+			if unit is None:
+				return False, ""
+			stopped = False
+			idx = self._find_movement_index(unit_id)
+			if idx is not None:
+				del self.moviment_list[idx]
+				stopped = True
+			idx = self._find_timer_index(unit_id)
+			if idx is not None:
+				del self.moviment_time[idx]
+			before = len(self.mobilization_queue)
+			self.mobilization_queue = [e for e in self.mobilization_queue if not (e and e[0] == unit_id)]
+			stopped = stopped or len(self.mobilization_queue) != before
+			for orders in (getattr(self, "stalled_orders", None), getattr(self, "lost_orders", None)):
+				if orders and orders.pop(unit_id, None) is not None:
+					stopped = True
+			if self.demobilizing.pop(unit_id, None) is not None:
+				stopped = True
+			if hasattr(self, "sea_move_of") and self.sea_move_of(unit_id) is not None and self.cancel_sea_move(unit_id):
+				stopped = True
+			if unit.status in (3, 4):        # marching or resting on the march
+				unit.status = 1
+				unit.counter = 0
+		return stopped, (f"{unit.name} halts at {self.province_label(unit.location)}." if stopped else "")
+
 	def pathing(self, unit_id, destination_province_id, avoid_enemy=False, allow_neutral=False):
 		"""Queue shortest path movement using A* over already-loaded nearby provinces.
 		avoid_enemy: keep out of enemy-held provinces (the war AI gathering its army).

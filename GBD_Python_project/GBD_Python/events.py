@@ -85,6 +85,8 @@ def describe_effects(effects, faction_name=None):
     if spec:
         parts.append("Join the war on our ally's side" if spec.get("join")
                      else "The alliance ends; our ally won't forget it")
+    if effects.get("confidence") == "bigger_command":
+        parts.append("Take the bigger command")
     spec = effects.get("peace")
     if spec:
         parts.append("Peace: " + (spec.get("label") or ", ".join(t.replace("_", " ") for t in spec.get("terms", ()))
@@ -268,6 +270,8 @@ class EventManager(Saveable):
             text = self.simulation.state_event_choice(spec)
             if text:
                 self.simulation.__dict__.setdefault("player_messages", []).append(text)
+        if effects.get("confidence") and hasattr(self.simulation, "confidence_event_choice"):
+            self.simulation.confidence_event_choice(effects["confidence"])
         if effects.get("coup") and hasattr(self.simulation, "coup_event_choice"):
             self.simulation.coup_event_choice(effects["coup"])
         spec = effects.get("ai_coup")

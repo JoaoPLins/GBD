@@ -446,6 +446,11 @@ class TreatyMixin:
             war.interventions.append((ally, side[0], self._date()))
             self.calls[key] = "joined"
             text = f"{self._name(ally)} honours its alliance and joins the {war.name} on the side of {self._name(defender)}!"
+            enemy = war.sides_of(self._root(defender))[1]
+            sim_ = self.sim
+            sim_.announce_war(war, f"{self._name(ally)} declares war on {self._name(enemy[0]) if enemy else 'the enemy'}: "
+                                   f"it honours its alliance with {self._name(defender)} in the {war.name}.",
+                              title="An ally goes to war")
         else:
             self.calls[key] = "refused"
             pact = self.pact("alliance", ally, defender)
@@ -575,6 +580,9 @@ class TreatyMixin:
                   kind="war", started=(sim.current_year, sim.current_month, sim.current_day))
         sim.wars.append(war)
         self.note_start(war)
+        claimed = sorted({sim.province_label(pid) for pid in self.claims_by(root, on=owner)})
+        sim.announce_war(war, f"{self._name(root)} declares war on {self._name(owner)} over its claims to "
+                              f"{', '.join(claimed) if claimed else 'their land'}.")
         for pact in [p for p in self.pacts if p["kind"] != "alliance" and {p["a"], p["b"]} == {root, owner}]:
             self.pacts.remove(pact)
         self._bump()

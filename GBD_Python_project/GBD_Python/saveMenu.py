@@ -54,6 +54,11 @@ class SaveMenu:
     # --- Messages ---------------------------------------------------------------------
 
     def show_message(self, text, error=False):
+        """Every message goes in the message bar along the bottom of the map; while a window
+        covers the map (the bar isn't drawn) it also shows here, under the top strip."""
+        bar = getattr(self.graphics, "message_bar", None)
+        if bar is not None:
+            bar.add(text, error)
         self._message = (str(text), bool(error), time.monotonic())
         print(text)
 
@@ -243,7 +248,8 @@ class SaveMenu:
         if self._message is None:
             return
         text, error, shown = self._message
-        if time.monotonic() - shown > MESSAGE_SECONDS:
+        bar = getattr(self.graphics, "message_bar", None)
+        if time.monotonic() - shown > MESSAGE_SECONDS or (bar is not None and bar.visible):
             self._message = None
             return
         font = self.graphics.ui_font
