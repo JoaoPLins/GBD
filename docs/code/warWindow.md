@@ -27,7 +27,7 @@ The War window (W): the wars the player's nation is in, and its prisoners.
 - **`wars()`**: wars the player's country is in, active first, newest first.
 - **`speech()`**: the player's speech (`morale.speech`), under the state lock.
 - **`show_prisoners()`**, **`pick_prisoner(person_id)`**: the Prisoners tab, and picking someone in it.
-- **`judge(verdict)`**: `prisons.judge` on the picked prisoner.
+- **`judge(verdict)`**: `sim.prisons.judge` on the picked prisoner.
 - **`select(war_id)`**: shows a war.
 - **`side_stats(war, side_tags, enemy_tags)`**: a side's numbers: `nations`, `units`, `soldiers`, `provinces` held, `killed`, `captured`, `held` (enemy prisoners held), `destroyed`, `surrendered`, `trains` (captured), `won` (battles), `morale`. Killed and captured come from `combat.war_stats[war.id]`.
 - **`draw_open_button()`**: "War (W)" after the HQ button.
