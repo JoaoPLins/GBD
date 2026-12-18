@@ -1,6 +1,8 @@
 # Progress reports
 
-Daily progress reports on the road to the February 2027 demo, newest last.
+Daily progress reports on the road to the February 2027 demo, newest last, and the demo's TODO list.
+
+- [TODO.md](TODO.md): everything done so far and everything left until the demo, by phase.
 
 | Date | Report |
 | --- | --- |
