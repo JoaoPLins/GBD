@@ -862,6 +862,7 @@ class DiplomacyManager(RegimeMixin, TreatyMixin, Saveable):
             war.active = False
             war.ended = self._date()
             war.terms = list(terms)          # its own copy: the treaty log keeps another
+            war.winner = winners[0] if winners else ""
             for entry in self.influence:
                 if entry["intervened"] == war.id:
                     entry["intervened"] = None

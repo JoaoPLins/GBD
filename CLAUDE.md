@@ -26,7 +26,7 @@ The game is meant to be sandbox-like: scenarios are options, but wars and crises
 | Logistics      | Auto and manual orders                                    | Standing routes                                                     |
 | Rivers         | Water types, ship draft (built), river supply with 1–2 ship types | Blockades, more ships                                               |
 | Commanders     | Stalling and refusal, own initiative, the player's coups by coup points, navy included, the junta after one, the officers' own coups and defusing them (built) | Revolt, defection                           |
-| Politics       | Parties, factions, legislature (two houses), presidential elections and campaigners, cabinet and ministries, executive-parliament bar, character actions (Uruguay, Argentina; built); Rio Grande do Sul as fiefs of families (built); budget, goals, events, confidence | Family ties, Brazil's federal politics and the other states |
+| Politics       | Parties, factions, legislature (two houses), presidential elections and campaigners, cabinet and ministries, executive-parliament bar, character actions (Uruguay, Argentina; built); Rio Grande do Sul as fiefs of families (built); war goals and confidence (built); budget, events | Family ties, Brazil's federal politics and the other states |
 | Economy        | Owners, taxes, army funds, buying vs requisitioning, trade beyond the map (built) | Construction points (COP), real foreign ships, blockades, AI buying abroad |
 | Foreign powers | A few scripted events; markets beyond the map; access, basing, alliances, claims, regime change (built) | Europe, USA and neighbours as actors                                |
 | AI             | Simple war behaviour                                      | Peacetime decisions                                                 |
@@ -282,10 +282,10 @@ Built in `savegame.py`, with Save and Load buttons beside the window tabs (`save
 
 ### Government _(proposed for the demo)_
 
-- Gives a monthly budget and sets goals.
+- War goals and confidence (`warGoals.py`, mixed into `Simulation`; `sim.war_goals`, saved). While the player's country is at war, whoever governs it (the president; in a rising, its leader) sets goals, one of each kind at a time: take an enemy province (its capital, or a rising's Main HQ, when our men are within 4 provinces, else the biggest enemy town nearest them; 20 days + 8 a province away, at most 60), hold one of ours the enemy is within 2 provinces of (the capital first; 30 days) and kill or capture 15% of the enemy's men (at least 200; 45 days). A take is met once the province is ours, a hold if it is ours on the date, a destroy once the enemy's dead and prisoners reach the number. Met or failed moves the confidence (take +12/-10, the enemy capital +20/-10, hold +8/-14, destroy +10/-6), and a new goal of that kind comes 5 days later. The confidence (0-100, start 60) also follows the national morale at war ((morale - 60) / 300 a day: 100 gives +4 a month, 30 -3), the war's end moves it (won +20, lost -25, a white peace -5; `war.winner`), and at peace it drifts back to 60. No goals for a player who heads the state, plays Brazil or plays a family. Shown in the top strip beside AP and IP (Morale, Confidence and its trend) and in the War window's Government's goals box (each goal and where it stands, the recent changes); orders and results come as messages. Debug console `GOALS`.
+- Gives a monthly budget.
 - Raises crises through events.
-- Keeps a confidence score in you.
-- You can spend confidence to ask for funding, mobilization or a commander's replacement.
+- You can spend confidence to ask for funding, mobilization or a commander's replacement _(proposed)_.
 
 ### Winning and losing _(proposed)_
 

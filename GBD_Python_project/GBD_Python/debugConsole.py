@@ -37,6 +37,7 @@ Type DEBUG on first; the other commands only work in debug mode.
                    held orders, commanders off sick, glory attacks, truces, leaks, inflated
                    reports, hoarders and the last border incidents
     COUP           the plot: phase, goal, exposure, forces, conspirators and past coups
+    GOALS          the government's war goals, its confidence in you and what moved it
     STATE [tag]    a state of fiefs: president, assembly, every fief's lord, liege, deputy, militia
     CLEAR          clear the console
 """
@@ -102,6 +103,7 @@ class DebugConsole:
             "RELATIONS": self.cmd_relations,
             "SCHEMES": self.cmd_schemes,
             "COUP": self.cmd_coup,
+            "GOALS": self.cmd_goals,
             "STATE": self.cmd_state,
             "CLEAR": self.cmd_clear,
         }
@@ -231,6 +233,18 @@ class DebugConsole:
                              f"paid {tribute.get('paid', 0)}")
         for line in lines:
             self.write(f"  {line}", LOG_COLOR)
+
+    def cmd_goals(self, args):
+        sim = self.sim
+        war = sim.goal_war()
+        issuer = sim.goal_issuer(war)
+        self.write(f"  Confidence {sim.confidence():.1f} ({sim.confidence_trend():+.1f} a month), "
+                   f"set by {sim.goal_issuer_title(issuer, war) if issuer else 'nobody above you'}; "
+                   f"war: {war.name if war else 'none'}", LOG_COLOR)
+        for goal, text, progress in sim.war_goal_rows():
+            self.write(f"    [{goal['status']}] {text}: {progress}", LOG_COLOR)
+        for date, reason, change in sim.war_goal_state()["log"]:
+            self.write(f"    {date} {change:+.0f} {reason}", LOG_COLOR)
 
     def cmd_coup(self, args):
         sim = self.sim

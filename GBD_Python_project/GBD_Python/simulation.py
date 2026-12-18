@@ -36,6 +36,7 @@ from borderWar import BorderWarMixin
 from fiefRivalry import FiefRivalryMixin
 from stateCrisis import StateCrisisMixin
 from stateNavy import StateNavyMixin
+from warGoals import WarGoalsMixin
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -97,7 +98,7 @@ VOLUNTEER_RATE = 0.003
 
 class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, CommanderInitiativeMixin,
 				 CommanderGraftMixin, CoupsMixin, CoupStrikeMixin, JuntaMixin, AiCoupsMixin, StatePoliticsMixin,
-				 BorderWarMixin, FiefRivalryMixin, StateCrisisMixin, StateNavyMixin, threading.Thread, Saveable):
+				 BorderWarMixin, FiefRivalryMixin, StateCrisisMixin, StateNavyMixin, WarGoalsMixin, threading.Thread, Saveable):
 	"""Background simulation loop running independently from render framerate."""
 	SAVE_KIND = "sim"
 	NOT_SAVED = {
@@ -277,6 +278,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				self.daily_state_politics()           # influence from fiefs (statePolitics)
 				self.daily_border()                   # the war across the border (borderWar)
 				self.daily_rivalry()                  # raids between feuding lords (fiefRivalry)
+				self.daily_war_goals()                # the government's goals and confidence (warGoals)
 				if self.current_day % 7 == 0:
 					self._weekly_hq_logistics()
 				if self.current_day > 30:

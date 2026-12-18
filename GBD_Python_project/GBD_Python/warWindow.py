@@ -192,7 +192,9 @@ class WarWindow(LogisticsWindow):
         b = self.side_stats(war, theirs, ours)
 
         top_h = int(inner.height * 0.46)
-        summary = self._box(pygame.Rect(inner.left, inner.top, inner.width, top_h),
+        goals_w = int(inner.width * 0.38)
+        self._draw_goals(pygame.Rect(inner.right - goals_w, inner.top, goals_w, top_h), war)
+        summary = self._box(pygame.Rect(inner.left, inner.top, inner.width - goals_w - pad, top_h),
                             f"{war.name}  -  {'civil war' if war.kind == 'civil' else 'war'} since "
                             f"{war.started[2]} {war.started[1]}/{war.started[0]}" if war.started and war.started[0]
                             else war.name)
@@ -249,6 +251,60 @@ class WarWindow(LogisticsWindow):
             rows.append((cells, colors, None))
         self._list(area, "battles", ["Battle", "Began", "Length", "Ours: killed / lost", "Theirs: killed / lost",
                                      "Result"], widths, rows, ["left", "left", "right", "right", "right", "left"])
+
+    # --- The government's goals and confidence (warGoals) ----------------------------------
+
+    def _draw_goals(self, rect, war):
+        sim = self.simulation()
+        font = self.graphics.ui_font
+        line_h = font.get_linesize() + 3
+        issuer = sim.goal_issuer(war) if hasattr(sim, "goal_issuer") else None
+        area = self._box(rect, "Government's goals")
+        x, y, w = area.left + 4, area.top + 2, area.width - 8
+        root = sim._get_root_nation_tag(self.graphics.player_nation_tag)
+        morale_value = sim.morale.national(root) if getattr(sim, "morale", None) else 0
+        if issuer is None:
+            self._text(f"National morale {morale_value:.0f}", (x, y), self.graphics._score_color(morale_value))
+            self._text("No government above you sets goals.", (x, y + line_h), theme.PANEL_TEXT_DIM, width=w)
+            return
+        if war.id != getattr(sim.goal_war(), "id", None):
+            self._text("The goals are about another war.", (x, y), theme.PANEL_TEXT_DIM, width=w)
+            return
+        confidence = sim.confidence()
+        trend = sim.confidence_trend()
+        self._text(f"Confidence {confidence:.0f}", (x, y), self.graphics._score_color(confidence))
+        self._text(f"National morale {morale_value:.0f}", (x + w // 2, y), self.graphics._score_color(morale_value))
+        y += line_h
+        self._text(f"Set by {sim.goal_issuer_title(issuer, war)}. Morale moves it {trend:+.1f} a month.",
+                   (x, y), theme.PANEL_TEXT_DIM, width=w)
+        y += line_h + 4
+        rows = sim.war_goal_rows()
+        if not rows:
+            self._text("No goals yet.", (x, y), theme.PANEL_TEXT_DIM)
+            y += line_h
+        for goal, text, progress in rows:
+            if goal["status"] == "met":
+                color = GOOD
+            elif goal["status"] == "failed":
+                color = BAD
+            else:
+                color = theme.PANEL_HEADER if not progress.startswith("LOST") else BAD
+            self._text(text[0].upper() + text[1:], (x, y), theme.PANEL_TEXT if goal["status"] == "open"
+                       else theme.PANEL_TEXT_DIM, width=w)
+            y += line_h
+            self._text(progress, (x + 14, y), color, width=w - 14)
+            y += line_h + 2
+        log = list(reversed(sim.war_goal_state()["log"]))
+        if log and y + line_h * 2 < area.bottom:
+            y += 4
+            self._text("Recent changes", (x, y), theme.PANEL_HEADER)
+            y += line_h
+            for date, reason, change in log:
+                if y + line_h > area.bottom:
+                    break
+                self._text(f"{change:+.0f}", (x, y), GOOD if change > 0 else BAD)
+                self._text(f"{date}: {reason}", (x + 40, y), theme.PANEL_TEXT_DIM, width=w - 40)
+                y += line_h
 
     # --- Prisoners and the court-martial ------------------------------------------
 

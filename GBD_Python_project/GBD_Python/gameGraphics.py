@@ -2192,7 +2192,11 @@ class Graphics:
             ip_day += politics.lobby_leader_ip(player)
         text = (f"AP {player.action_points:.1f}/{AP_MAX}   "
                 f"IP {int(player.influence_points)} (+{ip_day:.1f}/day)")
-        rect = pygame.Rect(0, 0, font.size(text)[0] + 24, date_rect.height)
+        segments = [(text, theme.PANEL_TEXT)]
+        segments += self._morale_confidence_segments(sim)
+        gap = 18
+        width = sum(font.size(t)[0] for t, _ in segments) + gap * (len(segments) - 1)
+        rect = pygame.Rect(0, 0, width + 24, date_rect.height)
         rect.topright = (date_rect.left - 4, 0)
         buttons = getattr(getattr(self, "save_menu", None), "load_button_rect", None)
         if buttons is not None and rect.left < buttons.right + 8:
@@ -2201,9 +2205,36 @@ class Graphics:
         if rect.size not in cache:
             cache[rect.size] = theme.make_steel_panel(rect.size)
         self.screen.blit(cache[rect.size], rect)
-        label = font.render(text, True, theme.PANEL_TEXT)
-        self.screen.blit(label, label.get_rect(midleft=(rect.left + 12, rect.centery)))
+        x = rect.left + 12
+        for part, color in segments:
+            label = font.render(part, True, color)
+            self.screen.blit(label, label.get_rect(midleft=(x, rect.centery)))
+            x += label.get_width() + gap
         self.points_hud_rect = rect
+
+    @staticmethod
+    def _score_color(value):
+        if value >= 60:
+            return (126, 196, 106)
+        if value >= 35:
+            return (230, 190, 100)
+        return (226, 96, 72)
+
+    def _morale_confidence_segments(self, sim):
+        """The nation's morale and, while a government sets the player goals, its confidence
+        in the player (warGoals), for the top strip."""
+        out = []
+        morale = getattr(sim, "morale", None)
+        tag = getattr(sim, "player_nation", None)
+        if morale is not None and tag:
+            value = morale.national(sim._get_root_nation_tag(tag))
+            out.append((f"Morale {value:.0f}", self._score_color(value)))
+        if hasattr(sim, "goal_issuer") and sim.goal_issuer(sim.goal_war()) is not None:
+            value = sim.confidence()
+            trend = sim.confidence_trend()
+            arrow = " +" if trend > 0.5 else (" -" if trend < -0.5 else "")
+            out.append((f"Confidence {value:.0f}{arrow}", self._score_color(value)))
+        return out
 
     def _draw_ui_overlay(self) -> None:
         """Draw top UI bar and simulation time text above map layers."""
