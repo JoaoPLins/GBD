@@ -1,0 +1,106 @@
+{
+  "_note": "The economy (economy.py). Money is kept as whole points, one point being one Uruguayan gold peso of 1904; each nation shows it in its own currency (per_point: how much of it a point is worth). Values are per month at building level 1 and 100% efficiency.",
+
+  "currencies": {
+    "URU": {"name": "pesos", "symbol": "$", "per_point": 1.0},
+    "ARG": {"name": "pesos m/n", "symbol": "$m/n", "per_point": 2.27},
+    "COR": {"name": "pesos m/n", "symbol": "$m/n", "per_point": 2.27},
+    "ETR": {"name": "pesos m/n", "symbol": "$m/n", "per_point": 2.27},
+    "BRA": {"name": "mil-réis", "symbol": "Rs", "per_point": 4.0},
+    "RGS": {"name": "mil-réis", "symbol": "Rs", "per_point": 4.0},
+    "GBR": {"name": "pounds", "symbol": "£", "per_point": 0.213},
+    "FRA": {"name": "francs", "symbol": "F", "per_point": 5.36},
+    "BEL": {"name": "francs", "symbol": "F", "per_point": 5.36},
+    "GER": {"name": "marks", "symbol": "M", "per_point": 4.34},
+    "ITA": {"name": "lire", "symbol": "L", "per_point": 5.36},
+    "USA": {"name": "dollars", "symbol": "US$", "per_point": 1.034},
+    "CHL": {"name": "pesos", "symbol": "$", "per_point": 2.9},
+    "PAR": {"name": "pesos", "symbol": "$", "per_point": 8.0},
+    "default": {"name": "pesos", "symbol": "$", "per_point": 1.0}
+  },
+
+  "_taxes_note": "profit_tax: share of an owner's monthly profit; export_duty: share of the goods' price at the port when a ship loads them; import_duty: share of what comes in; customs_per_head: the duties on everything else the people buy from abroad, a month per inhabitant (half in a province cut off from its ports); army_share: share of the month's revenue the government hands the army; government_share: share it spends on everything else (what is left stays in the treasury).",
+  "taxes": {
+    "default": {"profit_tax": 0.12, "export_duty": 0.08, "import_duty": 0.2, "customs_per_head": 0.8, "army_share": 0.3, "government_share": 0.6},
+    "URU": {"profit_tax": 0.12, "export_duty": 0.08, "import_duty": 0.25, "customs_per_head": 0.9, "army_share": 0.3, "government_share": 0.6},
+    "RGS": {"customs_per_head": 0.6, "export_duty": 0.1}
+  },
+
+  "_buildings_note": "By building type (provinces.py). owner: private (a character owns it) or state. value: what it makes a month; margin: the share of that the owner keeps as profit; upkeep: what a state building costs the treasury a month. A farm also sends export_tons a month to the nearest own port.",
+  "buildings": {
+    "1":  {"name": "Port",              "owner": "state",   "value": 30000,  "margin": 1.0, "upkeep": 3000},
+    "2":  {"name": "Shipyard",          "owner": "state",   "value": 0,      "margin": 0.0, "upkeep": 5000},
+    "3":  {"name": "Civil industry",    "owner": "private", "value": 120000, "margin": 0.25},
+    "4":  {"name": "Estancia",          "owner": "private", "value": 30000,  "margin": 0.3, "export_tons": 450},
+    "5":  {"name": "Army base",         "owner": "state",   "value": 0,      "margin": 0.0, "upkeep": 1000},
+    "6":  {"name": "Airbase",           "owner": "state",   "value": 0,      "margin": 0.0, "upkeep": 0},
+    "7":  {"name": "Military industry", "owner": "private", "value": 10000,  "margin": 0.2},
+    "8":  {"name": "Fuel industry",     "owner": "private", "value": 70000,  "margin": 0.25},
+    "9":  {"name": "Fort",              "owner": "state",   "value": 0,      "margin": 0.0, "upkeep": 800},
+    "10": {"name": "Warehouse",         "owner": "private", "value": 15000,  "margin": 0.4},
+    "11": {"name": "City center",       "owner": "private", "value": 160000, "margin": 0.2},
+    "12": {"name": "Mine",              "owner": "private", "value": 60000,  "margin": 0.25}
+  },
+
+  "_prices_note": "What the army pays an owner for what it takes from their buildings: supply and food points, ammo points, and equipment by its military-industry cost (equipment.csv). soldier_pay: a month's pay per soldier in the army's units.",
+  "prices": {
+    "supply": 0.15,
+    "food": 0.1,
+    "ammo": 0.15,
+    "equipment_point": 0.15,
+    "soldier_pay": 12
+  },
+
+  "_goods_note": "Export goods, price a ton at the home port. home_price_share: what the exporter pays the estanciero when the goods reach the port (the rest is the shipowner's to win abroad).",
+  "goods": {
+    "wool":  {"name": "Wool",  "price": 420},
+    "hides": {"name": "Hides", "price": 260},
+    "meat":  {"name": "Jerked beef", "price": 140},
+    "grain": {"name": "Grain", "price": 70},
+    "coal":  {"name": "Coal",  "price": 14}
+  },
+  "home_price_share": 0.6,
+  "_exports_note": "The mix of goods a nation's estancias send to port.",
+  "exports": {
+    "URU": {"wool": 0.35, "hides": 0.3, "meat": 0.35},
+    "RGS": {"hides": 0.4, "meat": 0.6},
+    "BRA": {"hides": 0.4, "meat": 0.6},
+    "ARG": {"grain": 0.4, "wool": 0.3, "hides": 0.3},
+    "COR": {"hides": 0.5, "wool": 0.2, "meat": 0.3},
+    "ETR": {"grain": 0.3, "hides": 0.4, "wool": 0.3},
+    "default": {"hides": 0.5, "meat": 0.5}
+  },
+  "port_store_tons": {"base": 2000, "per_level": 4000},
+
+  "_exits_note": "Water provinces at the edge of the map where ships leave for the world beyond it.",
+  "exits": {
+    "142": "the open Atlantic, for Europe",
+    "135": "north along the Brazilian coast",
+    "140": "south, for the Straits and the Pacific",
+    "112": "up the Paraná"
+  },
+
+  "_markets_note": "Foreign nations (no land on the map) that buy and sell. exit: where ships leave the map for them; days: the voyage one way beyond the map; buys: price multipliers of the goods they take; coal: what a ton of coal costs there; arms_markup: foreign weapons cost this times their military-industry cost at our price, freight included.",
+  "markets": {
+    "GBR": {"exit": 142, "days": 22, "buys": {"meat": 1.25, "wool": 1.0, "hides": 1.05, "grain": 1.1}, "coal": 7, "arms_markup": 1.5, "demand": 20000},
+    "FRA": {"exit": 142, "days": 21, "buys": {"wool": 1.25, "hides": 1.1, "meat": 0.9, "grain": 1.0}, "coal": 10, "arms_markup": 1.45, "demand": 12000},
+    "BEL": {"exit": 142, "days": 22, "buys": {"wool": 1.3, "hides": 1.0, "meat": 0.8, "grain": 1.0}, "coal": 9, "arms_markup": 1.6, "demand": 8000},
+    "GER": {"exit": 142, "days": 24, "buys": {"wool": 1.2, "hides": 1.2, "meat": 0.85, "grain": 1.05}, "coal": 9, "arms_markup": 1.4, "demand": 10000},
+    "ITA": {"exit": 142, "days": 20, "buys": {"wool": 1.0, "hides": 1.1, "meat": 0.9, "grain": 1.15}, "coal": 12, "arms_markup": 1.55, "demand": 5000},
+    "USA": {"exit": 135, "days": 20, "buys": {"wool": 1.1, "hides": 1.25, "meat": 0.8, "grain": 0.7}, "coal": 8, "arms_markup": 1.5, "demand": 8000},
+    "CHL": {"exit": 140, "days": 12, "buys": {"meat": 1.1, "grain": 1.05, "hides": 0.85, "wool": 0.75}, "coal": 11, "arms_markup": 2.0, "demand": 1500},
+    "PAR": {"exit": 112, "days": 6, "buys": {"meat": 1.0, "grain": 1.2, "hides": 0.7, "wool": 0.6}, "coal": 20, "arms_markup": 2.5, "demand": 800}
+  },
+  "_demand_note": "Each market takes about demand tons a month at its price; past that the price falls (price / (1 + sold / demand)), and what was sold there counts half the next month.",
+  "_foreign_note": "Foreign shipping: the British, French and German lines and tramps that call at the ports. Each month they carry away up to foreign_tons_per_level tons a Port level (a quay: half a level) of the goods waiting there: the export duty is paid, the profit of the voyage is theirs.",
+  "foreign_tons_per_level": 1500,
+  "_voyage_note": "days_in_port: days a ship spends in the foreign port selling and loading.",
+  "days_in_port": 4,
+  "_weights_note": "Tons a piece of equipment takes in a hold, crated, by equipment type (1 rifle, 2 machine gun, 3 artillery, 4 pistol, 5 shotgun).",
+  "equipment_tons": {"1": 0.01, "2": 0.1, "3": 1.5, "4": 0.004, "5": 0.01},
+
+  "_start_note": "Starting wealth: owners have this many months of their profit; others by person type (0 spy ... 5 notable), a range.",
+  "start_profit_months": 12,
+  "start_wealth_by_type": {"0": [200, 2000], "1": [500, 8000], "2": [500, 6000], "3": [2000, 40000], "4": [0, 1000], "5": [5000, 80000]},
+  "start_treasury_months": 2
+}
