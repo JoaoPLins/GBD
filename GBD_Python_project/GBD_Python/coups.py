@@ -579,6 +579,12 @@ class CoupsMixin:
 			war.coup = state["goal"]
 			self.wars.append(war)
 			politics.civil_war = war
+			head = self.people_manager.get_person(getattr(politics, "head_of_state", 0) or 0)
+			aim = "rule as a junta" if state["goal"] == "long" else "depose the government and call elections"
+			self.announce_war(war, f"{self._person_name(player)}'s coup in {self.nation_label(tag)} has become a revolt: "
+								   f"the units that went over fight the government"
+								   f"{' of President ' + self._person_name(head) if head is not None else ''} to {aim}.",
+							  title=f"Coup of {self.current_year}")
 			led = self.player_led_unit()
 			state["parents"] = self._oob_links()
 			for unit in units:

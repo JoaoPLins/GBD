@@ -11,7 +11,7 @@ from ai import create_nation_ais
 from equipment import load_equipment
 from nations import Nation
 from politics import PoliticsManager, War
-from events import EventManager
+from events import EventManager, Event, EventOption
 from combat import CombatManager
 from equipmentLogistics import EquipmentLogisticsMixin
 from diplomacy import DiplomacyManager
@@ -592,6 +592,25 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 	def get_speed(self) -> float:
 		with self._state_lock:
 			return self.speed_multiplier
+
+	def nation_label(self, tag):
+		nation = self.nation_manager.get_nation(tag) if tag else None
+		return getattr(nation, "name", None) or str(tag)
+
+	def announce_war(self, war, text, title="War declared"):
+		"""Any war that starts, or a nation that enters one, stops the game: a popup tells the
+		player who went to war with whom and why (the message bar keeps it too)."""
+		log = self.__dict__.setdefault("war_announcements", [])
+		log.append((f"{self.current_day} {self.current_month}/{self.current_year}", getattr(war, "id", 0), title, text))
+		del log[:-40]
+		self.__dict__.setdefault("player_messages", []).append(f"{title}: {text}")
+		events = getattr(self, "events", None)
+		if events is None or not hasattr(events, "offer"):
+			self.pause()
+			return
+		event = Event(id=f"war_declared_{getattr(war, 'id', 0)}_{len(log)}", title=title, text=text,
+					  nation=self.player_nation, options=[EventOption("Understood")])
+		events.offer(event, self.player_nation)
 
 	def pause(self) -> None:
 		self._pause_event.set()
@@ -2446,6 +2465,12 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				war.leaders[rebel_tag] = rebel_leader.id
 			self.wars.append(war)
 			politics.civil_war = war
+			leader_name = self._person_name(rebel_leader) if rebel_leader is not None else f"The {party.short}"
+			against = f" of President {self._person_name(head_of_state)}" if head_of_state is not None else ""
+			self.announce_war(war, f"{leader_name} has raised the {party.name} in arms against the government{against} "
+								   f"of {self.nation_label(nation_tag)}: the {self.nation_label(rebel_tag)} fights to take "
+								   f"power by force.",
+							  title=f"{party.short} rising")
 
 			# 1. Commanders choose a side.
 			government_units = [u for u in self._all_units() if getattr(u, "nation", None) == nation_tag]

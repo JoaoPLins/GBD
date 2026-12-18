@@ -118,6 +118,9 @@ class RegimeMixin:
         sim.wars.append(war)
         self.note_start(war)
         self.regime_aims[str(war.id)] = {"by": by, "nation": nation, "faction": int(faction_id)}
+        leader = sim.people_manager.get_person(getattr(faction, "leader_id", 0) or 0)
+        sim.announce_war(war, f"{self._name(by)} declares war on {self._name(nation)} to put the {faction.name}"
+                              f"{' of ' + sim._person_name(leader) if leader is not None else ''} in power there.")
         for pact in [p for p in self.pacts if p["kind"] != "alliance" and {p["a"], p["b"]} == {by, nation}]:
             self.pacts.remove(pact)
         self._bump()

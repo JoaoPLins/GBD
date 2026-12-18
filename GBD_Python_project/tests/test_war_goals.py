@@ -112,3 +112,26 @@ def test_no_goals_for_a_player_who_heads_the_state(sim):
     assert sim.goal_issuer(war) is None
     quiet(sim.daily_war_goals)
     assert sim.war_goal_state()["goals"] == []
+
+
+def test_a_war_that_starts_pauses_the_game_and_says_who_and_why(sim):
+    sim.resume()
+    war = quiet(sim.start_civil_war, "URU", 2)
+    fired = sim.events.current()
+    assert fired is not None and fired.event.id.startswith("war_declared")
+    assert sim.is_paused()
+    text = fired.event.text
+    assert "in arms against the government" in text and sim.nation_label("URU") in text
+    assert any(m.startswith(f"{fired.event.title}:") for m in sim.player_messages)
+    assert sim.war_announcements[-1][1] == war.id
+    quiet(sim.events.choose, 0)
+    assert not sim.is_paused() or sim.events.current() is not None
+
+
+def test_a_power_that_intervenes_is_announced(sim):
+    d = sim.diplomacy
+    war = quiet(sim.start_civil_war, "URU", 2)
+    entry = next(e for e in d.influence if e["nation"] == "URU" and d.backed_side(e, war) is not None)
+    quiet(d.intervene, entry, war)
+    last = sim.war_announcements[-1]
+    assert last[2] == "A power intervenes" and "declares war on" in last[3] and "joins the" in last[3]

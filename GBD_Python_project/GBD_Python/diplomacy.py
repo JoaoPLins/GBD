@@ -324,6 +324,12 @@ class DiplomacyManager(RegimeMixin, TreatyMixin, Saveable):
         war.interventions.append((major, side[0], self._date()))
         major_name = getattr(self._nation(major), "name", major)
         text = f"{major_name} intervenes in the {war.name} on the side of {side[0]}!"
+        other = war.side_b if side is war.side_a else war.side_a
+        backed = [getattr(self.sim.politics.faction(f), "name", None) for f in entry.get("backs", [])]
+        backed = " and ".join(name for name in backed if name)
+        self.sim.announce_war(war, f"{major_name} declares war on {self._name(other[0]) if other else 'the enemy'} "
+                                   f"and joins the {war.name} on the side of {self._name(side[0])}"
+                                   f"{', backing the ' + backed if backed else ''}.", title="A power intervenes")
         for tag in {entry["nation"], major, war.side_a[0], war.side_b[0]}:
             self._log(tag, text)
         self.record("intervention", major, side[0], text, war)
