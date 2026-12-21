@@ -31,7 +31,7 @@ Calendar: every month has 30 days. On the day after the 30th the monthly ticks r
 | `MILITARY_BUILDING_TYPES` | (5, 6, 9) | Buildings with a commander: army base (quarters), airbase, fort. |
 | `BUILDING_COMMAND_SHARE` | 2 | A building's capacity counts half: quarters for 1,000 need the rank of a 500-man command (at least 100). |
 | `COMMISSION_IP` | 20 | Influence to commission a jobless civilian as a lieutenant. |
-| `TARGET_STEPS` | supply 500, ammo 1,000 | One - or + on a province's target. (The comment above it speaks of AP and IP costs; the code charges nothing.) |
+| `TARGET_STEPS` | supply 500, ammo 1,000 | One - or + on a province's target. Raising or lowering a target costs nothing. |
 | `COMMISSION_OPINION` | -15 | "Bought his commission": every officer of the nation toward the new one, 24 months. |
 | `RANKS_RISE_IP` | 10 | Influence for the player to raise a sergeant to lieutenant. |
 | `RANKS_RISE_OPINION` | -5 | "Rose from the ranks": academy officers toward him, 24 months. |
@@ -140,7 +140,7 @@ People:
 - **`_get_capital_province_ids()`**: Every nation's capital.
 - **`_get_province_owner_tag(id)`**: The province's owner.
 - **`create_player_character(json_path=None)`**: Person 1 from `player_characters.json` for the player's nation: name, family, birth, home, party, faction, loyalty, influence, title (and so rank), bio, party loyalty, AP (default 3), IP (default 25), whether they lead their faction, work ethic and skills. Missing fields are rolled or defaulted.
-- **`generate_people()`**: 100 people in each capital, then `population // 1000` in each province (0.1%; the docstring says 1%).
+- **`generate_people()`**: 100 people in each capital, then `population // 1000` in each province (0.1%).
 
 Lookups:
 - **`_find_unit_by_id(id)`**, **`_find_main_hq_unit_for_nation(tag)`** (a unit named "Main HQ"), **`_find_train_by_id(id)`**, **`get_unit_by_location(province)`**, **`_all_units()`**.
@@ -232,7 +232,7 @@ Officers:
 - **`officer_cap(unit)`**: None for a Main HQ (no cap); otherwise see Values.
 - **`officers_of(unit)`**, **`_effective_skill(person)`** (army skill).
 - **`pick_person(chooser, candidates)`**: Whom someone picks, by work ethic (0-100 as a weight): skill against personal ties. Personal ties are opinion of the chooser, or for an opportunist the candidate's influence x 0.7 + 30 for their own faction. With no chooser, the most skilled.
-- **`update_leadership(unit)`**: `0.5 x commander's skill + 0.5 x officers' average skill x how full the posts are`. (The docstring mentions work ethic; the code doesn't use it.)
+- **`update_leadership(unit)`**: `0.5 x commander's skill + 0.5 x officers' average skill x how full the posts are`.
 - **`_detach_person(person)`**: Off any unit or building; the commander loses the officer's influence.
 - **`_post_officer(unit, person)`**: Posts them, with the commander's influence and the officer's "My commander" opinion.
 - **`can_be_officer(person, unit)`**: An adult army officer of the side, not commanding a unit, not already there, under the cap.

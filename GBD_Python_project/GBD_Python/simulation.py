@@ -60,9 +60,8 @@ HOME_ARMY_HQ_NAME = "Home Army HQ"
 MILITARY_BUILDING_TYPES = (5, 6, 9)    # army base (quarters), airbase, fort
 BUILDING_COMMAND_SHARE = 2             # a building's soldiers count this many times less than a unit's
 COMMISSION_IP = 20                     # influence to commission someone with no job
-# Province targets (province panel, Logistics window): each step raised costs this much of
-# the player's action points and influence (asking the depots to hold more ahead of a fight);
-# lowering a target is free. {what: (step, AP, IP)}.
+# Province targets (province panel, Logistics window): how much one - or + changes a
+# province's supply or ammo target. Raising or lowering a target costs nothing.
 TARGET_STEPS = {"suply": 500, "ammo": 1000}   # a - or + on a province's target
 COMMISSION_OPINION = -15               # what the officer corps thinks of a bought commission
 RANKS_RISE_IP = 10                     # influence to raise a soldier to lieutenant
@@ -439,7 +438,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		return person
 
 	def generate_people(self):
-		"""Startup seeding: 100 in capitals, then 1% of each province population."""
+		"""Startup seeding: 100 in capitals, then one person per 1,000 inhabitants of each province (0.1%)."""
 		if self._people_generated:
 			return
 
@@ -1396,7 +1395,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 
 	def update_leadership(self, unit):
 		"""Leadership 0-100: half from the commander, half from the officers (their average,
-		scaled by how full the officer posts are). Both weighted by work ethic."""
+		scaled by how full the officer posts are). Both by army skill."""
 		leader = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 		command = self._effective_skill(leader) if leader is not None else 0
 		officers = self.officers_of(unit)

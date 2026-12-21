@@ -136,7 +136,7 @@ Where the code and its docstrings or comments disagree, the doc says what the co
 
 | Code | Status |
 | --- | --- |
-| 0 | Reserve. Messages call it "quartered"; it takes 72 h to mobilize. |
+| 0 | Reserve: stood down; it takes 72 h to mobilize. |
 | 1 | Deployed: ready, leaves at once. |
 | 2 | Quartered (in an army base or fort). |
 | 3 | Moving |

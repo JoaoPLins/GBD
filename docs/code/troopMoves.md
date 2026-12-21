@@ -32,7 +32,7 @@ Splitting and merging units, and moving troops by sea. `TroopMovesMixin` is mixe
   - It is not an HQ.
   - Both parts would keep at least 10 men.
   - It is not in battle, not marching and not on a sea move.
-  - It is not quartered (status 0).
+  - It is not in reserve (status 0).
 - **`split_unit(unit_id, share)`**: splits a new unit off, named "<name>, Detachment N" (`create_unit`, no commander), and returns `(ok, text, new unit)`.
   - The new unit takes the same type, place, home and army.
   - It takes `share` of the men, and the same share (rounded down) of the reserve, horses (`transport_H`), wagons (`transport_V`), supply, ammo, target size and each weapon.
@@ -49,7 +49,7 @@ Splitting and merging units, and moving troops by sea. `TroopMovesMixin` is mixe
   - They are of the same root nation and the same type, in the same province.
   - Both are naval units, or neither is.
   - `other` is not led by the player (the player's own unit can only be the one merged into).
-  - Neither is in battle, marching, on a sea move, mobilizing or quartered.
+  - Neither is in battle, marching, on a sea move, mobilizing or in reserve (status 0).
 - **`merge_candidates(unit)`**: `[(other, ok, why)]` for every unit of the same type and army standing in the same province. The HQ window lists them.
 - **`merge_units(unit_id, other_id)`**: `other` joins `unit`, and `other` is removed. Returns `(ok, text)`.
   - Morale, organization, experience and fatigue are averaged by men.

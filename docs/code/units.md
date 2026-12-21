@@ -53,7 +53,7 @@ This file holds the data containers and some small helpers.
 
 The labels for 0 and 2 don't match the way the rest of the code uses them:
 
-- **Status 0.** `units.py` labels it "Reserve". The rest of the code treats it as the stood-down state: troopMoves' messages say "quartered: mobilize it first", and mobilizing from it takes 72 hours (`Simulation`, about line 2786), which is what CLAUDE.md calls "quartered".
+- **Status 0.** `units.py` labels it "Reserve". The rest of the code treats it as the stood-down state: troopMoves' messages say "in reserve: mobilize it first", and mobilizing from it takes 72 hours (`Simulation`, about line 2786), which is what CLAUDE.md calls "quartered".
 - **Status 2.** This is the "Quartered" label. Its supply use is halved (`calculate_logistic_consumption`).
 
 Read "status 0" as stood down (reserve or quartered at home), and "status 2" as quartered in barracks.
@@ -136,7 +136,7 @@ Those are documented where they are used.
   - Spotting, detectability and visibility are recomputed.
 - **`update_counter(n)`**: sets `counter`.
 - **`update_spotting()`**, **`update_dectectability()`**: set the values from the status table.
-- **`return_home()`**: the home province (the comment says it returns a boolean; it returns the id).
+- **`return_home()`**: the id of the home province.
 - **`calculate_visibility()`**: detectability × soldiers // 1000.
 - **`return_spotting(where)`**: spotting[where] × (soldiers // 100) // 200, where 0 is against neighbouring provinces and 1 is its own province.
 - **`demobilize()`**: sends most men home. All men go into reserve, and 10% stay under arms. If the unit is very far below its target size, nobody stays.
@@ -148,7 +148,7 @@ Those are documented where they are used.
 - **`is_spotted()`**, **`return_spoted_by()`**: spotting lookups.
 - **`return_spotQuality_from_unit_id(uid)`**, **`edit_spotQuality_from_unit_id(uid, v)`**, **`pop_the_unit_from_unit_spoted(uid)`**: maintain `units_spoted` and `spotting_quality`.
 - **`add_suply(amount)`**: adds supply with no cap.
-- **`calculate_logistics_value()`**: see `logistics_value`. The comment says "infantry" for type 2, but type 2 is cavalry.
+- **`calculate_logistics_value()`**: see `logistics_value`.
 - **`calculate_logistic_consumption(marching=False)`**: 1 supply a man a day; × 1.5 when marching (rests included); × 0.5 when status 2 (quartered).
 - **`free_suply_capacity()`**: `logistics_value` - `suply`.
 - **`calculate_logistic_request()`**: an old helper. It sets `suply_request` = consumption + 50, or 0 when full, and prints it.
