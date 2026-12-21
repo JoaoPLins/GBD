@@ -1,4 +1,4 @@
-"""Commanders acting on their own (mixed into simulation.Simulation); docs/commander_behaviours.md
+"""Commanders acting on their own (mixed into simulation.Simulation); docs/game-mechanics/commander_behaviours.md
 lists them all.
 
 Glory hunting. At war, an aggressive commander with ambition (60 or more, a seeded roll of

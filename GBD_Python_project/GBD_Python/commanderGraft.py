@@ -1,4 +1,4 @@
-"""Commanders working for themselves (mixed into simulation.Simulation); docs/commander_behaviours.md
+"""Commanders working for themselves (mixed into simulation.Simulation); docs/game-mechanics/commander_behaviours.md
 lists them all.
 
 Hoarding. A defensive commander, or an opportunist under 50 loyalty, keeps more than they need:
