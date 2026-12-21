@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Build output
+build/
+dist/
+
+# Debug console output
+debug_log.txt
+
+# Save games
+saves/
