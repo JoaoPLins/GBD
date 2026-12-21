@@ -65,7 +65,7 @@ class TroopMovesMixin:
 		if self.sea_move_of(unit.id) is not None:
 			return False, "Not while it is moving by sea."
 		if getattr(unit, "status", None) == 0:
-			return False, "Not while it is quartered: mobilize it first."
+			return False, "Not while it is in reserve: mobilize it first."
 		return True, ""
 
 	def split_unit(self, unit_id, share=0.5):
@@ -166,7 +166,7 @@ class TroopMovesMixin:
 			if any(e and e[0] == each.id for e in self.mobilization_queue):
 				return False, f"{each.name} is mobilizing."
 			if getattr(each, "status", None) == 0:
-				return False, f"{each.name} is quartered: mobilize it first."
+				return False, f"{each.name} is in reserve: mobilize it first."
 		return True, ""
 
 	def merge_candidates(self, unit):

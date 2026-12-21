@@ -1,3 +1,4 @@
+import logisticsLog
 from gamePaths import PROJECT_DIR
 from ast import Pass
 import json
@@ -266,7 +267,7 @@ class Unit(Saveable):
             self.unit_dectectability = 0
 
     def return_home(self):
-        #returns true if the unit is in its home province, false otherwise.
+        # The id of the unit's home province.
         return self.home
 
     def calculate_visibility(self):
@@ -397,7 +398,7 @@ class Unit(Saveable):
         #print(f"calculating logistics value of unit {self.id}")
         Soldier_suply = 5
         if self.type == 2:
-            Soldier_suply = 10 #infantry
+            Soldier_suply = 10 #cavalry
         elif self.type == 4:
             Soldier_suply = LOGISTICS_SOLDIER_CARRY  # wagon crews: logistics units exist to haul
         self.logistics_value = (self.transport_V*100) + (self.transport_H*20) + (self.soldiers * Soldier_suply)
@@ -426,7 +427,7 @@ class Unit(Saveable):
     def calculate_logistic_request(self):
         #will require to call ammo as well. and if it loses equipment. 
         self.suply_request = self.suply_consumption + 50 
-        print(f"Unit {self.id} supply request calculated: {self.suply_request}, Supply Consumption: {self.suply_consumption}")
+        logisticsLog.log(f"Unit {self.id} supply request calculated: {self.suply_request}, Supply Consumption: {self.suply_consumption}")
         if self.suply >= self.logistics_value:
             #might change this depending on how it goes. I don't want suply to get too high and not being able to take amo into the unit. 
             self.suply_request = 0
@@ -461,7 +462,7 @@ class Unit(Saveable):
             self.out_of_supply = False
         else:
             if not self.out_of_supply and needed > 0:
-                print(f"Unit {self.id} ({self.name}) is out of supply: needed {needed}, had {self.suply}")
+                logisticsLog.log(f"Unit {self.id} ({self.name}) is out of supply: needed {needed}, had {self.suply}")
             self.suply = 0
             self.out_of_supply = needed > 0
 
@@ -507,10 +508,10 @@ class Unit(Saveable):
         #loads suply into the unit, up to the logistics capacity.( should not do more then capacity never)
         if self.suply + amount <= self.logistics_value:
             self.suply += amount
-            print(f"Unit {self.id} loaded supply: {amount}, Total Supply: {self.suply}")
+            logisticsLog.log(f"Unit {self.id} loaded supply: {amount}, Total Supply: {self.suply}")
         else:
             self.suply = self.logistics_value
-            print(f"Unit {self.id} loaded supply: {amount}, Total Supply: {self.suply} (max capacity reached)")
+            logisticsLog.log(f"Unit {self.id} loaded supply: {amount}, Total Supply: {self.suply} (max capacity reached)")
 
     def ration_reserve(self, days=2):
         """Supply a logistics unit keeps for itself so it can get back after unloading."""
@@ -525,7 +526,7 @@ class Unit(Saveable):
         #unloads suply from the unit, down to 0.
         if self.suply_math < self.suply-amount:
             self.suply -= amount
-            print(f"Unit {self.id} unloaded supply: {amount}, Remaining Supply: {self.suply}")
+            logisticsLog.log(f"Unit {self.id} unloaded supply: {amount}, Remaining Supply: {self.suply}")
             return amount
         else:
             new_amount = max(0, self.suply - self.suply_math)

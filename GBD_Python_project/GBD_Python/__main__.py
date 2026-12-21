@@ -24,6 +24,7 @@ def main(nation=None) -> None:
             gameStatus = 3
 
         elif gameStatus == 1:
+            # Reserved for a main menu; nothing sets this state yet.
             print("game menu")
             
         else:

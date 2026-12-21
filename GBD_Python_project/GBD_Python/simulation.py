@@ -39,6 +39,7 @@ from stateNavy import StateNavyMixin
 from warGoals import WarGoalsMixin
 from aiDemobilize import AiDemobilizeMixin
 import unitSpeed
+import logisticsLog
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -60,9 +61,8 @@ HOME_ARMY_HQ_NAME = "Home Army HQ"
 MILITARY_BUILDING_TYPES = (5, 6, 9)    # army base (quarters), airbase, fort
 BUILDING_COMMAND_SHARE = 2             # a building's soldiers count this many times less than a unit's
 COMMISSION_IP = 20                     # influence to commission someone with no job
-# Province targets (province panel, Logistics window): each step raised costs this much of
-# the player's action points and influence (asking the depots to hold more ahead of a fight);
-# lowering a target is free. {what: (step, AP, IP)}.
+# Province targets (province panel, Logistics window): how much one - or + changes a
+# province's supply or ammo target. Raising or lowering a target costs nothing.
 TARGET_STEPS = {"suply": 500, "ammo": 1000}   # a - or + on a province's target
 COMMISSION_OPINION = -15               # what the officer corps thinks of a bought commission
 RANKS_RISE_IP = 10                     # influence to raise a soldier to lieutenant
@@ -439,7 +439,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		return person
 
 	def generate_people(self):
-		"""Startup seeding: 100 in capitals, then 1% of each province population."""
+		"""Startup seeding: 100 in capitals, then one person per 1,000 inhabitants of each province (0.1%)."""
 		if self._people_generated:
 			return
 
@@ -958,7 +958,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				delivery_amount = min(max_delivery, self.drawable_suply(source_province, unit), unit.suply_request,
 									  unit.free_suply_capacity())
 				if delivery_amount > 0 and self.Suply_tick:
-					print(f"Unit {unit.name} is requesting {delivery_amount} supply from nearby province {source_province.province_id}.")
+					logisticsLog.log(f"Unit {unit.name} is requesting {delivery_amount} supply from nearby province {source_province.province_id}.")
 					unit.add_suply(delivery_amount)
 					source_province.transfer_suply(delivery_amount)
 		
@@ -1396,7 +1396,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 
 	def update_leadership(self, unit):
 		"""Leadership 0-100: half from the commander, half from the officers (their average,
-		scaled by how full the officer posts are). Both weighted by work ethic."""
+		scaled by how full the officer posts are). Both by army skill."""
 		leader = self.people_manager.get_person(getattr(unit, "leader_id", 0) or 0)
 		command = self._effective_skill(leader) if leader is not None else 0
 		officers = self.officers_of(unit)
@@ -2987,14 +2987,14 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		for nation in self.nation_manager.get_all_nations():
 			if getattr(nation, "offmap", False):
 				continue          # a foreign power beyond the map: no logistics of its own
-			print(f"Initializing logistics for nation {nation.tag}...")
+			logisticsLog.log(f"Initializing logistics for nation {nation.tag}...")
 			logistics_manager = logisticsManager(nation.tag, simulation=self)
-			print(f"Logistics manager created for nation {nation.tag}.")
+			logisticsLog.log(f"Logistics manager created for nation {nation.tag}.")
 			self.logistic_get[nation.tag] = identifier
-			print(f"Logistics manager ID {identifier} assigned to nation {nation.tag}.")
-			print(f"the current logistics manager dict: {self.logistic_get}")
+			logisticsLog.log(f"Logistics manager ID {identifier} assigned to nation {nation.tag}.")
+			logisticsLog.log(f"the current logistics manager dict: {self.logistic_get}")
 			self.logistic_man.append(logistics_manager)
-			print(f"Logistics manager for nation {nation.tag} stored in simulation.")
+			logisticsLog.log(f"Logistics manager for nation {nation.tag} stored in simulation.")
 			identifier += 1
 
 		self.initialize_logistics()
@@ -3122,7 +3122,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			else:
 				manager.remove_logistics_hub(province_id)
 		state_text = "set" if enabled else "cleared"
-		print(f"Logistics hub {state_text} for nation {nation_tag} in province {province_id}.")
+		logisticsLog.log(f"Logistics hub {state_text} for nation {nation_tag} in province {province_id}.")
 		return True
 
 
@@ -3204,7 +3204,7 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 		self.province_priority = []
 
 	def _debug(self, message):
-		if self.debug_enabled:
+		if logisticsLog.ENABLED:
 			print(f"[LOGI][{self.nation}] {message}")
 
 	def bind_context(self, simulation):
@@ -4922,7 +4922,7 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 		factory_output = self._daily_factory_output()
 		arsenal_output = self._daily_arsenal_output()
 		total_suply_needed = self.suply_cost()
-		print(
+		logisticsLog.log(
 			f"Nation {self.nation} stockpiles -> supply={total_suply}, ammo={total_ammo}, "
 			f"daily_factory_supply={factory_output}, daily_arsenal_ammo={arsenal_output}, "
 			f"daily_unit_consumption={total_suply_needed}, generated_supply_requests={len(self.pending_supply_requests)}, "
@@ -4973,12 +4973,12 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 	def add_logistics_hub(self, province_id):
 		if province_id not in self.logistics_hubs:
 			self.logistics_hubs.append(province_id)
-			print(f"Logistics hub added on the manager for nation {self.nation} in province {province_id}." )
+			logisticsLog.log(f"Logistics hub added on the manager for nation {self.nation} in province {province_id}." )
 
 	def remove_logistics_hub(self, province_id):
 		if province_id in self.logistics_hubs:
 			self.logistics_hubs.remove(province_id) 
-			print(f"Logistics hub removed from the manager for nation {self.nation} in province {province_id}.")
+			logisticsLog.log(f"Logistics hub removed from the manager for nation {self.nation} in province {province_id}.")
 
 	def add_rail(self, rail_id):
 		if rail_id not in self.rails:

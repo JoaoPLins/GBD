@@ -10,6 +10,8 @@ Type DEBUG on first; the other commands only work in debug mode.
     FOG [on|off]   fog of war
     REV [nation] [party]   the opposition rises now (default: your nation, first opposition party)
     LOG [on|off]   every log message of every nation, to this console, the terminal and debug_log.txt
+    LOGI [on|off]  the logistics log in the terminal: hubs, stockpiles, the planner, trains,
+                   columns and units drawing supply (off unless turned on here)
     EYE [on|off]   see everything about everyone: loyalty, personality, opinions, skills
     ACT [on|off]   show every action the other characters take (monthly politicking, campaigns)
     INF <major> [nation] <value>   set a major's influence in a small nation (default: yours)
@@ -46,6 +48,7 @@ from pathlib import Path
 
 import pygame
 
+import logisticsLog
 import uiTheme as theme
 
 LOG_FILE = WRITE_DIR / "debug_log.txt"
@@ -83,6 +86,7 @@ class DebugConsole:
             "FOG": self.cmd_fog,
             "REV": self.cmd_rev,
             "LOG": self.cmd_log,
+            "LOGI": self.cmd_logi,
             "EYE": self.cmd_eye,
             "ACT": self.cmd_act,
             "INF": self.cmd_inf,
@@ -392,6 +396,11 @@ class DebugConsole:
             self.write(f"The {getattr(party, 'name', party_id)} could not rise in {tag}.", BAD)
         else:
             self.write(f"The {getattr(party, 'name', party_id)} rises in {tag}: {war.name}.", GOOD)
+
+    def cmd_logi(self, args):
+        on = logisticsLog.set_enabled(self._switch(args, logisticsLog.enabled()))
+        self.write("Logistics log on: the supply planner's notes go to the terminal." if on
+                   else "Logistics log off.", GOOD)
 
     def cmd_log(self, args):
         self.show_log = self._switch(args, self.show_log)
@@ -770,7 +779,8 @@ class DebugConsole:
             y += line_h
 
         mode = "DEBUG" if self.enabled else "debug off"
-        flags = " ".join(f for f, on in (("LOG", self.show_log), ("ACT", self.show_act),
+        flags = " ".join(f for f, on in (("LOG", self.show_log), ("LOGI", logisticsLog.enabled()),
+                                         ("ACT", self.show_act),
                                          ("EYE", self.sim.politics.debug_eye),
                                          ("NOFOG", not self.game.graphics.fog_of_war)) if on)
         status = font.render(f"{mode} {flags}".strip(), True, GOOD if self.enabled else DIM)
