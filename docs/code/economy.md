@@ -19,7 +19,7 @@ Everything is worked **daily** as a thirtieth of the month (`DAYS_PER_MONTH` 30)
 - turns requisitions into grudges;
 - closes the ledger into `last_month`.
 
-The module docstring still says "Monthly" in places; the code is daily.
+Production, pay and the army's share are worked out daily, a thirtieth of a month at a time.
 
 ## Data: `QgizFiles/economy.json`
 

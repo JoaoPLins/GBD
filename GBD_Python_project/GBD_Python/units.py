@@ -266,7 +266,7 @@ class Unit(Saveable):
             self.unit_dectectability = 0
 
     def return_home(self):
-        #returns true if the unit is in its home province, false otherwise.
+        # The id of the unit's home province.
         return self.home
 
     def calculate_visibility(self):
@@ -397,7 +397,7 @@ class Unit(Saveable):
         #print(f"calculating logistics value of unit {self.id}")
         Soldier_suply = 5
         if self.type == 2:
-            Soldier_suply = 10 #infantry
+            Soldier_suply = 10 #cavalry
         elif self.type == 4:
             Soldier_suply = LOGISTICS_SOLDIER_CARRY  # wagon crews: logistics units exist to haul
         self.logistics_value = (self.transport_V*100) + (self.transport_H*20) + (self.soldiers * Soldier_suply)

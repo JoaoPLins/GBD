@@ -8,12 +8,12 @@ of 1904) and shown in each nation's own currency (`money()`).
   forts). Merchant ships are owned by characters too (`ship.owner_id`). At the start each
   province's private buildings go to its notables, politicians and engineers, weighted by
   influence; when an owner dies an heir of the same family takes them, or another notable.
-- Monthly: each building makes its value (level x efficiency x health, less in a province at war
+- Daily, a thirtieth of a month at a time: each building makes its value (level x efficiency x health, less in a province at war
   or occupied). The owner keeps the margin as profit and pays the profit tax to whoever controls
   the province; a state building brings in its value and costs its upkeep. An estancia also
   sends export goods to the nearest own port it can reach by land; the exporters there pay the
   owner part of their price (home_price_share) as long as the port's stores have room.
-- The government hands the army a share of the month's revenue (army_share). The army pays its
+- The government hands the army a share of each day's revenue (army_share). The army pays its
   soldiers from it and buys what it takes from private buildings: supply from civil industry,
   food from estancias, ammo and equipment from military industry (settled daily). When the
   money runs out the goods are requisitioned instead: the owners get nothing and think less of
