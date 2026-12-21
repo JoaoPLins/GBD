@@ -39,6 +39,7 @@ from stateNavy import StateNavyMixin
 from warGoals import WarGoalsMixin
 from aiDemobilize import AiDemobilizeMixin
 import unitSpeed
+import logisticsLog
 from guards import place_guard_units
 import lifecycle
 import ranks
@@ -957,7 +958,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 				delivery_amount = min(max_delivery, self.drawable_suply(source_province, unit), unit.suply_request,
 									  unit.free_suply_capacity())
 				if delivery_amount > 0 and self.Suply_tick:
-					print(f"Unit {unit.name} is requesting {delivery_amount} supply from nearby province {source_province.province_id}.")
+					logisticsLog.log(f"Unit {unit.name} is requesting {delivery_amount} supply from nearby province {source_province.province_id}.")
 					unit.add_suply(delivery_amount)
 					source_province.transfer_suply(delivery_amount)
 		
@@ -2986,14 +2987,14 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 		for nation in self.nation_manager.get_all_nations():
 			if getattr(nation, "offmap", False):
 				continue          # a foreign power beyond the map: no logistics of its own
-			print(f"Initializing logistics for nation {nation.tag}...")
+			logisticsLog.log(f"Initializing logistics for nation {nation.tag}...")
 			logistics_manager = logisticsManager(nation.tag, simulation=self)
-			print(f"Logistics manager created for nation {nation.tag}.")
+			logisticsLog.log(f"Logistics manager created for nation {nation.tag}.")
 			self.logistic_get[nation.tag] = identifier
-			print(f"Logistics manager ID {identifier} assigned to nation {nation.tag}.")
-			print(f"the current logistics manager dict: {self.logistic_get}")
+			logisticsLog.log(f"Logistics manager ID {identifier} assigned to nation {nation.tag}.")
+			logisticsLog.log(f"the current logistics manager dict: {self.logistic_get}")
 			self.logistic_man.append(logistics_manager)
-			print(f"Logistics manager for nation {nation.tag} stored in simulation.")
+			logisticsLog.log(f"Logistics manager for nation {nation.tag} stored in simulation.")
 			identifier += 1
 
 		self.initialize_logistics()
@@ -3121,7 +3122,7 @@ class Simulation(TroopMovesMixin, CommandRightsMixin, CommanderSchemesMixin, Com
 			else:
 				manager.remove_logistics_hub(province_id)
 		state_text = "set" if enabled else "cleared"
-		print(f"Logistics hub {state_text} for nation {nation_tag} in province {province_id}.")
+		logisticsLog.log(f"Logistics hub {state_text} for nation {nation_tag} in province {province_id}.")
 		return True
 
 
@@ -3203,7 +3204,7 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 		self.province_priority = []
 
 	def _debug(self, message):
-		if self.debug_enabled:
+		if logisticsLog.ENABLED:
 			print(f"[LOGI][{self.nation}] {message}")
 
 	def bind_context(self, simulation):
@@ -4921,7 +4922,7 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 		factory_output = self._daily_factory_output()
 		arsenal_output = self._daily_arsenal_output()
 		total_suply_needed = self.suply_cost()
-		print(
+		logisticsLog.log(
 			f"Nation {self.nation} stockpiles -> supply={total_suply}, ammo={total_ammo}, "
 			f"daily_factory_supply={factory_output}, daily_arsenal_ammo={arsenal_output}, "
 			f"daily_unit_consumption={total_suply_needed}, generated_supply_requests={len(self.pending_supply_requests)}, "
@@ -4972,12 +4973,12 @@ class logisticsManager(EquipmentLogisticsMixin, ShipLogisticsMixin, Saveable):
 	def add_logistics_hub(self, province_id):
 		if province_id not in self.logistics_hubs:
 			self.logistics_hubs.append(province_id)
-			print(f"Logistics hub added on the manager for nation {self.nation} in province {province_id}." )
+			logisticsLog.log(f"Logistics hub added on the manager for nation {self.nation} in province {province_id}." )
 
 	def remove_logistics_hub(self, province_id):
 		if province_id in self.logistics_hubs:
 			self.logistics_hubs.remove(province_id) 
-			print(f"Logistics hub removed from the manager for nation {self.nation} in province {province_id}.")
+			logisticsLog.log(f"Logistics hub removed from the manager for nation {self.nation} in province {province_id}.")
 
 	def add_rail(self, rail_id):
 		if rail_id not in self.rails:

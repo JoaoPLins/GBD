@@ -197,3 +197,22 @@ def test_aiarmy_and_plan(sim):
     assert "objective" in last(con)
     con.execute("AIARMY off")
     assert not sim.ai_commands_player_army
+
+
+def test_the_logistics_log_prints_only_once_logi_turns_it_on(sim, capsys, monkeypatch):
+    import logisticsLog
+    monkeypatch.setattr(logisticsLog, "ENABLED", False)
+    con = console(sim)
+    manager = sim.logistic_man[0]
+    capsys.readouterr()
+    manager.add_logistics_hub(999001)
+    manager._debug("planner note")
+    assert "999001" not in capsys.readouterr().out
+    con.execute("LOGI on")
+    assert logisticsLog.enabled() and "Logistics log on" in last(con)
+    manager.add_logistics_hub(999002)
+    manager._debug("planner note")
+    out = capsys.readouterr().out
+    assert "999002" in out and "[LOGI]" in out
+    con.execute("LOGI")
+    assert not logisticsLog.enabled()
